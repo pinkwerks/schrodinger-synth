@@ -17,7 +17,6 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 | `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
 | `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
 | `tools/scores/` | Carol melodies transcribed from public-domain scores, as JSON; `tools/score_to_midi.py` turns them into MIDI |
-| `whoa` | A saved plugin state, used as the web version's "Whoa" preset |
 | `schro.py`, `render.py` | First split-step prototype and its test renders (`out/`) |
 
 ## Build

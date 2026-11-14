@@ -2,7 +2,7 @@
 //   1. builds qs.wasm (../build.sh) and the native harness from the same engine.cpp
 //   2. wasm vs native: the four plugin presets at 110 Hz for 2 s, sample by sample,
 //      and analyse() eRef
-//   3. presets and ranges vs the plugin's C++ sources, and Whoa vs ../../whoa
+//   3. presets and ranges vs the plugin's C++ sources, Reset, and shareable links
 //   4. the MIDI parser and the song scheduler on the embedded songs
 //   5. the AudioWorklet processor under stubbed worklet globals, against direct
 //      wasm calls split at the same frames
@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { instantiateQs, packParams, PARAM_FIELDS, SNAP, SNAP_HEADER } from '../qs-api.js';
-import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, applyPreset, sameAnalysisInputs } from '../params.js';
+import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, applyPreset, sameAnalysisInputs, resetPreset, roundParam, encodeParams, decodeParams } from '../params.js';
 import { parseMidi, base64ToBytes } from '../midi.js';
 import { SongPlayer } from '../player.js';
 import { AnalysisScheduler } from '../analysis.js';
@@ -64,7 +64,6 @@ const qs = await instantiateQs(wasmBytes);
 const SR = 48000, BLOCK = 128, FREQ = 110, VEL = 0.8;
 const FRAMES = 2 * SR, OFF = Math.round(1.5 * SR);
 const presetParams = PRESETS.slice(0, 4).map((pr, i) => ({ name: pr.name, p: applyPreset(DEFAULTS, i) }));
-presetParams.push({ name: 'Whoa', p: applyPreset(DEFAULTS, 4) });
 // both LFOs, sync and Tilt: depth at 2 x the note (parametric drive) plus a slow tilt
 presetParams.push({ name: 'LFO sync', p: { ...applyPreset(DEFAULTS, 0), lfoTarget: 0, lfoAmount: 0.3, lfoSync: 1, lfoRatio: 4 / 3,
   lfo2Target: 3, lfo2Rate: 0.5, lfo2Amount: 0.4 } });
@@ -179,12 +178,25 @@ console.log('\n-- presets and ranges vs plugin/Source');
   check(/lfo2Target = LfoTarget::Shift/.test(header) && DEFAULTS.lfo2Target === 2 && /lfoTarget = LfoTarget::Depth/.test(header) && DEFAULTS.lfoTarget === 0 &&
     /bool lfoSync = false/.test(header) && /bool lfo2Sync = false/.test(header) && DEFAULTS.lfoSync === 0 && DEFAULTS.lfo2Sync === 0, 'enum and bool defaults match engine.h');
 
-  const xml = readFileSync(join(root, 'whoa')).toString('latin1');
-  const vals = Object.fromEntries([...xml.matchAll(/<PARAM id="(\w+)" value="([^"]+)"\/>/g)].map((m) => [m[1], parseFloat(m[2])]));
-  const whoa = applyPreset(DEFAULTS, 4);
-  const okWhoa = Object.keys(vals).length === 19 &&
-    PARAM_FIELDS.every((k) => whoa[k] === Math.fround(k in vals ? vals[k] : DEFAULTS[k]));
-  check(okWhoa, `Whoa sets the 19 saved parameters and the ${PARAM_FIELDS.length - 19} newer ones to defaults ${okWhoa ? '' : JSON.stringify({ vals, whoa })}`);
+  check(PRESETS.length === 4 && PRESETS.every((pr) => pr.physicsOnly), 'four presets, all physics-only (no Whoa)');
+  {
+    const tweaked = { ...applyPreset(DEFAULTS, 3), lfoAmount: Math.fround(0.6), gain: Math.fround(0.9), attack: Math.fround(1) };
+    const r = resetPreset(3);
+    const want = applyPreset(Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, roundParam(k, v)])), 3);
+    check(PARAM_FIELDS.every((k) => r[k] === want[k]) && r.lfoAmount === Math.fround(0) && tweaked.lfoAmount !== r.lfoAmount,
+      'Reset restores the preset and defaults everywhere else (LFO off, gain and envelope default)');
+    const odd = { ...applyPreset(resetPreset(-1), 2), lfoTarget: 3, lfoAmount: Math.fround(0.37), lfoSync: 1, lfoRatio: 4 / 3,
+      lfo2Rate: Math.fround(3.3), lfo2Amount: Math.fround(0.2), attack: Math.fround(0.65), mass: Math.fround(0.2) };
+    const link = encodeParams(odd);
+    const back = decodeParams('#' + link);
+    const bad = PARAM_FIELDS.filter((k) => Math.abs(back[k] - odd[k]) > 1e-6 * Math.max(1, Math.abs(odd[k])));
+    check(bad.length === 0, `link round trip (${link.length} chars: ${link}) ${bad.length ? JSON.stringify(bad) : ''}`);
+    check(decodeParams('#nothing=here') === null && decodeParams('') === null, 'a fragment without v= is not a link');
+    const junk = decodeParams('#v=1&depth=999&potential=9&lfoRatio=7/3&mass=abc&evil=1');
+    check(junk.depth === Math.fround(FLOATS.depth.hi) && junk.potential === CHOICES.potential.length - 1 &&
+      LFO_RATIOS.includes(junk.lfoRatio) && junk.mass === Math.fround(DEFAULTS.mass) && !('evil' in junk),
+      'hostile link values are clamped, snapped or ignored');
+  }
   const hdr = readFileSync(join(root, 'core/include/qs/engine.h'), 'utf8');
   const struct = hdr.slice(hdr.indexOf('struct Params {'), hdr.indexOf('};', hdr.indexOf('struct Params {')));
   const fields = [...struct.matchAll(/^\s*\w+ (\w+) = [^;]+;/gm)].map((m) => m[1]);

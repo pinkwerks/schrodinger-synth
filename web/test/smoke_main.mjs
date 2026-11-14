@@ -53,6 +53,9 @@ const fire = (el, type, ev = {}) => Promise.all(((listeners.get(el) || {})[type]
 
 globalThis.window = globalThis;
 globalThis.devicePixelRatio = 1;
+// A shared link: the page must boot with these settings (checked below).
+globalThis.location = { hash: '#v=1&potential=3&mapping=1&depth=2.2&lfoSync=1&lfoRatio=2', href: 'http://localhost:8765/#v=1' };
+globalThis.history = { replaceState: (_s, _t, url) => { globalThis.location.hash = String(url); } };
 const winListeners = {};
 globalThis.addEventListener = (type, fn) => { (winListeners[type] ??= []).push(fn); };
 globalThis.document = {
@@ -118,16 +121,19 @@ await import(pathToFileURL(join(web, 'main.js')).href);
 for (let i = 0; i < 100 && !workerMessages.includes('analyse'); ++i) await tick();
 await tick(); await tick();
 check(workerMessages[0] === 'init' && workerMessages.includes('analyse'), `analysis worker got init then analyse (${workerMessages.join(',')})`);
-check(/eRef 0\.99/.test(document.getElementById('analysis').textContent), `first analysis shown: "${document.getElementById('analysis').textContent}"`);
+// Booted from the link: barrier box, scan, depth 2.2 (the harmonic default would give eRef 0.9958).
+check(/eRef 0\.2208/.test(document.getElementById('analysis').textContent), `first analysis is for the linked settings: "${document.getElementById('analysis').textContent}"`);
 check(!/error|fail/i.test(document.getElementById('status').textContent), `status: "${document.getElementById('status').textContent}"`);
 check(document.getElementById('groups').children.length === 6, 'six control groups built (LFO 1 and LFO 2 rows)');
-check(document.getElementById('presets').children.length === 5, 'five preset buttons');
+check(document.getElementById('presets').children.length === 4, 'four preset buttons');
 
 await fire(document.getElementById('audio'), 'click');
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
 check(nodePort !== null, 'Start audio creates the worklet node');
 const types = nodeMessages.map((x) => x.m.type);
-check(types[0] === 'params' && types[1] === 'eRef' && nodeMessages[1].m.value > 0.99, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
+check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
+check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
+  'the engine received the linked settings (barrier box, scan, depth 2.2, LFO 1 synced at x2)');
 check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 26, 'params message is a Float64Array(26)');
 
 for (const fn of winListeners.keydown || []) fn({ code: 'KeyA', repeat: false, target: {}, preventDefault() {} });

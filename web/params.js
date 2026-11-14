@@ -105,9 +105,7 @@ const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'widt
 
 // The four plugin presets set only the physics fields, starting from the engine
 // defaults, and leave the LFO, gain and envelope as they are (applyPreset).
-// "Whoa" is a saved plugin state (../whoa, 19 parameters, saved before the second
-// LFO, Tilt and sync existed); like restoring that state it sets those 19 and
-// returns every parameter the state does not name to its default.
+// resetPreset() is the web version's Reset: the preset plus defaults everywhere else.
 export const PRESETS = [
   {
     name: 'Harmonic',
@@ -129,18 +127,13 @@ export const PRESETS = [
     physicsOnly: true,
     values: { potential: 3, depth: 2.2, width: 0.6, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, mapping: 1, scanSpeed: 4.0, output: 0 },
   },
-  {
-    name: 'Whoa',
-    physicsOnly: false,
-    values: {
-      attack: 0.6525046229362488, decay: 1.455589532852173, depth: 18.16102409362793, gain: 0.5,
-      lfoAmount: 0.6380000114440918, lfoRate: 4.038962841033936, lfoTarget: 1, mapping: 1,
-      mass: 0.2000000029802322, momentum: 2.0, output: 0, packetPos: -8.0, packetWidth: 1.5,
-      potential: 3, probePos: 3.0, release: 0.25, scanSpeed: 4.000000953674316, sustain: 1.0,
-      width: 10.56300067901611,
-    },
-  },
 ];
+
+// Reset: every parameter back to its default, then preset `index` (or none, -1).
+export function resetPreset(index) {
+  const base = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, roundParam(k, v)]));
+  return index >= 0 && index < PRESETS.length ? applyPreset(base, index) : base;
+}
 
 // Returns the full parameter set after applying preset `index` to `current`.
 export function applyPreset(current, index) {
@@ -151,4 +144,54 @@ export function applyPreset(current, index) {
   Object.assign(next, pr.values);
   for (const k of Object.keys(next)) next[k] = roundParam(k, next[k]);
   return next;
+}
+
+// ---------------------------------------------------------------- shareable links
+// Settings travel in the URL fragment as key=value pairs, only for parameters that
+// differ from their defaults, e.g. #v=1&potential=3&depth=2.2&lfoSync=1&lfoRatio=2.
+// The fragment never reaches a server. Decoding is defensive: unknown keys are
+// ignored, numbers are clamped to their ranges, choices and ratios are snapped to
+// valid values, so a hand-edited or truncated link still opens.
+export const LINK_VERSION = 1;
+
+function short(v) { return String(Number.parseFloat(Number(v).toPrecision(7))); }
+
+export function encodeParams(p) {
+  const q = new URLSearchParams();
+  q.set('v', String(LINK_VERSION));
+  for (const k of Object.keys(DEFAULTS)) {
+    const v = p[k];
+    if (v === undefined || roundParam(k, v) === roundParam(k, DEFAULTS[k])) continue;
+    if (k in RATIOS) q.set(k, LFO_RATIO_LABELS[ratioIndex(v)].replace('x ', ''));
+    else q.set(k, short(v));
+  }
+  return q.toString();
+}
+
+function parseRatio(s) {
+  const m = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(s.trim());
+  if (!m) return null;
+  const r = m[2] ? Number(m[1]) / Number(m[2]) : Number(m[1]);
+  return Number.isFinite(r) && r > 0 ? LFO_RATIOS[ratioIndex(r)] : null;
+}
+
+// Returns a full parameter set, or null when the fragment holds no settings.
+export function decodeParams(fragment) {
+  const q = new URLSearchParams(String(fragment || '').replace(/^#/, ''));
+  if (!q.has('v')) return null;
+  const out = resetPreset(-1);
+  for (const [k, raw] of q) {
+    if (!(k in DEFAULTS)) continue;
+    if (k in RATIOS) {
+      const r = parseRatio(raw);
+      if (r !== null) out[k] = r;
+      continue;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) continue;
+    if (k in CHOICES) out[k] = Math.min(CHOICES[k].length - 1, Math.max(0, Math.round(n)));
+    else if (k in BOOLS) out[k] = n >= 0.5 ? 1 : 0;
+    else if (k in FLOATS) out[k] = roundParam(k, Math.min(FLOATS[k].hi, Math.max(FLOATS[k].lo, n)));
+  }
+  return out;
 }

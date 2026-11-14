@@ -4,7 +4,7 @@
 // here once.
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
-  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset,
+  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, encodeParams, decodeParams,
 } from './params.js';
 import { packParams } from './qs-api.js';
 import { AnalysisScheduler } from './analysis.js';
@@ -175,14 +175,65 @@ function buildControls() {
   PRESETS.forEach((pr, i) => {
     const b = document.createElement('button');
     b.textContent = pr.name;
-    b.title = pr.physicsOnly ? 'Sets the potential, packet and readout; keeps LFO, gain and envelope' : 'Sets all parameters';
+    b.title = 'Sets the potential, packet and readout; keeps LFO, gain and envelope';
     b.addEventListener('click', () => {
+      lastPreset = i;
       params = applyPreset(params, i);
       refreshControls();
       paramsChanged();
     });
     presetHost.appendChild(b);
   });
+
+  $('reset').addEventListener('click', () => {
+    params = resetPreset(lastPreset);
+    refreshControls();
+    paramsChanged();
+    $('reset').blur();
+  });
+  $('share').addEventListener('click', copyLink);
+}
+
+// ---------------------------------------------------------------- shareable link
+// The settings live in the URL fragment (see encodeParams in params.js): kept up to
+// date as you play, so the address bar is always a link to the current sound.
+let lastPreset = 0;  // the preset Reset returns to
+let linkTimer = null;
+function scheduleLinkUpdate() {
+  if (linkTimer !== null) clearTimeout(linkTimer);
+  linkTimer = setTimeout(() => {
+    linkTimer = null;
+    try { history.replaceState(null, '', '#' + encodeParams(params)); } catch { /* sandboxed frame: no URL updates */ }
+  }, 250);
+}
+
+async function copyLink() {
+  const btn = $('share');
+  try { history.replaceState(null, '', '#' + encodeParams(params)); } catch { /* ignore */ }
+  const url = location.href;
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; } catch { /* no clipboard permission */ }
+  if (!ok) {
+    const t = document.createElement('textarea');
+    t.value = url;
+    document.body.appendChild(t);
+    t.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    t.remove();
+  }
+  const label = btn.textContent;
+  btn.textContent = ok ? 'Link copied' : 'Copy failed: use the address bar';
+  btn.blur();
+  setTimeout(() => { btn.textContent = label; }, 1600);
+}
+
+function loadFromLink() {
+  const p = decodeParams(location.hash);
+  if (!p) return false;
+  params = p;
+  refreshControls();
+  paramsChanged();
+  return true;
 }
 
 // A synced LFO uses its ratio and ignores its rate; an unsynced one the reverse.
@@ -204,6 +255,7 @@ function setParam(key, value, { fromSlider = false } = {}) {
 }
 
 function paramsChanged() {
+  scheduleLinkUpdate();
   post({ type: 'params', values: packParams(params) });
   analysis.update(params);
   plotDirty = true;
@@ -480,7 +532,14 @@ window.addEventListener('drop', (e) => {
 
 // ---------------------------------------------------------------- boot
 buildControls();
+{
+  // A shared link opens with its settings. Applied before the engine exists, so it
+  // only sets params; Start audio and the first analysis pick them up.
+  const linked = decodeParams(location.hash);
+  if (linked) params = linked;
+}
 refreshControls();
+window.addEventListener('hashchange', () => { loadFromLink(); });
 fillSongSelect();
 describeSong();
 requestAnimationFrame(frame);
