@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Free accounts get Pages only on public repositories; skip quietly while private.
+    if: ${{ !github.event.repository.private }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
