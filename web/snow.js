@@ -1,4 +1,4 @@
-// Falling snow over the page. Purely decorative: the canvas takes no clicks, the
+// Falling snow over the page, moving toward the viewer. Purely decorative: the canvas takes no clicks, the
 // animation stops when hidden or switched off, and it starts off for people who
 // ask their system for reduced motion. The on/off choice is remembered per browser.
 
@@ -31,14 +31,23 @@ function resize() {
   flakes.length = want;
 }
 
+// Forward motion: flakes start near the vanishing point at the top centre and, as
+// they fall, spread outward, grow and speed up, as if we were moving into the snow.
+// p = y / h is how far down the screen a flake is (0 at the top, 1 at the bottom).
+const SPREAD = 0.55;   // outward speed per second, as a fraction of the distance from centre
+const GROW = 1.6;      // a flake is (1 + GROW * p) times its base size near the bottom
+
 function newFlake(anywhere) {
-  const r = 0.8 + Math.random() * 2.4;
+  const r = 0.6 + Math.random() * 1.8;
+  const y = anywhere ? Math.random() * h : -6;
+  // spawn concentrated around the centre; anywhere-spawns are spread as if already travelling
+  const spawnHalf = 0.18 + (anywhere ? 0.6 * (y / Math.max(h, 1)) : 0);
   return {
-    x: Math.random() * w,
-    y: anywhere ? Math.random() * h : -6,
+    x: w * (0.5 + (Math.random() * 2 - 1) * spawnHalf),
+    y,
     r,
-    vy: 18 + r * 14 + Math.random() * 10,   // px per second; bigger flakes fall faster
-    sway: 10 + Math.random() * 25,
+    vy: 14 + r * 12 + Math.random() * 10,   // px per second at the top; grows with depth
+    sway: 6 + Math.random() * 18,
     phase: Math.random() * Math.PI * 2,
     freq: 0.4 + Math.random() * 0.8,
     alpha: 0.35 + Math.random() * 0.5,
@@ -52,15 +61,18 @@ function draw(t) {
   last = t;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
+  const cx = w * 0.5;
+  g.fillStyle = '#ffffff';
   for (const f of flakes) {
-    f.y += f.vy * dt;
+    const p = Math.min(1, Math.max(0, f.y / h));
+    f.y += f.vy * (0.6 + 1.2 * p) * dt;
+    f.x += (f.x - cx) * SPREAD * (0.25 + p) * dt;
     f.phase += f.freq * dt;
-    if (f.y > h + 6) Object.assign(f, newFlake(false));
-    const x = f.x + Math.sin(f.phase) * f.sway;
-    g.globalAlpha = f.alpha;
-    g.fillStyle = '#ffffff';
+    if (f.y > h + 8 || f.x < -40 || f.x > w + 40) Object.assign(f, newFlake(false));
+    const x = f.x + Math.sin(f.phase) * f.sway * (0.4 + p);
+    g.globalAlpha = f.alpha * (0.55 + 0.45 * p);
     g.beginPath();
-    g.arc(x, f.y, f.r, 0, Math.PI * 2);
+    g.arc(x, f.y, f.r * (1 + GROW * p), 0, Math.PI * 2);
     g.fill();
   }
   g.globalAlpha = 1;
