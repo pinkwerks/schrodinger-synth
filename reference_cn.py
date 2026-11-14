@@ -53,7 +53,11 @@ def potential(p, x):
 
 
 def packet(p, x, dx):
-    psi = np.exp(-((x - p["packetPos"]) ** 2) / (4 * p["packetWidth"] ** 2) + 1j * p["momentum"] * x)
+    # engine physics.h packetPlacement: keep 3 sigma on the grid, sigma >= 2 cells
+    sigma = max(p["packetWidth"], 2 * dx)
+    lo, hi = x[0] + 3 * sigma, x[-1] - 3 * sigma
+    x0 = min(max(p["packetPos"], lo), hi) if lo <= hi else 0.5 * (x[0] + x[-1])
+    psi = np.exp(-((x - x0) ** 2) / (4 * sigma**2) + 1j * p["momentum"] * x)
     return psi / np.sqrt(np.sum(np.abs(psi) ** 2) * dx)
 
 

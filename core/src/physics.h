@@ -43,4 +43,15 @@ inline real potentialAt(const Params& p, real x, real depth, real width, real cu
     return 0.0;
 }
 
+// Where the initial packet actually goes: the requested centre, pulled inside the
+// grid so that at least 3 sigma fit on each side, and sigma no narrower than two
+// grid cells. Without this a packet placed off a small grid (packetPos ranges over
+// +-12 while a square well's grid can be +-3.25) has zero norm, and normalising it
+// fills the state with NaN.
+inline void packetPlacement(const Params& p, real xMin, real xMax, real dx, real& x0, real& sigma) {
+    sigma = std::max(p.packetWidth, 2.0 * dx);
+    const real lo = xMin + 3.0 * sigma, hi = xMax - 3.0 * sigma;
+    x0 = lo <= hi ? std::clamp(p.packetPos, lo, hi) : 0.5 * (xMin + xMax);
+}
+
 }  // namespace qs

@@ -12,7 +12,8 @@ namespace {
 
 constexpr real kPi = 3.14159265358979323846;
 constexpr real kTheta = 0.25;      // phase budget per step at 3 sigma (reference_cn.THETA)
-constexpr int kMaxSubsteps = 24;   // CPU bound; beyond this accuracy degrades gracefully
+constexpr int kMaxSubsteps = 6;    // CPU bound (about 60% of a core at N=512 in the browser);
+                                   // above it high partials go slightly flat instead of the audio crackling
 constexpr int kControlInterval = 32;  // samples between potential/coefficient updates (slow LFOs)
 constexpr int kUpdatesPerLfoCycle = 32;  // fast (synced) LFOs update the potential at least this often
 constexpr int kScanHop = 64;          // samples between solver advances in Scan
@@ -308,10 +309,12 @@ struct Engine::Impl {
 
     void initPacket() {
         const Params& q = noteP;
+        real x0 = 0.0, sigma = 1.0;
+        packetPlacement(q, xMin, xMax, dx, x0, sigma);
         real nrm = 0.0, peak = 0.0;
         for (int j = 0; j < n; ++j) {
-            const real d = x[j] - q.packetPos;
-            const real a = std::exp(-d * d / (4.0 * q.packetWidth * q.packetWidth));
+            const real d = x[j] - x0;
+            const real a = std::exp(-d * d / (4.0 * sigma * sigma));
             QR[j] = a * std::cos(q.momentum * x[j]);
             QI[j] = a * std::sin(q.momentum * x[j]);
             nrm += a * a;
@@ -540,6 +543,15 @@ struct Engine::Impl {
                 scanPhase -= std::floor(scanPhase);
             }
 
+            // A non-finite sample would poison the DC blocker and everything after it:
+            // end the note instead (not expected after packetPlacement; a last guard).
+            if (!std::isfinite(outL) || !std::isfinite(outR)) {
+                stage = Stage::Idle;
+                std::fill(left + k, left + numSamples, 0.0f);
+                std::fill(right + k, right + numSamples, 0.0f);
+                dcxL = dcyL = dcxR = dcyR = 0.0;
+                break;
+            }
             // DC block, envelope, gain, soft clip
             dcyL = outL - dcxL + dcR * dcyL; dcxL = outL;
             dcyR = outR - dcxR + dcR * dcyR; dcxR = outR;
@@ -705,8 +717,12 @@ Analysis Engine::analyse(const Params& p, int gridPoints) {
     for (int j = 0; j < n; ++j) {
         xs[j] = (j - n / 2) * dx;
         v[j] = potentialAt(p, xs[j], p.depth, p.width, 1.0);
-        const real d = xs[j] - p.packetPos;
-        psi[j] = std::exp(-d * d / (4.0 * p.packetWidth * p.packetWidth)) *
+    }
+    real x0 = 0.0, sigma = 1.0;
+    packetPlacement(p, xs[0], xs[n - 1], dx, x0, sigma);
+    for (int j = 0; j < n; ++j) {
+        const real d = xs[j] - x0;
+        psi[j] = std::exp(-d * d / (4.0 * sigma * sigma)) *
                  cplx(std::cos(p.momentum * xs[j]), std::sin(p.momentum * xs[j]));
         nrm += std::norm(psi[j]);
     }

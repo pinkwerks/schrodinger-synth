@@ -295,6 +295,37 @@ static void testParametricResonance() {
     CHECK(grown[1] < 1.6, "energy grew off resonance (%.2f x)", grown[1]);
 }
 
+// Settings the UI allows but the grid cannot hold must not produce NaN, and the
+// solver must stay within its CPU cap at very high notes.
+static void testEdgeCases() {
+    std::printf("edge cases: packet off a small grid; very high note\n");
+    auto p = paramsFor(ref::kCases[1]);  // square well, grid about +-3.25 at width 0.5
+    p.width = 0.5;
+    p.packetPos = 12.0;
+    p.packetWidth = 0.2;
+    const auto a = qs::Engine::analyse(p);
+    qs::Engine e;
+    e.prepare(48000.0, 256);
+    e.setParams(p);
+    e.setReferenceEnergy(a.eRef);
+    e.noteOn(220.0, 1.0f);
+    std::vector<float> l(4800), r(4800);
+    e.process(l.data(), r.data(), 4800);
+    bool finite = std::isfinite(a.eRef) && std::isfinite(e.energy());
+    double peak = 0;
+    for (float s : l) { finite = finite && std::isfinite(s); peak = std::max(peak, double(std::abs(s))); }
+    std::printf("  off-grid packet: eRef %.4g, energy %.4g, peak %.3f, all finite: %s\n", a.eRef, e.energy(), peak, finite ? "yes" : "NO");
+    CHECK(finite && peak > 0.0, "off-grid packet gave non-finite or silent output");
+    auto h = paramsFor(ref::kCases[3]);
+    qs::Engine e2;
+    e2.prepare(48000.0, 256);
+    e2.setParams(h);
+    e2.setReferenceEnergy(ref::kCases[3].eRef);
+    e2.noteOn(440.0 * std::pow(2.0, (108 - 69) / 12.0), 1.0f);  // MIDI 108, C8
+    std::printf("  C8 on the barrier box: %d substeps (cap 6)\n", e2.substeps());
+    CHECK(e2.substeps() <= 6, "substeps %d above the cap", e2.substeps());
+}
+
 static void testCost() {
     std::printf("cost: fraction of one core for 1 s of audio\n");
     for (const auto& c : ref::kCases) {
@@ -326,6 +357,7 @@ int main() {
     testRealtimeSafety();
     testLiveChanges();
     testParametricResonance();
+    testEdgeCases();
     testCost();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;
