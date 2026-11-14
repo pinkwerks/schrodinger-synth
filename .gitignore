@@ -11,5 +11,5 @@ __pycache__/
 # score scans: third-party files, linked from README instead of redistributed
 *.pdf
 
-# a saved plugin state, personal
-/whoa
+# personal files kept next to the project (saved plugin states, notes)
+/local/

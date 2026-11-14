@@ -12,12 +12,12 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 | `core/include/qs/engine.h` | The engine's interface and contract (units, threading, potentials, mappings) |
 | `core/src/engine.cpp` | Crank-Nicolson solver, analysis, probe and scan read-outs, envelope |
 | `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, no allocation on the audio path, CPU cost |
-| `reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
+| `python/reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
 | `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
 | `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
 | `tools/scores/` | Carol melodies transcribed from public-domain scores, as JSON; `tools/score_to_midi.py` turns them into MIDI |
-| `schro.py`, `render.py` | First split-step prototype and its test renders (`out/`) |
+| `python/schro.py`, `python/render.py` | First split-step prototype and its test renders (`out/`) |
 
 ## Build
 
@@ -41,8 +41,8 @@ ninja -C build-core
 build-core/core/qs_tests
 ```
 
-After changing the physics in `engine.cpp`, make the same change in `reference_cn.py`
-and regenerate its data with `uv run python reference_cn.py`.
+After changing the physics in `engine.cpp`, make the same change in `python/reference_cn.py`
+and regenerate its data with `uv run python python/reference_cn.py`.
 
 ## Render a note
 

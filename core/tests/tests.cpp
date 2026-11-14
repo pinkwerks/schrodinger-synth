@@ -1,4 +1,4 @@
-// Engine tests: reference parity with reference_cn.py, conservation, pitch,
+// Engine tests: reference parity with python/reference_cn.py, conservation, pitch,
 // band-limiting, real-time safety (no allocation) and cost.
 // Run: build/core/qs_tests   (exit code 0 = all passed)
 #include <atomic>

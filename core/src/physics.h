@@ -1,5 +1,5 @@
 // Grid extents and potentials shared by the engine and the benchmarks.
-// reference_cn.py mirrors these formulas.
+// python/reference_cn.py mirrors these formulas.
 #pragma once
 
 #include <algorithm>

@@ -1,6 +1,6 @@
 """Render the test presets to WAV and PNG files in out/.
 
-Usage: uv run python render.py [preset ...]
+Usage: uv run python python/render.py [preset ...]   (writes out/ at the repository root)
 
 Two audio mappings are compared:
 
@@ -18,7 +18,7 @@ import numpy as np
 import schro as s
 
 SR = 48000
-OUT = Path(__file__).parent / "out"
+OUT = Path(__file__).resolve().parent.parent / "out"
 
 
 def sim_time_per_sample(energy, hz):

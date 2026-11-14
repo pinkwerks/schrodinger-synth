@@ -15,7 +15,7 @@
 // nothing extra, and V may change every step. Its only error is a phase lag that
 // grows with (E dt)^2, so the solver runs in a shifted gauge (V - E_mean, which
 // keeps |E dt| small) and rotates the output back by exp(-i E_mean t) exactly.
-// The reference implementation is ../../../reference_cn.py.
+// The reference implementation is python/reference_cn.py.
 #pragma once
 
 #include <array>
@@ -27,7 +27,7 @@ namespace qs {
 using real = double;
 using cplx = std::complex<double>;
 
-// Grid extent per potential (x units, same as schro.py presets):
+// Grid extent per potential (x units, same as python/schro.py presets):
 //   Harmonic   [-20, 20]                V = 0.5 m x^2               (omega = 1)
 //   SquareWell [-(w/2+3), w/2+3]        walls of height `depth` at +-w/2, edge 0.15
 //   DoubleWell [-L/2, L/2], L = max(20, 2w+12)   V = depth ((x/a)^2 - 1)^2, a = w/2

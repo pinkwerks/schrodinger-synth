@@ -1,5 +1,5 @@
 // Schrodinger synth engine. See qs/engine.h for the contract and
-// reference_cn.py for the matching numpy implementation.
+// python/reference_cn.py for the matching numpy implementation.
 #include "qs/engine.h"
 #include "physics.h"
 
