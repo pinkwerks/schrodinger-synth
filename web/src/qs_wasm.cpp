@@ -1,0 +1,170 @@
+// Flat C API over qs::Engine for WebAssembly (and for the native test harness,
+// which compiles this same file so both sides call the engine identically).
+//
+// Every value crosses as a number or a pointer into linear memory. Buffers are
+// allocated with qs_malloc and released with qs_free.
+//
+// Params array: QS_PARAM_COUNT (26) doubles, in qs::Params field order. Enum fields
+// carry their integer value; bool fields are 0 or 1.
+//    0 potential    (0 Harmonic, 1 SquareWell, 2 DoubleWell, 3 BarrierBox)
+//    1 mapping      (0 Probe, 1 Scan)
+//    2 output       (0 ReIm, 1 Prob, 2 Mono)
+//    3 mass         4 depth        5 width
+//    6 packetPos    7 momentum     8 packetWidth
+//    9 probePos    10 scanSpeed
+//   11 lfoTarget    (0 Depth, 1 Width, 2 Shift, 3 Tilt)
+//   12 lfoRate (Hz)  13 lfoAmount   14 lfoSync (0/1)   15 lfoRatio (x note frequency)
+//   16 lfo2Target   17 lfo2Rate     18 lfo2Amount      19 lfo2Sync    20 lfo2Ratio
+//   21 gain        22 attack      23 decay       24 sustain     25 release
+//
+// Snapshot buffer: QS_SNAP_HEADER floats, then n floats each of re, im, prob, v
+// (header + 4 n floats in total; at most QS_SNAP_HEADER + 4 * kMaxGrid).
+//    0 n            1 xMin         2 xMax         3 vDisplayMax
+//    4 time         5 norm         6 energy       7 probeX
+//    8 scanLo       9 scanHi      10 substeps    11 eRef
+//   12 active (0/1) 13 serial (low 24 bits exact)  14, 15 reserved (0)
+//
+// Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
+//    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels
+#include "qs/engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <new>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#define QS_API extern "C" EMSCRIPTEN_KEEPALIVE
+#else
+#define QS_API extern "C"
+#endif
+
+namespace {
+
+constexpr int kParamCount = 26;
+constexpr int kSnapHeader = 16;
+constexpr int kAnalysisCount = 6;
+
+struct Handle {
+    qs::Engine engine;
+    qs::Snapshot snap;  // ~16 KB: lives on the heap with the engine, not on the stack
+    explicit Handle(int n) : engine(n) {}
+};
+
+template <typename E>
+E choice(double v, int maxIndex) {
+    const long i = std::lround(v);
+    return static_cast<E>(std::clamp<long>(i, 0, maxIndex));
+}
+
+qs::Params readParams(const double* a) {
+    qs::Params p;
+    p.potential = choice<qs::Potential>(a[0], 3);
+    p.mapping = choice<qs::Mapping>(a[1], 1);
+    p.output = choice<qs::Output>(a[2], 2);
+    p.mass = a[3];
+    p.depth = a[4];
+    p.width = a[5];
+    p.packetPos = a[6];
+    p.momentum = a[7];
+    p.packetWidth = a[8];
+    p.probePos = a[9];
+    p.scanSpeed = a[10];
+    p.lfoTarget = choice<qs::LfoTarget>(a[11], 3);
+    p.lfoRate = a[12];
+    p.lfoAmount = a[13];
+    p.lfoSync = a[14] >= 0.5;
+    p.lfoRatio = a[15];
+    p.lfo2Target = choice<qs::LfoTarget>(a[16], 3);
+    p.lfo2Rate = a[17];
+    p.lfo2Amount = a[18];
+    p.lfo2Sync = a[19] >= 0.5;
+    p.lfo2Ratio = a[20];
+    p.gain = a[21];
+    p.attack = a[22];
+    p.decay = a[23];
+    p.sustain = a[24];
+    p.release = a[25];
+    return p;
+}
+
+}  // namespace
+
+QS_API int qs_param_count() { return kParamCount; }
+QS_API int qs_snapshot_header() { return kSnapHeader; }
+QS_API int qs_max_grid() { return qs::kMaxGrid; }
+QS_API int qs_analysis_count() { return kAnalysisCount; }
+
+QS_API void* qs_malloc(int bytes) { return std::malloc(static_cast<size_t>(std::max(bytes, 1))); }
+QS_API void qs_free(void* p) { std::free(p); }
+
+QS_API Handle* qs_create(int gridPoints) { return new (std::nothrow) Handle(gridPoints); }
+QS_API void qs_destroy(Handle* h) { delete h; }
+
+QS_API void qs_prepare(Handle* h, double sampleRate, int maxBlock) { h->engine.prepare(sampleRate, maxBlock); }
+QS_API void qs_set_params(Handle* h, const double* params) { h->engine.setParams(readParams(params)); }
+QS_API void qs_set_reference_energy(Handle* h, double eRef) { h->engine.setReferenceEnergy(eRef); }
+QS_API void qs_note_on(Handle* h, double freqHz, float velocity) { h->engine.noteOn(freqHz, velocity); }
+QS_API void qs_note_off(Handle* h) { h->engine.noteOff(); }
+QS_API void qs_set_pitch(Handle* h, double freqHz) { h->engine.setPitch(freqHz); }
+QS_API void qs_process(Handle* h, float* left, float* right, int n) { h->engine.process(left, right, n); }
+
+QS_API int qs_active(Handle* h) { return h->engine.active() ? 1 : 0; }
+QS_API int qs_substeps(Handle* h) { return h->engine.substeps(); }
+QS_API double qs_dt(Handle* h) { return h->engine.dt(); }
+QS_API double qs_sim_time(Handle* h) { return h->engine.simTime(); }
+QS_API double qs_norm(Handle* h) { return h->engine.norm(); }
+
+// Benchmark hook: `count` solver steps of dt() with the current V.
+QS_API void qs_step(Handle* h, int count) {
+    for (int i = 0; i < count; ++i) h->engine.stepOnce();
+}
+
+// Fills `out` (QS_SNAP_HEADER + 4 n floats) and returns the number of floats written.
+QS_API int qs_snapshot(Handle* h, float* out) {
+    qs::Snapshot& s = h->snap;
+    h->engine.snapshot(s);
+    const int n = std::clamp(s.n, 0, qs::kMaxGrid);
+    out[0] = static_cast<float>(n);
+    out[1] = static_cast<float>(s.xMin);
+    out[2] = static_cast<float>(s.xMax);
+    out[3] = static_cast<float>(s.vDisplayMax);
+    out[4] = static_cast<float>(s.time);
+    out[5] = static_cast<float>(s.norm);
+    out[6] = static_cast<float>(s.energy);
+    out[7] = static_cast<float>(s.probeX);
+    out[8] = static_cast<float>(s.scanLo);
+    out[9] = static_cast<float>(s.scanHi);
+    out[10] = static_cast<float>(s.substeps);
+    out[11] = static_cast<float>(s.eRef);
+    out[12] = s.active ? 1.0f : 0.0f;
+    out[13] = static_cast<float>(s.serial & 0xFFFFFFu);
+    out[14] = 0.0f;
+    out[15] = 0.0f;
+    float* re = out + kSnapHeader;
+    float* im = re + n;
+    float* prob = im + n;
+    float* v = prob + n;
+    std::copy(s.re.begin(), s.re.begin() + n, re);
+    std::copy(s.im.begin(), s.im.begin() + n, im);
+    std::copy(s.prob.begin(), s.prob.begin() + n, prob);
+    std::copy(s.v.begin(), s.v.begin() + n, v);
+    return kSnapHeader + 4 * n;
+}
+
+// Not real-time. Writes QS_ANALYSIS_COUNT doubles to `out` (may be null) and returns
+// the eRef to publish: the analysed eRef when valid, finite and positive, else 0
+// (0 tells the engine to use its classical estimate), as the plugin's analysis thread.
+QS_API double qs_analyse(const double* params, int gridPoints, double* out) {
+    const qs::Analysis a = qs::Engine::analyse(readParams(params), gridPoints);
+    if (out != nullptr) {
+        out[0] = a.valid ? 1.0 : 0.0;
+        out[1] = a.eRef;
+        out[2] = a.eMean;
+        out[3] = a.eSpread;
+        out[4] = a.eClassical;
+        out[5] = a.levels;
+    }
+    return (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) ? a.eRef : 0.0;
+}

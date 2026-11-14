@@ -1,0 +1,160 @@
+// Canvas2D view of one snapshot, drawn as the plugin's WavefunctionView
+// (plugin/Source/PluginEditor.cpp): V filled grey and clipped to vDisplayMax, the
+// probe marker or the scanned band, Re and Im as thin lines about a baseline,
+// |psi|^2 as a thick line rising from it, and the grid ends as axis labels.
+import { SNAP, SNAP_HEADER } from './qs-api.js';
+
+// Christmas palette: pine potential, holly-red Re, ribbon-gold Im, snow-white |psi|^2
+const C = {
+  plotBg: '#06120c',
+  potential: 'rgba(76, 140, 92, 0.38)',
+  re: 'rgba(239, 91, 103, 0.92)',
+  im: 'rgba(242, 195, 91, 0.92)',
+  prob: '#ffffff',
+  probe: '#f2c35b',
+  band: 'rgba(242, 195, 91, 0.10)',
+  bandEdge: 'rgba(242, 195, 91, 0.45)',
+  baseline: 'rgba(255, 255, 255, 0.12)',
+  axis: '#a7b8a4',
+};
+
+export class PlotView {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.g = canvas.getContext('2d');
+    this.ampScale = 0;
+    this.probScale = 0;
+    this.snap = null;
+  }
+
+  // Peak-hold with a slow decay keeps the scale steady while the packet breathes.
+  setSnapshot(snap) {
+    this.snap = snap;
+    const n = snap[SNAP.n] | 0;
+    const re = snap.subarray(SNAP_HEADER, SNAP_HEADER + n);
+    const im = snap.subarray(SNAP_HEADER + n, SNAP_HEADER + 2 * n);
+    const pr = snap.subarray(SNAP_HEADER + 2 * n, SNAP_HEADER + 3 * n);
+    let peakAmp = 0, peakProb = 0;
+    for (let i = 0; i < n; ++i) {
+      peakAmp = Math.max(peakAmp, Math.abs(re[i]), Math.abs(im[i]));
+      peakProb = Math.max(peakProb, pr[i]);
+    }
+    this.ampScale = Math.max(peakAmp, this.ampScale * 0.985);
+    this.probScale = Math.max(peakProb, this.probScale * 0.985);
+  }
+
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    return dpr;
+  }
+
+  draw(mapping) {
+    const dpr = this.resize();
+    const g = this.g;
+    const W = this.canvas.width, H = this.canvas.height;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = C.plotBg;
+    g.fillRect(0, 0, W, H);
+    g.scale(dpr, dpr);
+    const w = W / dpr, h = H / dpr;
+
+    const s = this.snap;
+    const n = s ? s[SNAP.n] | 0 : 0;
+    if (!s || n < 2 || !(s[SNAP.xMax] > s[SNAP.xMin])) {
+      g.fillStyle = '#a7b8a4';
+      g.font = '15px system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('Play a note', w / 2, h / 2);
+      return;
+    }
+
+    const pad = 4;
+    const left = pad, right = w - pad, top = pad, bottom = h - pad, ph = bottom - top;
+    const xMin = s[SNAP.xMin], xMax = s[SNAP.xMax];
+    const xToPx = (x) => left + ((x - xMin) / (xMax - xMin)) * (right - left);
+    const iToPx = (i) => left + (i / (n - 1)) * (right - left);
+    const re = s.subarray(SNAP_HEADER, SNAP_HEADER + n);
+    const im = s.subarray(SNAP_HEADER + n, SNAP_HEADER + 2 * n);
+    const pr = s.subarray(SNAP_HEADER + 2 * n, SNAP_HEADER + 3 * n);
+    const v = s.subarray(SNAP_HEADER + 3 * n, SNAP_HEADER + 4 * n);
+
+    // V(x), clipped to vDisplayMax, filled up from the bottom
+    const vMax = s[SNAP.vDisplayMax] > 0 ? s[SNAP.vDisplayMax] : 1;
+    g.beginPath();
+    g.moveTo(left, bottom);
+    for (let i = 0; i < n; ++i) g.lineTo(iToPx(i), bottom - Math.min(1, Math.max(0, v[i] / vMax)) * ph);
+    g.lineTo(right, bottom);
+    g.closePath();
+    g.fillStyle = C.potential;
+    g.fill();
+
+    g.save();
+    g.beginPath();
+    g.rect(left, top, right - left, ph);
+    g.clip();
+
+    // readout region: the probe point, or the scanned band
+    if (mapping === 0) {
+      const px = xToPx(s[SNAP.probeX]);
+      g.strokeStyle = C.probe;
+      g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(px, top); g.lineTo(px, bottom); g.stroke();
+    } else {
+      const x0 = xToPx(Math.min(s[SNAP.scanLo], s[SNAP.scanHi]));
+      const x1 = xToPx(Math.max(s[SNAP.scanLo], s[SNAP.scanHi]));
+      g.fillStyle = C.band;
+      g.fillRect(x0, top, Math.max(1, x1 - x0), ph);
+      g.strokeStyle = C.bandEdge;
+      g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x0, top); g.lineTo(x0, bottom); g.moveTo(x1, top); g.lineTo(x1, bottom); g.stroke();
+    }
+
+    // psi: Re and Im oscillate about a baseline; |psi|^2 rises from it
+    const y0 = top + 0.62 * ph;
+    const ampH = 0.34 * ph, probH = 0.58 * ph;
+    const amp = Math.max(this.ampScale, 1e-9);
+    const prob = Math.max(this.probScale, 1e-12);
+    g.strokeStyle = C.baseline;
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(left, Math.round(y0) + 0.5); g.lineTo(right, Math.round(y0) + 0.5); g.stroke();
+
+    const line = (arr, scale, height, color, width) => {
+      g.beginPath();
+      for (let i = 0; i < n; ++i) {
+        const y = y0 - (arr[i] / scale) * height;
+        if (i === 0) g.moveTo(iToPx(i), y); else g.lineTo(iToPx(i), y);
+      }
+      g.strokeStyle = color;
+      g.lineWidth = width;
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+      g.stroke();
+    };
+    line(re, amp, ampH, C.re, 1);
+    line(im, amp, ampH, C.im, 1);
+    line(pr, prob, probH, C.prob, 2.6);
+    g.restore();
+
+    // axis ends
+    g.fillStyle = C.axis;
+    g.font = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    g.textBaseline = 'bottom';
+    g.textAlign = 'left';
+    g.fillText(xMin.toFixed(1), left + 2, bottom - 1);
+    g.textAlign = 'right';
+    g.fillText(xMax.toFixed(1), right - 2, bottom - 1);
+  }
+}
+
+export function readoutText(s) {
+  if (!s) return 'no snapshot yet';
+  return `t ${s[SNAP.time].toFixed(2)}   norm ${s[SNAP.norm].toFixed(6)}   E ${s[SNAP.energy].toFixed(4)}   ` +
+    `substeps ${s[SNAP.substeps] | 0}   eRef ${s[SNAP.eRef].toFixed(4)}   ${s[SNAP.active] ? '[sounding]' : '[idle]'}`;
+}

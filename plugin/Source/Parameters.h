@@ -1,0 +1,216 @@
+// Parameter IDs, ranges and the APVTS layout. One parameter per qs::Params field;
+// each ID is the field name.
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <qs/engine.h>
+
+#include <cmath>
+#include <functional>
+
+namespace qsp {
+
+namespace id {
+inline constexpr const char* potential = "potential";
+inline constexpr const char* mapping = "mapping";
+inline constexpr const char* output = "output";
+inline constexpr const char* mass = "mass";
+inline constexpr const char* depth = "depth";
+inline constexpr const char* width = "width";
+inline constexpr const char* packetPos = "packetPos";
+inline constexpr const char* momentum = "momentum";
+inline constexpr const char* packetWidth = "packetWidth";
+inline constexpr const char* probePos = "probePos";
+inline constexpr const char* scanSpeed = "scanSpeed";
+inline constexpr const char* lfoTarget = "lfoTarget";
+inline constexpr const char* lfoRate = "lfoRate";
+inline constexpr const char* lfoAmount = "lfoAmount";
+inline constexpr const char* lfoSync = "lfoSync";
+inline constexpr const char* lfoRatio = "lfoRatio";
+inline constexpr const char* lfo2Target = "lfo2Target";
+inline constexpr const char* lfo2Rate = "lfo2Rate";
+inline constexpr const char* lfo2Amount = "lfo2Amount";
+inline constexpr const char* lfo2Sync = "lfo2Sync";
+inline constexpr const char* lfo2Ratio = "lfo2Ratio";
+inline constexpr const char* gain = "gain";
+inline constexpr const char* attack = "attack";
+inline constexpr const char* decay = "decay";
+inline constexpr const char* sustain = "sustain";
+inline constexpr const char* release = "release";
+}  // namespace id
+
+inline const juce::StringArray& potentialChoices() {
+    static const juce::StringArray c{"Harmonic", "Square well", "Double well", "Barrier box"};
+    return c;
+}
+inline const juce::StringArray& mappingChoices() {
+    static const juce::StringArray c{"Probe", "Scan"};
+    return c;
+}
+inline const juce::StringArray& outputChoices() {
+    static const juce::StringArray c{"Re / Im", "Prob", "Mono"};
+    return c;
+}
+inline const juce::StringArray& lfoTargetChoices() {
+    static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt"};
+    return c;
+}
+
+// Synced-LFO ratios (LFO frequency / note frequency). A choice list rather than a
+// float, so the musically useful ratios (1/2, 1, 3/2, 2, 3, 4 ...) are single
+// steps and automation lands on them exactly.
+inline constexpr double kLfoRatios[] = {0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0, 1.25, 4.0 / 3.0,
+                                        1.5,  2.0,       2.5, 3.0,       4.0,  5.0, 6.0,  8.0};
+inline constexpr int kNumLfoRatios = static_cast<int>(sizeof(kLfoRatios) / sizeof(kLfoRatios[0]));
+inline const juce::StringArray& lfoRatioChoices() {
+    static const juce::StringArray c{"x 1/4", "x 1/3", "x 1/2", "x 2/3", "x 3/4", "x 1",
+                                     "x 5/4", "x 4/3", "x 3/2", "x 2",   "x 5/2", "x 3",
+                                     "x 4",   "x 5",   "x 6",   "x 8"};
+    jassert(c.size() == kNumLfoRatios);
+    return c;
+}
+inline int lfoRatioIndex(double ratio) {
+    int best = 0;
+    for (int i = 1; i < kNumLfoRatios; ++i)
+        if (std::abs(kLfoRatios[i] - ratio) < std::abs(kLfoRatios[best] - ratio)) best = i;
+    return best;
+}
+
+inline juce::NormalisableRange<float> skewedRange(float lo, float hi, float centre) {
+    juce::NormalisableRange<float> r{lo, hi};
+    r.setSkewForCentre(centre);
+    return r;
+}
+
+inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
+    using juce::AudioParameterBool;
+    using juce::AudioParameterChoice;
+    using juce::AudioParameterFloat;
+    using juce::AudioParameterFloatAttributes;
+    using juce::NormalisableRange;
+    using juce::ParameterID;
+
+    const qs::Params d;  // engine defaults are the parameter defaults
+    auto f = [](const char* pid, const char* name, NormalisableRange<float> range, double def,
+                const char* label = "") {
+        return std::make_unique<AudioParameterFloat>(
+            ParameterID{pid, 1}, name, range, static_cast<float>(def),
+            AudioParameterFloatAttributes().withLabel(label).withStringFromValueFunction(
+                [](float v, int) { return juce::String(v, std::abs(v) < 10.0f ? 3 : 2); }));
+    };
+    auto c = [](const char* pid, const char* name, const juce::StringArray& choices, int def) {
+        return std::make_unique<AudioParameterChoice>(ParameterID{pid, 1}, name, choices, def);
+    };
+
+    auto b = [](const char* pid, const char* name, bool def) {
+        return std::make_unique<AudioParameterBool>(ParameterID{pid, 1}, name, def);
+    };
+
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add(c(id::potential, "Potential", potentialChoices(), static_cast<int>(d.potential)),
+               c(id::mapping, "Mapping", mappingChoices(), static_cast<int>(d.mapping)),
+               c(id::output, "Output", outputChoices(), static_cast<int>(d.output)),
+               f(id::mass, "Mass", {0.2f, 5.0f}, d.mass),
+               f(id::depth, "Depth", skewedRange(0.1f, 50.0f, 5.0f), d.depth),
+               f(id::width, "Width", {0.5f, 14.0f}, d.width),
+               f(id::packetPos, "Packet pos", {-12.0f, 12.0f}, d.packetPos),
+               f(id::momentum, "Momentum", {-6.0f, 6.0f}, d.momentum),
+               f(id::packetWidth, "Packet width", {0.2f, 3.0f}, d.packetWidth),
+               f(id::probePos, "Probe pos", {-12.0f, 12.0f}, d.probePos),
+               f(id::scanSpeed, "Scan speed", skewedRange(0.1f, 40.0f, 4.0f), d.scanSpeed),
+               c(id::lfoTarget, "LFO 1 target", lfoTargetChoices(), static_cast<int>(d.lfoTarget)),
+               f(id::lfoRate, "LFO 1 rate", skewedRange(0.01f, 20.0f, 1.0f), d.lfoRate, "Hz"),
+               f(id::lfoAmount, "LFO 1 amount", {0.0f, 1.0f}, d.lfoAmount),
+               b(id::lfoSync, "LFO 1 sync", d.lfoSync),
+               c(id::lfoRatio, "LFO 1 ratio", lfoRatioChoices(), lfoRatioIndex(d.lfoRatio)),
+               c(id::lfo2Target, "LFO 2 target", lfoTargetChoices(), static_cast<int>(d.lfo2Target)),
+               f(id::lfo2Rate, "LFO 2 rate", skewedRange(0.01f, 20.0f, 1.0f), d.lfo2Rate, "Hz"),
+               f(id::lfo2Amount, "LFO 2 amount", {0.0f, 1.0f}, d.lfo2Amount),
+               b(id::lfo2Sync, "LFO 2 sync", d.lfo2Sync),
+               c(id::lfo2Ratio, "LFO 2 ratio", lfoRatioChoices(), lfoRatioIndex(d.lfo2Ratio)),
+               f(id::gain, "Gain", {0.0f, 1.0f}, d.gain),
+               f(id::attack, "Attack", skewedRange(0.001f, 5.0f, 0.1f), d.attack, "s"),
+               f(id::decay, "Decay", skewedRange(0.001f, 5.0f, 0.3f), d.decay, "s"),
+               f(id::sustain, "Sustain", {0.0f, 1.0f}, d.sustain),
+               f(id::release, "Release", skewedRange(0.001f, 10.0f, 0.5f), d.release, "s"));
+    return layout;
+}
+
+// Raw atomics for every parameter, looked up once. Reading them is lock-free, so
+// read() is safe on the audio thread and on the analysis thread.
+class ParamReader {
+public:
+    explicit ParamReader(const juce::AudioProcessorValueTreeState& s)
+        : potential(get(s, id::potential)), mapping(get(s, id::mapping)), output(get(s, id::output)),
+          mass(get(s, id::mass)), depth(get(s, id::depth)), width(get(s, id::width)),
+          packetPos(get(s, id::packetPos)), momentum(get(s, id::momentum)),
+          packetWidth(get(s, id::packetWidth)), probePos(get(s, id::probePos)),
+          scanSpeed(get(s, id::scanSpeed)), lfoTarget(get(s, id::lfoTarget)),
+          lfoRate(get(s, id::lfoRate)), lfoAmount(get(s, id::lfoAmount)),
+          lfoSync(get(s, id::lfoSync)), lfoRatio(get(s, id::lfoRatio)),
+          lfo2Target(get(s, id::lfo2Target)), lfo2Rate(get(s, id::lfo2Rate)),
+          lfo2Amount(get(s, id::lfo2Amount)), lfo2Sync(get(s, id::lfo2Sync)),
+          lfo2Ratio(get(s, id::lfo2Ratio)), gain(get(s, id::gain)),
+          attack(get(s, id::attack)), decay(get(s, id::decay)), sustain(get(s, id::sustain)),
+          release(get(s, id::release)) {}
+
+    qs::Params read() const noexcept {
+        qs::Params p;
+        p.potential = static_cast<qs::Potential>(index(*potential, 3));
+        p.mapping = static_cast<qs::Mapping>(index(*mapping, 1));
+        p.output = static_cast<qs::Output>(index(*output, 2));
+        p.mass = mass->load();
+        p.depth = depth->load();
+        p.width = width->load();
+        p.packetPos = packetPos->load();
+        p.momentum = momentum->load();
+        p.packetWidth = packetWidth->load();
+        p.probePos = probePos->load();
+        p.scanSpeed = scanSpeed->load();
+        p.lfoTarget = static_cast<qs::LfoTarget>(index(*lfoTarget, 3));
+        p.lfoRate = lfoRate->load();
+        p.lfoAmount = lfoAmount->load();
+        p.lfoSync = lfoSync->load() >= 0.5f;
+        p.lfoRatio = kLfoRatios[index(*lfoRatio, kNumLfoRatios - 1)];
+        p.lfo2Target = static_cast<qs::LfoTarget>(index(*lfo2Target, 3));
+        p.lfo2Rate = lfo2Rate->load();
+        p.lfo2Amount = lfo2Amount->load();
+        p.lfo2Sync = lfo2Sync->load() >= 0.5f;
+        p.lfo2Ratio = kLfoRatios[index(*lfo2Ratio, kNumLfoRatios - 1)];
+        p.gain = gain->load();
+        p.attack = attack->load();
+        p.decay = decay->load();
+        p.sustain = sustain->load();
+        p.release = release->load();
+        return p;
+    }
+
+private:
+    static std::atomic<float>* get(const juce::AudioProcessorValueTreeState& s, const char* pid) {
+        auto* a = s.getRawParameterValue(pid);
+        jassert(a != nullptr);
+        return a;
+    }
+    static int index(const std::atomic<float>& a, int maxIndex) noexcept {
+        return juce::jlimit(0, maxIndex, static_cast<int>(std::lround(a.load())));
+    }
+
+    std::atomic<float>*potential, *mapping, *output, *mass, *depth, *width, *packetPos, *momentum,
+        *packetWidth, *probePos, *scanSpeed, *lfoTarget, *lfoRate, *lfoAmount, *lfoSync, *lfoRatio,
+        *lfo2Target, *lfo2Rate, *lfo2Amount, *lfo2Sync, *lfo2Ratio, *gain, *attack,
+        *decay, *sustain, *release;
+};
+
+// True when two parameter sets give the same analyse() result: everything except
+// probePos, scanSpeed, the LFO, gain and the envelope.
+inline bool sameAnalysisInputs(const qs::Params& a, const qs::Params& b) noexcept {
+    // Exact comparison on purpose: any change at all means a new analysis.
+    const std::equal_to<qs::real> eq;
+    return a.potential == b.potential && a.mapping == b.mapping && a.output == b.output &&
+           eq(a.mass, b.mass) && eq(a.depth, b.depth) && eq(a.width, b.width) &&
+           eq(a.packetPos, b.packetPos) && eq(a.momentum, b.momentum) &&
+           eq(a.packetWidth, b.packetWidth);
+}
+
+}  // namespace qsp

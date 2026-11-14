@@ -1,0 +1,497 @@
+// Main thread: UI, parameter state, analysis scheduling, visuals, note input and
+// the MIDI file player. Audio runs in worklet.js; analyse() runs in
+// analysis-worker.js. Both get their own instance of qs.wasm from bytes fetched
+// here once.
+import {
+  PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
+  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset,
+} from './params.js';
+import { packParams } from './qs-api.js';
+import { AnalysisScheduler } from './analysis.js';
+import { parseMidi, base64ToBytes } from './midi.js';
+import { SongPlayer } from './player.js';
+import { SONGS } from './songs.js';
+import { PlotView, readoutText } from './plot.js';
+import { Waterfall } from './waterfall.js';
+import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
+
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- state
+// the engine defaults, rounded to float32 like the plugin's parameter atomics
+let params = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, roundParam(k, v)]));
+let eRef = 0;
+let wasmBytes = null;
+let ctx = null, node = null, masterGain = null;
+let startingAudio = null;
+const pendingToWorklet = [];
+let volume = 0.3;
+
+function post(msg) {
+  if (node) node.port.postMessage(msg);
+  else if (msg.type !== 'params' && msg.type !== 'eRef') pendingToWorklet.push(msg);  // params/eRef are re-sent on start
+}
+
+function setStatus(text, isError = false) {
+  const el = $('status');
+  el.textContent = text;
+  el.classList.toggle('error', isError);
+}
+
+// ---------------------------------------------------------------- analysis
+const analysisWorker = new Worker(new URL('./analysis-worker.js', import.meta.url), { type: 'module' });
+let analysisId = 1;
+const analysisWaiting = new Map();
+analysisWorker.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'result' || (m.type === 'error' && m.id)) {
+    const resolve = analysisWaiting.get(m.id);
+    analysisWaiting.delete(m.id);
+    if (resolve) resolve(m.type === 'result' ? m : { eRef: 0, error: m.message });
+  } else if (m.type === 'error') {
+    setStatus(`analysis worker: ${m.message}`, true);
+  }
+};
+analysisWorker.onerror = (e) => setStatus(`analysis worker failed: ${e.message || 'module workers unsupported?'}`, true);
+
+const analysis = new AnalysisScheduler({
+  runAnalysis: (p) => new Promise((resolve) => {
+    const id = analysisId++;
+    analysisWaiting.set(id, resolve);
+    analysisWorker.postMessage({ type: 'analyse', id, params: packParams(p) });
+    showAnalysis();
+  }),
+  publish: (value, result) => {
+    eRef = value;
+    post({ type: 'eRef', value });
+    showAnalysis(result);
+  },
+});
+
+function showAnalysis(result) {
+  const el = $('analysis');
+  if (analysis.isPending && !result) {
+    el.textContent = 'analysing ... (eRef 0: classical estimate until it lands)';
+    return;
+  }
+  const r = result || analysis.lastResult;
+  if (!r) { el.textContent = 'analysis: waiting'; return; }
+  if (r.error) { el.textContent = `analysis failed: ${r.error}`; return; }
+  el.textContent = `analysis: eRef ${r.eRef.toFixed(4)}  eMean ${r.eMean.toFixed(3)}  eSpread ${r.eSpread.toFixed(3)}  ` +
+    `levels ${r.levels}  (${r.ms.toFixed(1)} ms)`;
+}
+
+// ---------------------------------------------------------------- controls
+const controls = new Map();  // key -> { set(value), wrap }
+
+function formatValue(v) {
+  return Math.abs(v) < 10 ? v.toFixed(3) : v.toFixed(2);
+}
+
+function addChoice(fs, key, name, labels, toValue, fromValue) {
+  const wrap = document.createElement('label');
+  wrap.className = 'choice';
+  const span = document.createElement('span');
+  span.textContent = name;
+  const sel = document.createElement('select');
+  labels.forEach((c, i) => sel.add(new Option(c, String(i))));
+  sel.addEventListener('change', () => { setParam(key, toValue(+sel.value)); sel.blur(); });  // give the keys back to play
+  wrap.append(span, sel);
+  fs.appendChild(wrap);
+  controls.set(key, { wrap, set: (v) => { sel.value = String(fromValue(v)); } });
+}
+
+function addToggle(fs, key) {
+  const b = BOOLS[key];
+  const wrap = document.createElement('label');
+  wrap.className = 'toggle';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  const span = document.createElement('span');
+  span.textContent = b.name;
+  box.addEventListener('change', () => { setParam(key, box.checked ? 1 : 0); box.blur(); });
+  wrap.title = 'On: this LFO runs at a ratio of the note frequency. Off: at Rate in Hz.';
+  wrap.append(box, span);
+  fs.appendChild(wrap);
+  controls.set(key, { wrap, set: (v) => { box.checked = v >= 0.5; updateSyncState(key); } });
+}
+
+function addKnob(fs, key) {
+  const f = FLOATS[key];
+  const wrap = document.createElement('div');
+  wrap.className = 'knob';
+  const name = document.createElement('label');
+  name.textContent = f.name + (f.label ? ` (${f.label})` : '');
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '0';
+  range.max = '1000';
+  range.step = '1';
+  range.title = 'double-click: default';
+  range.id = `p-${key}`;
+  name.htmlFor = range.id;
+  const num = document.createElement('input');
+  num.type = 'text';
+  num.inputMode = 'decimal';
+  num.className = 'value';
+  num.setAttribute('aria-label', `${f.name} value`);
+  range.addEventListener('input', () => setParam(key, fromNormalised(f, +range.value / 1000), { fromSlider: true }));
+  range.addEventListener('dblclick', () => setParam(key, f.def));
+  num.addEventListener('change', () => {
+    const v = parseFloat(num.value);
+    if (Number.isFinite(v)) setParam(key, Math.min(f.hi, Math.max(f.lo, v)));
+    else controls.get(key).set(params[key]);
+    num.blur();
+  });
+  wrap.append(name, range, num);
+  fs.appendChild(wrap);
+  controls.set(key, {
+    wrap,
+    set: (v, fromSlider = false) => {
+      if (!fromSlider) range.value = String(Math.round(toNormalised(f, v) * 1000));
+      num.value = formatValue(v);
+    },
+  });
+}
+
+function buildControls() {
+  const host = $('groups');
+  for (const [title, ids] of GROUPS) {
+    const fs = document.createElement('fieldset');
+    fs.className = 'group';
+    const lg = document.createElement('legend');
+    lg.textContent = title;
+    fs.appendChild(lg);
+    for (const key of ids) {
+      if (key in CHOICES) addChoice(fs, key, CHOICE_NAMES[key], CHOICES[key], (i) => i, (v) => v | 0);
+      else if (key in RATIOS) addChoice(fs, key, RATIOS[key].name, LFO_RATIO_LABELS, (i) => LFO_RATIOS[i], ratioIndex);
+      else if (key in BOOLS) addToggle(fs, key);
+      else addKnob(fs, key);
+    }
+    host.appendChild(fs);
+  }
+
+  const presetHost = $('presets');
+  PRESETS.forEach((pr, i) => {
+    const b = document.createElement('button');
+    b.textContent = pr.name;
+    b.title = pr.physicsOnly ? 'Sets the potential, packet and readout; keeps LFO, gain and envelope' : 'Sets all parameters';
+    b.addEventListener('click', () => {
+      params = applyPreset(params, i);
+      refreshControls();
+      paramsChanged();
+    });
+    presetHost.appendChild(b);
+  });
+}
+
+// A synced LFO uses its ratio and ignores its rate; an unsynced one the reverse.
+function updateSyncState(syncKey) {
+  const b = BOOLS[syncKey];
+  const on = params[syncKey] >= 0.5;
+  controls.get(b.uses)?.wrap.classList.toggle('inactive', !on);
+  controls.get(b.ignores)?.wrap.classList.toggle('inactive', on);
+}
+
+function refreshControls() {
+  for (const [k, c] of controls) c.set(params[k]);
+}
+
+function setParam(key, value, { fromSlider = false } = {}) {
+  params[key] = roundParam(key, value);
+  controls.get(key).set(params[key], fromSlider);
+  paramsChanged();
+}
+
+function paramsChanged() {
+  post({ type: 'params', values: packParams(params) });
+  analysis.update(params);
+  plotDirty = true;
+}
+
+// ---------------------------------------------------------------- audio
+async function loadWasm() {
+  const res = await fetch(new URL('./qs.wasm', import.meta.url));
+  if (!res.ok) throw new Error(`qs.wasm: HTTP ${res.status} (run ./build.sh)`);
+  return res.arrayBuffer();
+}
+
+async function startAudio() {
+  if (ctx) {
+    if (ctx.state !== 'running') await ctx.resume();
+    updateAudioButton();
+    return;
+  }
+  if (startingAudio) return startingAudio;
+  startingAudio = (async () => {
+    if (!wasmBytes) throw new Error('qs.wasm is not loaded yet');
+    const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC({ latencyHint: 'interactive' });
+    const resumed = ctx.resume();  // inside the user gesture
+    await ctx.audioWorklet.addModule(new URL('./worklet.js', import.meta.url));
+    node = new AudioWorkletNode(ctx, 'qs-processor', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      processorOptions: { wasmBytes: wasmBytes.slice(0) },
+    });
+    node.port.onmessage = onWorkletMessage;
+    node.onprocessorerror = () => setStatus('audio processor error (see console)', true);
+    masterGain = new GainNode(ctx, { gain: volume });
+    node.connect(masterGain).connect(ctx.destination);
+    node.port.postMessage({ type: 'params', values: packParams(params) });
+    node.port.postMessage({ type: 'eRef', value: eRef });
+    for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
+    await resumed;
+    ctx.onstatechange = updateAudioButton;
+    updateAudioButton();
+    enableMidi();
+  })();
+  try {
+    await startingAudio;
+  } catch (err) {
+    setStatus(`audio failed to start: ${err.message}`, true);
+    ctx = null; node = null;
+  } finally {
+    startingAudio = null;
+  }
+}
+
+function updateAudioButton() {
+  const b = $('audio');
+  if (!ctx) { b.textContent = 'Start audio'; return; }
+  b.textContent = ctx.state === 'running' ? 'Pause audio' : 'Resume audio';
+  $('audioInfo').textContent = `${ctx.sampleRate} Hz, ${ctx.state}` +
+    (ctx.baseLatency ? `, base latency ${(ctx.baseLatency * 1000).toFixed(1)} ms` : '');
+}
+
+$('audio').addEventListener('click', async () => {
+  if (ctx && ctx.state === 'running') { await ctx.suspend(); updateAudioButton(); return; }
+  await startAudio();
+});
+
+$('volume').value = String(volume);
+$('volume').addEventListener('input', () => {
+  volume = +$('volume').value;
+  $('volumeValue').textContent = volume.toFixed(2);
+  if (masterGain) masterGain.gain.setTargetAtTime(volume, ctx.currentTime, 0.02);
+});
+$('volumeValue').textContent = volume.toFixed(2);
+
+// ---------------------------------------------------------------- snapshots
+const received = [];
+let lastSnap = null;
+let plotDirty = true;
+
+function onWorkletMessage(e) {
+  const m = e.data;
+  if (m.type === 'snapshot') {
+    received.push(m.buffer);
+  } else if (m.type === 'ready') {
+    setStatus(`engine ready at ${m.sampleRate} Hz`);
+  } else if (m.type === 'error') {
+    setStatus(`audio engine: ${m.message}`, true);
+  }
+}
+
+const plot = new PlotView($('plot'));
+let waterfall = null;
+try {
+  waterfall = new Waterfall($('waterfall'));
+  if (waterfall.error) $('wfNote').textContent = waterfall.error;
+} catch (err) {
+  $('wfNote').textContent = `waterfall unavailable: ${err.message}`;
+}
+
+$('wfMode').addEventListener('click', () => {
+  if (!waterfall) return;
+  waterfall.mode = 1 - waterfall.mode;
+  $('wfMode').textContent = waterfall.mode === 0 ? 'Shading: probability' : 'Shading: phase';
+  plotDirty = true;
+});
+
+function frame() {
+  if (received.length > 0) {
+    for (const buf of received) waterfall?.push(buf);
+    const newest = received[received.length - 1];
+    plot.setSnapshot(newest);
+    // return every buffer except the one the plot keeps
+    for (const buf of received) if (buf !== newest) node?.port.postMessage({ type: 'recycle', buffer: buf }, [buf.buffer]);
+    if (lastSnap) node?.port.postMessage({ type: 'recycle', buffer: lastSnap }, [lastSnap.buffer]);
+    lastSnap = newest;
+    received.length = 0;
+    plotDirty = true;
+    $('readout').textContent = readoutText(newest);
+  }
+  if (plotDirty) {
+    plot.draw(params.mapping);
+    waterfall?.draw();
+    plotDirty = false;
+  }
+  if (player.playing) $('songPos').textContent = `${player.position().toFixed(1)} / ${player.song.duration.toFixed(1)} s`;
+  requestAnimationFrame(frame);
+}
+window.addEventListener('resize', () => { plotDirty = true; });
+
+// ---------------------------------------------------------------- notes
+function noteOn(note, velocity, source) {
+  if (!ctx) startAudio();
+  post({ type: 'noteOn', note, velocity, source });
+  piano.setLit(note, true);
+}
+function noteOff(note, source) {
+  post({ type: 'noteOff', note, source });
+  piano.setLit(note, false);
+}
+function allNotesOff() {
+  post({ type: 'allNotesOff' });
+  piano.clearLit();
+}
+
+const piano = new PianoKeyboard($('piano'), {
+  lo: 36, hi: 96,
+  noteOn: (n, v) => noteOn(n, v, 'ui'),
+  noteOff: (n) => noteOff(n, 'ui'),
+});
+const computerKeys = new ComputerKeyboard({
+  noteOn: (n, v) => noteOn(n, v, 'keys'),
+  noteOff: (n) => noteOff(n, 'keys'),
+  onOctave: (base) => { $('octave').textContent = `keys A..K = ${noteName(base)}..${noteName(base + 12)}`; },
+});
+$('octave').textContent = `keys A..K = ${noteName(computerKeys.base)}..${noteName(computerKeys.base + 12)}`;
+$('panic').addEventListener('click', () => { player.stop(); songStopped(); allNotesOff(); });
+
+// ---------------------------------------------------------------- Web MIDI
+let midiAccess = null;
+async function enableMidi() {
+  if (midiAccess) return;
+  if (!navigator.requestMIDIAccess) {
+    $('midi').textContent = 'MIDI: not available in this browser';
+    return;
+  }
+  try {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+  } catch (err) {
+    $('midi').textContent = `MIDI: ${err.name === 'SecurityError' || err.name === 'NotAllowedError' ? 'permission denied' : err.message}`;
+    return;
+  }
+  const attach = () => {
+    const names = [];
+    for (const input of midiAccess.inputs.values()) {
+      input.onmidimessage = onMidiMessage;
+      names.push(input.name);
+    }
+    $('midi').textContent = names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: no inputs connected';
+  };
+  midiAccess.onstatechange = attach;
+  attach();
+}
+
+function onMidiMessage(e) {
+  const [status, d1 = 0, d2 = 0] = e.data;
+  const hi = status & 0xf0;
+  if (hi === 0x90 && d2 > 0) noteOn(d1, d2 / 127, 'midi');
+  else if (hi === 0x80 || hi === 0x90) noteOff(d1, 'midi');
+  else if (hi === 0xb0 && (d1 === 120 || d1 === 123)) allNotesOff();
+}
+
+// ---------------------------------------------------------------- MIDI file player
+const songTimers = new Set();
+const player = new SongPlayer({
+  now: () => ctx.currentTime,
+  post: (m) => {
+    post(m);
+    // light the keys in time with the audio
+    if ((m.type === 'noteOn' || m.type === 'noteOff') && typeof m.time === 'number') {
+      const id = setTimeout(() => { songTimers.delete(id); piano.setLit(m.note, m.type === 'noteOn'); },
+        Math.max(0, (m.time - ctx.currentTime) * 1000));
+      songTimers.add(id);
+    }
+  },
+  onEnd: () => { songStopped(); },
+});
+
+const songList = SONGS.map((s) => ({ title: s.title, bytes: () => base64ToBytes(s.b64) }));
+
+function fillSongSelect(selectIndex = 0) {
+  const sel = $('song');
+  sel.textContent = '';
+  songList.forEach((s, i) => sel.add(new Option(s.title, String(i))));
+  sel.value = String(selectIndex);
+}
+
+function addSongFile(file) {
+  file.arrayBuffer().then((buf) => {
+    const bytes = new Uint8Array(buf);
+    try {
+      parseMidi(bytes);
+    } catch (err) {
+      $('songInfo').textContent = `${file.name}: ${err.message}`;
+      return;
+    }
+    songList.push({ title: file.name, bytes: () => bytes });
+    fillSongSelect(songList.length - 1);
+    describeSong();
+  });
+}
+
+function describeSong() {
+  const s = songList[+$('song').value];
+  if (!s) return;
+  try {
+    const song = parseMidi(s.bytes());
+    $('songInfo').textContent = `${song.noteCount} notes, ${song.duration.toFixed(1)} s`;
+  } catch (err) {
+    $('songInfo').textContent = err.message;
+  }
+}
+
+function songStopped() {
+  for (const id of songTimers) clearTimeout(id);
+  songTimers.clear();
+  piano.clearLit();
+  $('play').textContent = 'Play';
+  $('songPos').textContent = '';
+}
+
+$('song').addEventListener('change', describeSong);
+$('loop').addEventListener('change', () => player.setLoop($('loop').checked));
+$('songFile').addEventListener('change', () => { for (const f of $('songFile').files) addSongFile(f); $('songFile').value = ''; });
+$('play').addEventListener('click', async () => {
+  if (player.playing) { player.stop(); songStopped(); return; }
+  await startAudio();
+  if (!ctx) return;
+  const s = songList[+$('song').value];
+  let song;
+  try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return; }
+  allNotesOff();
+  player.start(song, { loop: $('loop').checked });
+  $('play').textContent = 'Stop';
+});
+
+// drag and drop a .mid anywhere on the page
+window.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dropping'); });
+window.addEventListener('dragleave', (e) => { if (e.target === document.documentElement || !e.relatedTarget) document.body.classList.remove('dropping'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  document.body.classList.remove('dropping');
+  for (const f of e.dataTransfer?.files || []) if (/\.midi?$/i.test(f.name)) addSongFile(f);
+});
+
+// ---------------------------------------------------------------- boot
+buildControls();
+refreshControls();
+fillSongSelect();
+describeSong();
+requestAnimationFrame(frame);
+
+loadWasm().then((bytes) => {
+  wasmBytes = bytes;
+  analysisWorker.postMessage({ type: 'init', bytes: bytes.slice(0) });
+  analysis.update(params);
+  setStatus('ready: press Start audio, a key, or Play');
+}).catch((err) => {
+  setStatus(`${err.message}. Serve web/ over http (see README), not file://`, true);
+});
+
+if (!navigator.requestMIDIAccess) $('midi').textContent = 'MIDI: not available in this browser';

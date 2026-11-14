@@ -1,0 +1,174 @@
+// Schrodinger synth engine: the physics core shared by the plugin, the offline
+// renderer, and (later) the Daisy firmware.
+//
+// C++17 standard library only. The constructor, prepare() and analyse() allocate
+// or take time; every other method is real-time safe (no allocation, locks, I/O
+// or exceptions) and is meant to be called from the audio thread only.
+//
+// Units are dimensionless with hbar = 1. The time integrator is Crank-Nicolson
+// on a second-order finite-difference grid with psi = 0 just outside both ends:
+//
+//   (1 + i dt/2 H) psi(t+dt) = (1 - i dt/2 H) psi(t),   H = -1/(2m) d2/dx2 + V(x,t)
+//
+// H is tridiagonal, so a step is one O(N) tridiagonal solve. It is unitary for
+// any dt and any V, which is why it replaced split-step Fourier: steep walls cost
+// nothing extra, and V may change every step. Its only error is a phase lag that
+// grows with (E dt)^2, so the solver runs in a shifted gauge (V - E_mean, which
+// keeps |E dt| small) and rotates the output back by exp(-i E_mean t) exactly.
+// The reference implementation is ../../../reference_cn.py.
+#pragma once
+
+#include <array>
+#include <complex>
+#include <cstdint>
+
+namespace qs {
+
+using real = double;
+using cplx = std::complex<double>;
+
+// Grid extent per potential (x units, same as schro.py presets):
+//   Harmonic   [-20, 20]                V = 0.5 m x^2               (omega = 1)
+//   SquareWell [-(w/2+3), w/2+3]        walls of height `depth` at +-w/2, edge 0.15
+//   DoubleWell [-L/2, L/2], L = max(20, 2w+12)   V = depth ((x/a)^2 - 1)^2, a = w/2
+//   BarrierBox [-16, 16]                walls (height 40) at +-15, barrier of height
+//                                       `depth`, width w, smoothed edges 0.08
+// The grid is rebuilt at noteOn only. Modulation (below) moves V on the existing grid.
+enum class Potential : int { Harmonic = 0, SquareWell = 1, DoubleWell = 2, BarrierBox = 3 };
+
+enum class Mapping : int {
+    Probe = 0,  // psi(x_probe, t) once per audio sample: the partials are energy levels
+    Scan = 1,   // psi over the classically allowed region, read as one band-limited
+                // wavetable cycle at the note pitch; the solver runs at scanSpeed
+};
+
+enum class Output : int {
+    ReIm = 0,  // L = Re psi, R = Im psi
+    Prob = 1,  // L = R = |psi|^2 (DC-blocked)
+    Mono = 2,  // L = R = Re psi
+};
+
+// Two LFOs move the potential while a note sounds. Their effects add: depth and
+// width factors sum (1 + a1 s1 + a2 s2), shifts and tilts sum.
+enum class LfoTarget : int {
+    Depth = 0,  // depth * (1 + amount * sin); on Harmonic, the curvature
+    Width = 1,  // width * (1 + 0.5 * amount * sin)
+    Shift = 2,  // V(x - 2 * amount * sin): shakes the potential sideways
+    Tilt = 3,   // V + amount * sin * eMean * x / (half grid): a field pushing the particle
+};
+
+// All fields are in simulation units. The plugin owns ranges, skew and presets.
+struct Params {
+    Potential potential = Potential::Harmonic;
+    Mapping mapping = Mapping::Probe;
+    Output output = Output::ReIm;
+
+    real mass = 1.0;
+    real depth = 3.0;        // see Potential
+    real width = 4.0;        // see Potential; unused by Harmonic
+    real packetPos = 3.0;    // initial packet centre (x)
+    real momentum = 0.0;     // initial k0
+    real packetWidth = 0.7;  // initial sigma
+    real probePos = 3.0;     // Probe read point (x)
+    real scanSpeed = 4.0;    // Scan: simulated time per audio second
+
+    // A synced LFO runs at ratio x the note frequency instead of `rate` Hz. That reaches
+    // the regime where the potential moves as fast as the particle: at ratio 2 on the
+    // harmonic well's depth, parametric resonance pumps energy into the packet.
+    LfoTarget lfoTarget = LfoTarget::Depth;
+    real lfoRate = 0.5;      // Hz
+    real lfoAmount = 0.0;    // 0..1
+    bool lfoSync = false;
+    real lfoRatio = 1.0;
+    LfoTarget lfo2Target = LfoTarget::Shift;
+    real lfo2Rate = 0.2;     // Hz
+    real lfo2Amount = 0.0;   // 0..1
+    bool lfo2Sync = false;
+    real lfo2Ratio = 1.0;
+
+    real gain = 0.5;         // linear, before the tanh soft clip
+    real attack = 0.005;     // seconds
+    real decay = 0.3;        // seconds
+    real sustain = 1.0;      // 0..1
+    real release = 0.25;     // seconds
+};
+
+// Result of analyse(): the spectrum the probe will play, from the static
+// (unmodulated) Hamiltonian and the initial packet.
+struct Analysis {
+    bool valid = false;
+    real eMean = 0;       // <H> of the initial packet
+    real eSpread = 0;     // sqrt(<H^2> - <H>^2)
+    real eRef = 1;        // population-weighted spacing between adjacent levels near
+                          // eMean (near-degenerate levels merged): the note frequency
+    real eClassical = 1;  // classical orbit frequency at eMean (fallback estimate)
+    int levels = 0;                        // number of entries below
+    std::array<real, 64> energy{};         // most populated levels, by population
+    std::array<real, 64> population{};
+};
+
+// Read-only copy of the state for a GUI. The audio thread fills it via snapshot();
+// the caller owns any hand-off to another thread.
+constexpr int kMaxGrid = 1024;
+struct Snapshot {
+    int n = 0;
+    real xMin = 0, xMax = 0;
+    std::array<float, kMaxGrid> re{}, im{}, prob{}, v{};
+    real vDisplayMax = 1;        // V is drawn clipped to this
+    real time = 0;               // simulated time since noteOn
+    real norm = 1, energy = 0;
+    real probeX = 0;
+    real scanLo = 0, scanHi = 0;
+    int substeps = 1;            // solver steps per sample (Probe) or per hop (Scan)
+    real eRef = 1;               // reference energy in use
+    bool active = false;         // sounding or releasing
+    std::uint64_t serial = 0;
+};
+
+class Engine {
+public:
+    explicit Engine(int gridPoints = 512);  // gridPoints <= kMaxGrid; allocates
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    void prepare(double sampleRate, int maxBlockSize);  // allocates
+
+    // Not real-time: builds the grid, V and packet for `p` and finds the levels
+    // the packet populates (tridiagonal eigenvalues + inverse iteration). Run it
+    // off the audio thread whenever a parameter other than probePos, scanSpeed,
+    // LFO, gain or envelope changes, and pass eRef to setReferenceEnergy().
+    static Analysis analyse(const Params& p, int gridPoints = 512);
+
+    void setParams(const Params& p);         // RT. depth/width/mass apply live (a quench)
+    // RT. 0 = not known yet. Latched at noteOn: a held note keeps its pitch scale
+    // while the potential moves; only a note that started without one (on the
+    // classical estimate) adopts the first non-zero value that arrives.
+    void setReferenceEnergy(real eRef);
+    void noteOn(real freqHz, float velocity);  // RT. rebuilds grid + packet, sets pitch
+    void noteOff();                            // RT. starts the release
+    void setPitch(real freqHz);                // RT. new pitch without re-initialising
+
+    void process(float* left, float* right, int numSamples);  // RT, overwrites
+
+    void snapshot(Snapshot& out) const;  // RT
+
+    // Diagnostics and test hooks (RT, except psi(), which copies into a buffer it
+    // allocates on first use).
+    real norm() const;
+    real energy() const;    // <H> in the physical gauge
+    int substeps() const;
+    real dt() const;
+    real simTime() const;
+    int gridSize() const;
+    const cplx* psi() const;  // solver state (shifted gauge; |psi| is gauge-free)
+    const real* x() const;
+    void stepOnce();          // one CN step of dt() with the current V
+    bool active() const;
+
+private:
+    struct Impl;
+    Impl* impl_;
+};
+
+}  // namespace qs

@@ -1,0 +1,12 @@
+# builds
+/build/
+/build-core/
+/web/test/build/
+__pycache__/
+.venv/
+
+# renders and scratch output (regenerate with render.py, qs_render, qs_song)
+/out/
+
+# score scans: third-party files, linked from README instead of redistributed
+*.pdf

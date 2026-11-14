@@ -1,0 +1,99 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <qs/engine.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "Parameters.h"
+#include "TripleBuffer.h"
+
+class SchrodingerAudioProcessor final : public juce::AudioProcessor {
+public:
+    static constexpr int kGridPoints = 512;
+
+    SchrodingerAudioProcessor();
+    ~SchrodingerAudioProcessor() override;
+
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override;
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    // Presets: physics fields reset to the engine defaults, then the preset's values.
+    // The LFO, gain and envelope are left as they are. Call from the message thread
+    // (or, headless, from the thread that owns the processor).
+    static const juce::StringArray& presetNames();
+    void applyPreset(int index);
+
+    // Blocks until the reference energy published to the audio thread was computed
+    // from the current analysis-relevant parameters. Not for the audio thread.
+    bool waitForAnalysis(int timeoutMs);
+
+    // Current parameter values as engine params; lock-free.
+    qs::Params currentParams() const noexcept { return reader_.read(); }
+
+    // GUI side of the snapshot hand-off. Only one consumer (the editor) may call this.
+    // Returns true and copies into `out` when a newer snapshot has been published.
+    bool fetchSnapshot(qs::Snapshot& out);
+
+    double referenceEnergy() const noexcept { return eRef_.load(std::memory_order_relaxed); }
+
+    juce::AudioProcessorValueTreeState apvts;
+    juce::MidiKeyboardState keyboardState;
+
+private:
+    class AnalysisThread;
+
+    void renderRange(float* left, float* right, int from, int to) noexcept;
+    void handleMidi(const juce::MidiMessage& m) noexcept;
+    void removeHeld(int note) noexcept;
+
+    qsp::ParamReader reader_;
+    qs::Engine engine_{kGridPoints};
+
+    // Reference energy, written by the analysis thread, read at every block start.
+    std::atomic<double> eRef_{0.0};  // 0 = engine's classical estimate
+    static_assert(std::atomic<double>::is_always_lock_free);
+
+    std::unique_ptr<AnalysisThread> analysis_;
+
+    // Snapshot hand-off, audio thread -> editor.
+    std::unique_ptr<qsp::TripleBuffer<qs::Snapshot>> snapshots_;
+    int samplesPerSnapshot_ = 800;
+    int samplesToSnapshot_ = 0;
+
+    // Monophonic last-note priority: held notes in press order, top = sounding.
+    std::array<int, 128> held_{};
+    int numHeld_ = 0;
+
+    std::vector<float> scratch_;  // right channel for mono layouts
+    int maxBlock_ = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SchrodingerAudioProcessor)
+};

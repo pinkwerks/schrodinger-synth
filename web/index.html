@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Schrödinger Synth</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%E2%9D%84%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+  <script type="module" src="snow.js"></script>
+</head>
+<body>
+  <header>
+    <h1><span class="holly">❄</span> Schrödinger synth <span class="sub">a quantum sleigh ride</span></h1>
+    <button id="audio" class="primary">Start audio</button>
+    <span id="audioInfo" class="muted"></span>
+    <label class="volume">Volume
+      <input id="volume" type="range" min="0" max="1" step="0.01">
+      <span id="volumeValue" class="mono"></span>
+    </label>
+    <span id="midi" class="muted">MIDI: enabled with audio</span>
+    <span id="status" class="muted">loading qs.wasm ...</span>
+    <button id="snowToggle" title="Toggle the falling snow">❄ Snow</button>
+  </header>
+  <canvas id="snow" aria-hidden="true"></canvas>
+
+  <main>
+    <section class="view">
+      <div class="readout-row">
+        <span id="readout" class="mono">no snapshot yet</span>
+        <span class="legend">
+          <i class="sw v"></i>V <i class="sw re"></i>Re <i class="sw im"></i>Im <i class="sw pr"></i>|psi|<sup>2</sup>
+        </span>
+      </div>
+      <canvas id="plot"></canvas>
+      <div class="readout-row">
+        <span id="analysis" class="mono muted">analysis: waiting</span>
+        <span>
+          <span id="wfNote" class="muted"></span>
+          <button id="wfMode">Shading: probability</button>
+        </span>
+      </div>
+      <canvas id="waterfall"></canvas>
+    </section>
+
+    <section id="groups" class="groups"></section>
+
+    <section class="row">
+      <div class="presets">
+        <span class="section-title">Presets</span>
+        <span id="presets"></span>
+      </div>
+      <div class="songs">
+        <span class="section-title">Song</span>
+        <select id="song" aria-label="Song"></select>
+        <button id="play">Play</button>
+        <label><input id="loop" type="checkbox"> Loop</label>
+        <label class="file">Load .mid<input id="songFile" type="file" accept=".mid,.midi,audio/midi" multiple></label>
+        <span id="songInfo" class="muted"></span>
+        <span id="songPos" class="mono muted"></span>
+      </div>
+    </section>
+
+    <section class="keys">
+      <div class="keys-bar">
+        <span id="octave" class="muted"></span>
+        <span class="muted">Z / X octave down / up. Drop a .mid file anywhere to add it.</span>
+        <button id="panic">All notes off</button>
+      </div>
+      <div id="piano"></div>
+    </section>
+  </main>
+</body>
+</html>

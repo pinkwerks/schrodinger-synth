@@ -1,0 +1,96 @@
+# Schrodinger synth
+
+A synthesizer whose sound is read out of a live simulation of the 1D time-dependent
+Schrodinger equation. It comes as a VST3 plugin and standalone app (JUCE), and as a
+browser version (WebAssembly + WebGL2) that runs from GitHub Pages:
+https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is public).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `core/include/qs/engine.h` | The engine's interface and contract (units, threading, potentials, mappings) |
+| `core/src/engine.cpp` | Crank-Nicolson solver, analysis, probe and scan read-outs, envelope |
+| `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, no allocation on the audio path, CPU cost |
+| `reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
+| `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
+| `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
+| `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
+| `tools/scores/` | Carol melodies transcribed from public-domain scores, as JSON; `tools/score_to_midi.py` turns them into MIDI |
+| `whoa` | A saved plugin state, used as the web version's "Whoa" preset |
+| `schro.py`, `render.py` | First split-step prototype and its test renders (`out/`) |
+
+## Build
+
+JUCE 9.0.4 is expected at `~/src/JUCE` (override with `-DJUCE_DIR=...`).
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build
+```
+
+Engine only, without JUCE:
+
+```bash
+cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DQS_BUILD_PLUGIN=OFF
+ninja -C build-core
+```
+
+## Test
+
+```bash
+build-core/core/qs_tests
+```
+
+After changing the physics in `engine.cpp`, make the same change in `reference_cn.py`
+and regenerate its data with `uv run python reference_cn.py`.
+
+## Render a note
+
+```bash
+build-core/core/qs_render double out/double.wav note=48 hold=4 lfo=depth lforate=0.3 lfoamount=0.6
+```
+
+Presets: `harmonic`, `square`, `double`, `barrier`. Keys are listed at the top of
+`tools/qs_render.cpp`. `uv run python tools/spectrograms.py <folder>` plots every WAV in a folder.
+
+## How the sound is made
+
+- **Probe**: psi is read at one point once per audio sample, so the partials are the
+  system's energy levels (Re/Im output) or their differences (|psi|^2). The note sets
+  how much simulated time passes per sample; the reference energy that maps to the note
+  is the population-weighted spacing between adjacent levels near the packet's energy.
+- **Scan**: psi across the classically allowed region is one band-limited wavetable
+  cycle at the note pitch, while the simulation runs underneath at `scanSpeed`.
+- **Modulation**: two LFOs move the potential (depth, width, sideways shift or tilt) while
+  the note sounds, and knob moves on a held note act as sudden changes. An LFO can run in
+  Hz or synced to the note (a ratio of its frequency): slow LFOs make partials glide, fast
+  ones drive the particle, and depth at x2 on the harmonic well is parametric resonance.
+  A prior-art search (2026-11-14) found no other synth moving the potential under a
+  probed wavefunction; that is the result of a search, not proof.
+- **Pitch**: the note sets the time scale, so intervals track the keyboard, but the
+  loudest partial is often not the played note: Re/Im of the harmonic well sits an
+  octave down (levels at (n+1/2)w), and the square well's partials follow n^2.
+
+The solver is unitary, so a note never decays on its own: the ADSR shapes the output.
+
+## Songs
+
+`web/songs/` holds the built-in songs. The melodies are public domain; the
+transcriptions in `tools/scores/` were made from these IMSLP scans:
+
+| Song | Source |
+|---|---|
+| The One Horse Open Sleigh (Pierpont, 1857) | https://imslp.org/wiki/Special:ReverseLookup/166827 |
+| O Holy Night (Adam, 1847) | https://imslp.org/wiki/Special:ReverseLookup/261700 |
+
+Jingle Bells (chorus and full) is the tune as usually sung today, written from memory.
+The scans are not redistributed here.
+
+## Licence
+
+This repository's code is MIT licensed (see `LICENSE`).
+
+The plugin links JUCE, which is licensed under AGPLv3 or a commercial JUCE licence. A
+distributed plugin binary is therefore covered by the AGPL (or needs a JUCE licence);
+the browser version and the engine in `core/` do not use JUCE.

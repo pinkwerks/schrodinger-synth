@@ -1,0 +1,900 @@
+{
+ "title": "The One Horse Open Sleigh",
+ "composer": "James Lord Pierpont",
+ "year": 1857,
+ "source": "IMSLP166827-PMLP297209-JPierpont_One_Horse_Open_Sleigh.pdf, PDF pages 2-4 (printed pages 3-5); PDF page 1 is the title page",
+ "time_signature": [
+  2,
+  4
+ ],
+ "tempo_qpm": 120,
+ "pickup_beats": 0,
+ "bars": [
+  {
+   "n": 1,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 2,
+   "notes": [
+    [
+     63,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 3,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 4,
+   "notes": [
+    [
+     65,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 5,
+   "notes": [
+    [
+     65,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 6,
+   "notes": [
+    [
+     67,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     74,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 7,
+   "notes": [
+    [
+     79,
+     0.25
+    ],
+    [
+     77,
+     0.25
+    ],
+    [
+     75,
+     0.25
+    ],
+    [
+     73,
+     0.25
+    ],
+    [
+     72,
+     0.25
+    ],
+    [
+     70,
+     0.25
+    ],
+    [
+     68,
+     0.25
+    ],
+    [
+     67,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 8,
+   "notes": [
+    [
+     68,
+     1.0
+    ],
+    [
+     null,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 9,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 10,
+   "notes": [
+    [
+     63,
+     1.0
+    ],
+    [
+     null,
+     0.5
+    ],
+    [
+     63,
+     0.25
+    ],
+    [
+     63,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 11,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 12,
+   "notes": [
+    [
+     65,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 13,
+   "notes": [
+    [
+     65,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 14,
+   "notes": [
+    [
+     67,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 15,
+   "notes": [
+    [
+     67,
+     0.5
+    ],
+    [
+     77,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 16,
+   "notes": [
+    [
+     72,
+     1.5
+    ],
+    [
+     null,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 17,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 18,
+   "notes": [
+    [
+     63,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 19,
+   "notes": [
+    [
+     63,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 20,
+   "notes": [
+    [
+     65,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 21,
+   "notes": [
+    [
+     65,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 22,
+   "notes": [
+    [
+     67,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     74,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 23,
+   "notes": [
+    [
+     77,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 24,
+   "notes": [
+    [
+     68,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 25,
+   "notes": [
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 26,
+   "notes": [
+    [
+     75,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     75,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 27,
+   "notes": [
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     77,
+     0.75
+    ],
+    [
+     77,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 28,
+   "notes": [
+    [
+     76,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 29,
+   "notes": [
+    [
+     77,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ],
+    [
+     77,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 30,
+   "notes": [
+    [
+     75,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ],
+    [
+     68,
+     0.25
+    ],
+    [
+     70,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 31,
+   "notes": [
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ],
+    [
+     68,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 32,
+   "notes": [
+    [
+     72,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 33,
+   "notes": [
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 34,
+   "notes": [
+    [
+     75,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     75,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 35,
+   "notes": [
+    [
+     72,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     77,
+     0.5
+    ],
+    [
+     77,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 36,
+   "notes": [
+    [
+     76,
+     2.0
+    ]
+   ]
+  },
+  {
+   "n": 37,
+   "notes": [
+    [
+     65,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     72,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 38,
+   "notes": [
+    [
+     68,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     74,
+     0.5
+    ],
+    [
+     75,
+     0.25
+    ],
+    [
+     75,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 39,
+   "notes": [
+    [
+     77,
+     0.5
+    ],
+    [
+     75,
+     0.5
+    ],
+    [
+     73,
+     0.5
+    ],
+    [
+     70,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 40,
+   "notes": [
+    [
+     68,
+     1.0
+    ],
+    [
+     null,
+     1.0
+    ]
+   ]
+  },
+  {
+   "n": 41,
+   "notes": [
+    [
+     87,
+     0.5
+    ],
+    [
+     96,
+     0.5
+    ],
+    [
+     94,
+     0.5
+    ],
+    [
+     92,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 42,
+   "notes": [
+    [
+     87,
+     0.5
+    ],
+    [
+     87,
+     0.5
+    ],
+    [
+     87,
+     0.5
+    ],
+    [
+     87,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 43,
+   "notes": [
+    [
+     87,
+     0.5
+    ],
+    [
+     96,
+     0.5
+    ],
+    [
+     94,
+     0.5
+    ],
+    [
+     92,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 44,
+   "notes": [
+    [
+     89,
+     0.5
+    ],
+    [
+     89,
+     0.5
+    ],
+    [
+     89,
+     0.5
+    ],
+    [
+     89,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 45,
+   "notes": [
+    [
+     89,
+     0.5
+    ],
+    [
+     97,
+     0.5
+    ],
+    [
+     96,
+     0.5
+    ],
+    [
+     94,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 46,
+   "notes": [
+    [
+     92,
+     0.5
+    ],
+    [
+     87,
+     0.5
+    ],
+    [
+     86,
+     0.5
+    ],
+    [
+     87,
+     0.5
+    ]
+   ]
+  },
+  {
+   "n": 47,
+   "notes": [
+    [
+     91,
+     0.25
+    ],
+    [
+     89,
+     0.25
+    ],
+    [
+     87,
+     0.25
+    ],
+    [
+     85,
+     0.25
+    ],
+    [
+     84,
+     0.25
+    ],
+    [
+     82,
+     0.25
+    ],
+    [
+     80,
+     0.25
+    ],
+    [
+     79,
+     0.25
+    ]
+   ]
+  },
+  {
+   "n": 48,
+   "notes": [
+    [
+     80,
+     0.5
+    ],
+    [
+     null,
+     0.5
+    ],
+    [
+     68,
+     1.0
+    ]
+   ]
+  }
+ ],
+ "uncertain_bars": [],
+ "notes": "Key: A-flat major (four flats), 2/4 throughout. Tempo marking: 'Allegro.' only, no metronome mark; tempo_qpm 120 is a choice for Allegro in 2/4. No repeat signs, first/second endings, D.C. or D.S. appear anywhere in the score, so everything is played once in printed order. Structure: bars 1-8 piano introduction (PDF p.2 / printed p.3, system 1 plus the first bar of system 2; no voice, so the right hand's top line); bars 9-24 verse 1 (vocal staff, 'Dashing thro' the snow'); bars 25-40 chorus (PDF p.3-4 / printed p.4-5, four-part SATB chorus, soprano line taken as the melody, 'Jingle bells'); bars 41-48 piano postlude (PDF p.4 / printed p.5, last system; no voice, right-hand top line). Left out: piano accompaniment and the alto, tenor and bass chorus parts. The vocal staff carries verse 1 below it and verse 2 above it. Verse 1 underlay is followed throughout: the eighth-note pickup in bar 8 (verse 2 'A') and the eighth after 'way' in bar 16 (verse 2 'The') carry no verse 1 syllable and are written as rests; the slurred same-pitch pairs ('sleigh', 'go', 'ring', 'bright', bars 12, 14, 18, 20) are single verse 1 syllables and are written as one tied note; the two sixteenths in bar 10 are 'In a', two syllables, so they stay separate. Intro ties: the right hand ties the half note of bar 2 into the first eighth of bar 3, and bar 4 into bar 5; these are written as separate notes at the barline so each bar sums to 2/4. Intro bar 7 and postlude bar 47 are descending runs G-G whose beams look triple in the scan, but the eight notes line up two per left-hand eighth across the whole bar, so they are played as sixteenths. Postlude: the right hand plays sixteenth-note pairs (melody note over a repeated inner note) under an 8va line that runs to the Ab eighth of bar 48; the melody is the intro tune an octave up. It is written as the upper note of each sixteenth pair, one per eighth (repeated inner notes dropped), transposed up 12 for the 8va; the final chord of bar 48 is after the 8va ends and is given as its top note, Ab4. Accidentals: E natural (76) on 'way' in chorus bars 28 and 36; D natural in bars 6, 22 and 38 (74) and 46 (86, 8va). Verses 2-4 are not written out. Verse 2 is underlaid on the same vocal staff (it would sound the bar 8 pickup and the bar 16 eighth that verse 1 rests on); verses 3 and 4 are printed as text only on PDF p.4 / printed p.5. A full performance would repeat bars 9-40 (verse plus chorus) once per extra verse."
+}
