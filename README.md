@@ -14,6 +14,7 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 | `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, no allocation on the audio path, CPU cost |
 | `python/reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
+| `python/choir.py`, `tools/choir_filter.cpp` | "Quantum choir": the engine sings a song's lyrics through a formant filter (`uv run --with cmudict python python/choir.py scores/o_holy_night.json out/choir/x.wav harmonic transpose=-12`) |
 | `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
 | `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
 | `scores/` | Carol melodies transcribed from public-domain scores, as JSON (`tools/score_to_midi.py` turns them into MIDI); the scans go in `scores/pdf/`, which is not committed |

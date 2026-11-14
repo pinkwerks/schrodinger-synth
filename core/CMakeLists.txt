@@ -26,3 +26,6 @@ foreach(variant IN ITEMS native avx2)
     target_link_libraries(${qs_bench_name} PRIVATE qs_core)
     target_compile_options(${qs_bench_name} PRIVATE -O3 ${qs_bench_arch} -ffp-contract=fast)
 endforeach()
+
+# formant voice for python/choir.py ("quantum choir")
+add_executable(choir_filter ../tools/choir_filter.cpp)
