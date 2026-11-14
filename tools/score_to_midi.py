@@ -1,6 +1,7 @@
-"""Turn a transcribed melody (tools/scores/<name>.json) into a type-0 Standard MIDI File.
+"""Turn a transcribed melody (scores/<name>.json) into a type-0 Standard MIDI File.
 
-Usage: uv run python tools/score_to_midi.py tools/scores/<name>.json <out.mid> [bpm]
+Usage: uv run python tools/score_to_midi.py scores/<name>.json web/songs/<name>.mid [bpm]
+       then: node web/tools/embed-songs.mjs   (and add a title to web/songs/songs.json)
 
 JSON format:
 {

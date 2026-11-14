@@ -16,7 +16,7 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
 | `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
 | `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
-| `tools/scores/` | Carol melodies transcribed from public-domain scores, as JSON; `tools/score_to_midi.py` turns them into MIDI |
+| `scores/` | Carol melodies transcribed from public-domain scores, as JSON (`tools/score_to_midi.py` turns them into MIDI); the scans go in `scores/pdf/`, which is not committed |
 | `python/schro.py`, `python/render.py` | First split-step prototype and its test renders (`out/`) |
 
 ## Build
@@ -75,13 +75,23 @@ The solver is unitary, so a note never decays on its own: the ADSR shapes the ou
 
 ## Songs
 
-`web/songs/` holds the built-in songs. The melodies are public domain; the
-transcriptions in `tools/scores/` were made from these IMSLP scans:
+`web/songs/` holds the built-in songs. The melodies are public domain. Each carol in
+`scores/` is verse 1 of the melody (voice or soprano line), transcribed from the IMSLP
+scan listed here and checked bar by bar against it by a second reader:
 
-| Song | Source |
-|---|---|
-| The One Horse Open Sleigh (Pierpont, 1857) | https://imslp.org/wiki/Special:ReverseLookup/166827 |
-| O Holy Night (Adam, 1847) | https://imslp.org/wiki/Special:ReverseLookup/261700 |
+| Song | Notes | Source |
+|---|---|---|
+| The One Horse Open Sleigh (Pierpont, 1857) | the original Jingle Bells, with piano intro and postlude | https://imslp.org/wiki/Special:ReverseLookup/166827 |
+| O Holy Night (Adam, 1847) | | https://imslp.org/wiki/Special:ReverseLookup/261700 |
+| Stille Nacht (Gruber, 1818) | the original version, which differs from today's tune in three places | https://imslp.org/wiki/Special:ReverseLookup/877291 |
+| The First Nowell | | https://imslp.org/wiki/Special:ReverseLookup/593459 |
+| God Rest Ye Merry, Gentlemen | | https://imslp.org/wiki/Special:ReverseLookup/404686 |
+| Hark! The Herald Angels Sing (Mendelssohn) | | https://imslp.org/wiki/Special:ReverseLookup/404689 |
+| O Come, All Ye Faithful | | https://imslp.org/wiki/Special:ReverseLookup/404812 |
+| Joy to the World (Antioch) | | https://imslp.org/wiki/Special:ReverseLookup/404758 |
+| O Little Town of Bethlehem | Walford Davies' setting, not the Redner tune | https://imslp.org/wiki/Special:ReverseLookup/263625 |
+| Shchedryk (Leontovych) | the whole piece, soprano line; the source of Carol of the Bells | https://imslp.org/wiki/Special:ReverseLookup/304704 |
+| Greensleeves | the early Folger lute version, not the tune as usually sung | https://imslp.org/wiki/Special:ReverseLookup/895787 |
 
 Jingle Bells (chorus and full) is the tune as usually sung today, written from memory.
 The scans are not redistributed here.

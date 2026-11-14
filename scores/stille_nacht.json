@@ -1,0 +1,412 @@
+{
+  "title": "Stille Nacht (Silent Night)",
+  "composer": "Franz Xaver Gruber",
+  "year": 1818,
+  "source": "IMSLP877291-PMLP100250-Gruber-Stille-Nacht-Originalfassung.pdf, page 1 (printed p. 4, plate CV 40.415/01), 'Originalfassung fuer zwei Singstimmen und Gitarre', first (upper) voice only",
+  "time_signature": [
+    6,
+    8
+  ],
+  "tempo_qpm": 78,
+  "pickup_beats": 0,
+  "bars": [
+    {
+      "n": 1,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          66,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 2,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          66,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 3,
+      "notes": [
+        [
+          76,
+          0.75
+        ],
+        [
+          75,
+          0.25
+        ],
+        [
+          76,
+          0.5
+        ],
+        [
+          73,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 4,
+      "notes": [
+        [
+          74,
+          0.75
+        ],
+        [
+          73,
+          0.25
+        ],
+        [
+          74,
+          0.5
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 5,
+      "notes": [
+        [
+          71,
+          1.0
+        ],
+        [
+          71,
+          0.5
+        ],
+        [
+          74,
+          0.75
+        ],
+        [
+          73,
+          0.25
+        ],
+        [
+          71,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 6,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          66,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 7,
+      "notes": [
+        [
+          71,
+          1.0
+        ],
+        [
+          71,
+          0.5
+        ],
+        [
+          74,
+          0.75
+        ],
+        [
+          73,
+          0.25
+        ],
+        [
+          71,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 8,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          66,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 9,
+      "notes": [
+        [
+          73,
+          0.75
+        ],
+        [
+          73,
+          0.25
+        ],
+        [
+          73,
+          0.5
+        ],
+        [
+          76,
+          0.75
+        ],
+        [
+          74,
+          0.25
+        ],
+        [
+          73,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 10,
+      "notes": [
+        [
+          74,
+          1.5
+        ],
+        [
+          78,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 11,
+      "notes": [
+        [
+          74,
+          0.75
+        ],
+        [
+          69,
+          0.25
+        ],
+        [
+          66,
+          0.25
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.75
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          64,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 12,
+      "notes": [
+        [
+          62,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ],
+        [
+          null,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 13,
+      "notes": [
+        [
+          73,
+          0.75
+        ],
+        [
+          73,
+          0.25
+        ],
+        [
+          73,
+          0.5
+        ],
+        [
+          76,
+          0.75
+        ],
+        [
+          74,
+          0.25
+        ],
+        [
+          73,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 14,
+      "notes": [
+        [
+          74,
+          1.5
+        ],
+        [
+          78,
+          1.0
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 15,
+      "notes": [
+        [
+          74,
+          0.75
+        ],
+        [
+          69,
+          0.25
+        ],
+        [
+          66,
+          0.25
+        ],
+        [
+          71,
+          0.25
+        ],
+        [
+          69,
+          0.75
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          64,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 16,
+      "notes": [
+        [
+          62,
+          2.0
+        ],
+        [
+          null,
+          0.5
+        ],
+        [
+          null,
+          0.5
+        ]
+      ]
+    }
+  ],
+  "uncertain_bars": [],
+  "notes": "Key D major (two sharps), 6/8, no pickup. Tempo marking 'Andante' with no metronome figure; 78 qpm (dotted quarter = 52) chosen. Edition: plate number CV 40.415/01 (publisher not printed; the CV prefix suggests Carus-Verlag), printed page 4; 'Worte: Joseph Mohr (1791-1848), Weise und Satz: Franz Xaver Gruber (1787-1868), komponiert am 24. Dezember 1818'; no arranger and no licence printed. The score is two voices on one staff (stems shared) plus guitar; only the upper voice is transcribed, the second voice and the guitar part are skipped. There is no instrumental introduction, interlude or coda. Verses 1, 4 and 6 are underlaid and verses 2, 3 and 5 are printed as text below; verse 1 is followed. Repeat expanded: the last line 'Schlafe in himmlischer Ruh' (score bars 9-12, marked 'Das 2te mal Chor' and 'bei der Rep. Tutti') is repeated, with a first and a second ending in bar 12. Bars here are numbered in playing order: 1-12 are score bars 1-11 plus the first ending of bar 12; 13-15 are the repeat of score bars 9-11; 16 is the second ending. Accidental: D#5 sixteenth in bar 3 ('Al-les'). Different pitches sung on one syllable are kept separate: A4-B4 on 'Stil-' (bar 1), E5-D#5 on 'Al-' (bar 3), D5-C#5 on 'ein-' (bar 4), D5-C#5 on 'trau-' (bars 5, 7), F#4-B4 sixteenths on 'in' (bars 11, 15), and D5-F#5 under a printed slur on 'Ruh' (bars 10, 14). Tie merged: second ending D4 dotted quarter tied to D4 eighth on 'Ruh!' (bar 16), written as one 2.0 note. No grace notes and no fermatas in the voice part. The scan is slightly skewed, so pitches were read against the local staff lines; every bar's pitches were checked at 600 dpi."
+}

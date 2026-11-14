@@ -1,0 +1,339 @@
+{
+  "title": "Joy to the World",
+  "composer": "Lowell Mason (tune Antioch, traditionally attributed to Handel); words Isaac Watts",
+  "year": 1839,
+  "source": "IMSLP404758-PMLP308602-Joy_to_the_World_Complete_Score.pdf, page 1 (SATB hymn with words), soprano line; checked against the Violin 1 part on page 2",
+  "time_signature": [
+    2,
+    4
+  ],
+  "tempo_qpm": 96,
+  "pickup_beats": 0,
+  "bars": [
+    {
+      "n": 1,
+      "notes": [
+        [
+          74,
+          1.0
+        ],
+        [
+          73,
+          0.75
+        ],
+        [
+          71,
+          0.25
+        ]
+      ]
+    },
+    {
+      "n": 2,
+      "notes": [
+        [
+          69,
+          1.5
+        ],
+        [
+          67,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 3,
+      "notes": [
+        [
+          66,
+          1.0
+        ],
+        [
+          64,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 4,
+      "notes": [
+        [
+          62,
+          1.5
+        ],
+        [
+          69,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 5,
+      "notes": [
+        [
+          71,
+          1.5
+        ],
+        [
+          71,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 6,
+      "notes": [
+        [
+          73,
+          1.5
+        ],
+        [
+          73,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 7,
+      "notes": [
+        [
+          74,
+          1.5
+        ],
+        [
+          74,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 8,
+      "notes": [
+        [
+          74,
+          0.5
+        ],
+        [
+          73,
+          0.5
+        ],
+        [
+          71,
+          0.5
+        ],
+        [
+          69,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 9,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          66,
+          0.5
+        ],
+        [
+          74,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 10,
+      "notes": [
+        [
+          74,
+          0.5
+        ],
+        [
+          73,
+          0.5
+        ],
+        [
+          71,
+          0.5
+        ],
+        [
+          69,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 11,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          66,
+          0.5
+        ],
+        [
+          66,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 12,
+      "notes": [
+        [
+          66,
+          0.5
+        ],
+        [
+          66,
+          0.5
+        ],
+        [
+          66,
+          0.5
+        ],
+        [
+          66,
+          0.25
+        ],
+        [
+          67,
+          0.25
+        ]
+      ]
+    },
+    {
+      "n": 13,
+      "notes": [
+        [
+          69,
+          1.5
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          66,
+          0.25
+        ]
+      ]
+    },
+    {
+      "n": 14,
+      "notes": [
+        [
+          64,
+          0.5
+        ],
+        [
+          64,
+          0.5
+        ],
+        [
+          64,
+          0.5
+        ],
+        [
+          64,
+          0.25
+        ],
+        [
+          66,
+          0.25
+        ]
+      ]
+    },
+    {
+      "n": 15,
+      "notes": [
+        [
+          67,
+          1.5
+        ],
+        [
+          66,
+          0.25
+        ],
+        [
+          64,
+          0.25
+        ]
+      ]
+    },
+    {
+      "n": 16,
+      "notes": [
+        [
+          62,
+          0.5
+        ],
+        [
+          74,
+          1.0
+        ],
+        [
+          71,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 17,
+      "notes": [
+        [
+          69,
+          0.75
+        ],
+        [
+          67,
+          0.25
+        ],
+        [
+          66,
+          0.5
+        ],
+        [
+          67,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 18,
+      "notes": [
+        [
+          66,
+          1.0
+        ],
+        [
+          64,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 19,
+      "notes": [
+        [
+          62,
+          2.0
+        ]
+      ]
+    }
+  ],
+  "uncertain_bars": [],
+  "notes": "Key D major (two sharps), 2/4, 19 bars, no pickup. This PDF is a hymn arrangement dated 12/19/2015 with no arranger, edition or licence printed on the score: page 1 is an SATB hymn with four verses of words (Isaac Watts) and piano-style bass staff, pages 2-12 are instrumental parts (violins, viola, cello, B-flat clarinets, bass clarinet, alto and baritone sax, horns in F) and pages 13-15 a conductor's score (no tempo, arranger or licence there either) and page 16 a plain-text sheet of the four verses. The year 1839 is the usual date for Mason's Antioch and is not printed on the score. The tune is taken from the soprano (top note of the treble staff) on page 1, verse 1 ('Joy to the world! the Lord is come'), and agrees note for note with the Violin 1 part on page 2. The refrain ('and heav'n and nature sing') is part of the single 19-bar verse; there are no repeats, endings, introduction or coda to expand or skip. Alto, tenor, bass, the tenor/bass echo 'and heav'n and nature sing' in bars 13-15, and all instrumental parts are left out. No tempo marking is printed; 96 qpm chosen. No ties, grace notes or fermatas in the melody. Notes slurred on one syllable are all different pitches and stay separate ('ev-ery' bar 8, 'heart' bar 9, 'room' bar 11, 'ture' bars 12 and 14, 'and' bars 13 and 15, 'heav'n' bar 16 D4 to D5, 'heav'n' bar 17). In bars 5-7 and 11 the repeated same-pitch notes fall on different syllables and are kept separate. Verses 2-4 lyrics are not encoded."
+}

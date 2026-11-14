@@ -1,0 +1,33 @@
+{
+  "title": "Hark! The Herald Angels Sing",
+  "composer": "Felix Mendelssohn, adapted by William H. Cummings",
+  "year": 1855,
+  "source": "IMSLP404689-PMLP576994-Hark_the_Herald_Angels_Sing_Full_Score.pdf, page 1 (SATB hymn, soprano line), cross-checked against page 2 (Violin 1 part)",
+  "time_signature": [4, 4],
+  "tempo_qpm": 100,
+  "pickup_beats": 0,
+  "bars": [
+    {"n": 1, "notes": [[60, 1.0], [65, 1.0], [65, 1.5], [64, 0.5]]},
+    {"n": 2, "notes": [[65, 1.0], [69, 1.0], [69, 1.0], [67, 1.0]]},
+    {"n": 3, "notes": [[72, 1.0], [72, 1.0], [72, 1.5], [70, 0.5]]},
+    {"n": 4, "notes": [[69, 1.0], [67, 1.0], [69, 2.0]]},
+    {"n": 5, "notes": [[60, 1.0], [65, 1.0], [65, 1.5], [64, 0.5]]},
+    {"n": 6, "notes": [[65, 1.0], [69, 1.0], [69, 1.0], [67, 1.0]]},
+    {"n": 7, "notes": [[72, 1.0], [67, 1.0], [67, 1.5], [64, 0.5]]},
+    {"n": 8, "notes": [[64, 1.0], [62, 1.0], [60, 2.0]]},
+    {"n": 9, "notes": [[72, 1.0], [72, 1.0], [72, 1.0], [65, 1.0]]},
+    {"n": 10, "notes": [[70, 1.0], [69, 1.0], [69, 1.0], [67, 1.0]]},
+    {"n": 11, "notes": [[72, 1.0], [72, 1.0], [72, 1.0], [65, 1.0]]},
+    {"n": 12, "notes": [[70, 1.0], [69, 1.0], [69, 1.0], [67, 1.0]]},
+    {"n": 13, "notes": [[74, 1.0], [74, 1.0], [74, 1.0], [72, 1.0]]},
+    {"n": 14, "notes": [[70, 1.0], [69, 1.0], [70, 2.0]]},
+    {"n": 15, "notes": [[67, 1.0], [69, 0.5], [70, 0.5], [72, 1.5], [65, 0.5]]},
+    {"n": 16, "notes": [[65, 1.0], [67, 1.0], [69, 2.0]]},
+    {"n": 17, "notes": [[74, 1.5], [74, 0.5], [74, 1.0], [72, 1.0]]},
+    {"n": 18, "notes": [[70, 1.0], [69, 1.0], [70, 2.0]]},
+    {"n": 19, "notes": [[67, 1.0], [69, 0.5], [70, 0.5], [72, 1.5], [65, 0.5]]},
+    {"n": 20, "notes": [[65, 1.0], [67, 1.0], [65, 2.0]]}
+  ],
+  "uncertain_bars": [],
+  "notes": "Key F major (one flat), 4/4, no pickup. Edition: a modern hymn setting typeset in 2015 (dated 12/27/2015 on the hymn page, 12/20/2015 on the parts), words Charles Wesley, music credited to William H. Cummings; no arranger name and no licence are printed on the score. The PDF holds the four-part SATB hymn (page 1) followed by instrumental parts (violins, viola, cello, clarinets, bass clarinet, alto and baritone sax, horns) and a conductor's score that double the hymn; there is no introduction, interlude or coda. The soprano line of verse 1 ('Hark! the herald angels sing') is transcribed, refrain included (bars 17-20, 'Hark! the herald angels sing, Glory to the newborn King'); it matches the Violin 1 part note for note. Verses 2-3 are sung to the same music and are not repeated here. Alto, tenor and bass are ignored. Slurs on 'sing', 'mild', 'skies' (A-G) and 'Glo-ry' / 'Christ is' (A-Bb eighths) join different pitches, so the notes stay separate. No ties, grace notes, fermatas or accidentals in the melody. No tempo marking is printed; 100 qpm chosen as a singable hymn tempo."
+}

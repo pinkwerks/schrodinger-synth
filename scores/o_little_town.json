@@ -1,0 +1,371 @@
+{
+  "title": "O Little Town of Bethlehem",
+  "composer": "H. Walford Davies",
+  "year": 1905,
+  "source": "IMSLP263625-PMLP427343-Davies_O_little_town004.pdf, page 1 (the only page), top voice of the treble staff",
+  "time_signature": [
+    4,
+    4
+  ],
+  "tempo_qpm": 76,
+  "pickup_beats": 1,
+  "bars": [
+    {
+      "n": 0,
+      "notes": [
+        [
+          69,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 1,
+      "notes": [
+        [
+          67,
+          1.5
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          65,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 2,
+      "notes": [
+        [
+          67,
+          1.5
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          65,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 3,
+      "notes": [
+        [
+          74,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          67,
+          0.5
+        ],
+        [
+          65,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 4,
+      "notes": [
+        [
+          69,
+          3.0
+        ],
+        [
+          69,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 5,
+      "notes": [
+        [
+          67,
+          1.5
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          65,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 6,
+      "notes": [
+        [
+          69,
+          0.5
+        ],
+        [
+          67,
+          0.5
+        ],
+        [
+          67,
+          0.5
+        ],
+        [
+          69,
+          0.5
+        ],
+        [
+          65,
+          1.0
+        ],
+        [
+          60,
+          0.5
+        ],
+        [
+          62,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 7,
+      "notes": [
+        [
+          64,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ],
+        [
+          71,
+          1.5
+        ],
+        [
+          69,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 8,
+      "notes": [
+        [
+          69,
+          3.0
+        ],
+        [
+          64,
+          0.5
+        ],
+        [
+          66,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 9,
+      "notes": [
+        [
+          68,
+          1.0
+        ],
+        [
+          64,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          64,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 10,
+      "notes": [
+        [
+          71,
+          1.0
+        ],
+        [
+          64,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ],
+        [
+          72,
+          0.5
+        ],
+        [
+          74,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 11,
+      "notes": [
+        [
+          76,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ],
+        [
+          67,
+          1.5
+        ],
+        [
+          65,
+          0.5
+        ]
+      ]
+    },
+    {
+      "n": 12,
+      "notes": [
+        [
+          64,
+          3.0
+        ],
+        [
+          72,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 13,
+      "notes": [
+        [
+          70,
+          1.5
+        ],
+        [
+          72,
+          0.5
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 14,
+      "notes": [
+        [
+          72,
+          0.5
+        ],
+        [
+          70,
+          0.5
+        ],
+        [
+          70,
+          0.5
+        ],
+        [
+          72,
+          0.5
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          65,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 15,
+      "notes": [
+        [
+          74,
+          1.0
+        ],
+        [
+          72,
+          1.0
+        ],
+        [
+          69,
+          1.0
+        ],
+        [
+          65,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 16,
+      "notes": [
+        [
+          69,
+          3.0
+        ],
+        [
+          67,
+          1.0
+        ]
+      ]
+    },
+    {
+      "n": 17,
+      "partial": true,
+      "notes": [
+        [
+          65,
+          3.0
+        ]
+      ]
+    }
+  ],
+  "uncertain_bars": [],
+  "notes": "Tune: Walford Davies's own setting, not Redner's 'St. Louis' and not 'Forest Green'. The page prints no tune name; the name 'Christmas Carol' and the date about 1905 are recalled, not read from the score, so year 1905 is approximate. F major, 4/4, one-beat pickup. Seven 2-bar phrases, each line of the verse starting on an upbeat, and a final phrase stretched to three bars ('Are met in thee to-night'). Source is a four-part hymn setting with no lyrics under the notes (all four verses printed below the music); the melody is the top, stem-up voice of the treble staff. Alto, tenor and bass ignored. The music is printed once and sung to every verse, so verse 1 is the whole tune; no introduction, interlude or coda to skip, no repeats. Dotted slurs in bar 2 (for the other verses' syllables) ignored. Each line ends mid-bar at a double bar and the next line's upbeat completes that bar, so the upbeats are written into the preceding bar and bar numbers count from the first full bar, not from the printed double bars. Final bar is 3 beats, completing the pickup. Accidentals: B natural in bars 7 and 10, F sharp in the bar 8 upbeat, G sharp in bar 9. No grace notes or fermatas. No tempo marking printed; 76 qpm chosen as a gentle hymn tempo. Edition: no editor, arranger, publisher or licence printed on the page; credits are 'H. Walford Davies' (music) and 'Bishop Phillips Brookes' (words)."
+}
