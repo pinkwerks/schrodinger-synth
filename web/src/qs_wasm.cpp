@@ -4,7 +4,7 @@
 // Every value crosses as a number or a pointer into linear memory. Buffers are
 // allocated with qs_malloc and released with qs_free.
 //
-// Params array: QS_PARAM_COUNT (26) doubles, in qs::Params field order. Enum fields
+// Params array: QS_PARAM_COUNT (30) doubles, in qs::Params field order. Enum fields
 // carry their integer value; bool fields are 0 or 1.
 //    0 potential    (0 Harmonic, 1 SquareWell, 2 DoubleWell, 3 BarrierBox)
 //    1 mapping      (0 Probe, 1 Scan)
@@ -16,6 +16,7 @@
 //   12 lfoRate (Hz)  13 lfoAmount   14 lfoSync (0/1)   15 lfoRatio (x note frequency)
 //   16 lfo2Target   17 lfo2Rate     18 lfo2Amount      19 lfo2Sync    20 lfo2Ratio
 //   21 gain        22 attack      23 decay       24 sustain     25 release
+//   26 boxWidth    27 anharmonic  28 field       29 leak
 //
 // Snapshot buffer: QS_SNAP_HEADER floats, then n floats each of re, im, prob, v
 // (header + 4 n floats in total; at most QS_SNAP_HEADER + 4 * kMaxGrid).
@@ -42,7 +43,7 @@
 
 namespace {
 
-constexpr int kParamCount = 26;
+constexpr int kParamCount = 30;
 constexpr int kSnapHeader = 16;
 constexpr int kAnalysisCount = 6;
 
@@ -86,6 +87,10 @@ qs::Params readParams(const double* a) {
     p.decay = a[23];
     p.sustain = a[24];
     p.release = a[25];
+    p.boxWidth = a[26];
+    p.anharmonic = a[27];
+    p.field = a[28];
+    p.leak = a[29];
     return p;
 }
 

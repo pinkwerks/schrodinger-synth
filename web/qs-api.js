@@ -12,6 +12,7 @@ export const PARAM_FIELDS = [
   'lfoTarget', 'lfoRate', 'lfoAmount', 'lfoSync', 'lfoRatio',
   'lfo2Target', 'lfo2Rate', 'lfo2Amount', 'lfo2Sync', 'lfo2Ratio',
   'gain', 'attack', 'decay', 'sustain', 'release',
+  'boxWidth', 'anharmonic', 'field', 'leak',
 ];
 
 export const SNAP_HEADER = 16;

@@ -4,6 +4,32 @@
 const BLACK = new Set([1, 3, 6, 8, 10]);
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 export const noteName = (n) => `${NAMES[n % 12]}${Math.floor(n / 12) - 1}`;
+export const isBlack = (n) => BLACK.has(n % 12);
+
+// Key positions as fractions of the keyboard's width, indexed by note - lo: white keys
+// share the width equally, a black key is 0.64 of a white one centred on the boundary
+// to its left. The piano's CSS and the note highway (highway.js) both come from this.
+export function keyLayout(lo, hi) {
+  const count = hi - lo + 1;
+  const left = new Float64Array(count), width = new Float64Array(count), black = new Uint8Array(count);
+  let whites = 0;
+  for (let n = lo; n <= hi; ++n) if (!BLACK.has(n % 12)) whites++;
+  const ww = 1 / whites;
+  let wi = 0;
+  for (let n = lo; n <= hi; ++n) {
+    const i = n - lo;
+    if (BLACK.has(n % 12)) {
+      black[i] = 1;
+      left[i] = (wi - 0.32) * ww;
+      width[i] = 0.64 * ww;
+    } else {
+      left[i] = wi * ww;
+      width[i] = ww;
+      wi++;
+    }
+  }
+  return { lo, hi, left, width, black };
+}
 
 export class PianoKeyboard {
   constructor(container, { lo = 36, hi = 96, noteOn, noteOff }) {
@@ -21,27 +47,21 @@ export class PianoKeyboard {
   build() {
     this.el.textContent = '';
     this.el.classList.add('piano');
-    const whites = [];
-    for (let n = this.lo; n <= this.hi; ++n) if (!BLACK.has(n % 12)) whites.push(n);
-    const ww = 100 / whites.length;
-    let wi = 0;
+    // read by the note highway, which redraws its lanes when the version changes
+    this.layout = keyLayout(this.lo, this.hi);
+    this.layoutVersion = (this.layoutVersion || 0) + 1;
     for (let n = this.lo; n <= this.hi; ++n) {
       const k = document.createElement('div');
-      const black = BLACK.has(n % 12);
+      const i = n - this.lo;
+      const black = this.layout.black[i] === 1;
       k.className = black ? 'key black' : 'key white';
       k.dataset.note = String(n);
-      if (black) {
-        k.style.left = `${(wi - 0.32) * ww}%`;
-        k.style.width = `${0.64 * ww}%`;
-      } else {
-        k.style.left = `${wi * ww}%`;
-        k.style.width = `${ww}%`;
-        if (n % 12 === 0) {
-          const lab = document.createElement('span');
-          lab.textContent = noteName(n);
-          k.appendChild(lab);
-        }
-        wi++;
+      k.style.left = `${this.layout.left[i] * 100}%`;
+      k.style.width = `${this.layout.width[i] * 100}%`;
+      if (!black && n % 12 === 0) {
+        const lab = document.createElement('span');
+        lab.textContent = noteName(n);
+        k.appendChild(lab);
       }
       this.el.appendChild(k);
       this.keys.set(n, k);

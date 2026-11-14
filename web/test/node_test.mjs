@@ -269,6 +269,147 @@ console.log('\n-- MIDI parser and scheduler');
   }
 }
 
+// ---------------------------------------------------------------- 4b. note highway
+console.log('\n-- note highway (approach and recede mappings, song window, loop passes, live-note log, key lanes)');
+{
+  const { approachDepth, emitDepth, depthScale, depthY, depthX, songNotes, noteWindow, overlaps, passSpan, songPitch, NoteLog, LIVE, SONG, TRAVEL, FAR_SCALE } = await import('../highway.js');
+  const { HORIZON_FRAC, depthFactor } = await import('../scene.js');
+  const { keyLayout } = await import('../keyboard.js');
+  const H = 900, hy = H * HORIZON_FRAC, ny = 800, W = 1000, vx = W / 2;
+  const yAt = (t, now) => depthY(depthFactor(approachDepth(t, now)), hy, ny);
+  check(approachDepth(12.5, 12.5) === 0 && yAt(12.5, 12.5) === ny && approachDepth(12.5, 13) === 0 && Math.abs(depthScale(TRAVEL) - FAR_SCALE) < 1e-12,
+    `a song note starting at t reaches the near edge (the piano top) exactly at t and stays there while it sounds; ${TRAVEL} s ahead it is at scale ${FAR_SCALE}`);
+  check(Math.abs(approachDepth(5, 3) - 2 * approachDepth(5, 4)) < 1e-12 && Math.abs(emitDepth(3, 5) - 2 * emitDepth(3, 4)) < 1e-12 && emitDepth(3, 2) === 0,
+    'depth is proportional to (start - now) for a coming song note and to (now - t) for a receding live note');
+  let shrinking = true, speeding = true, prevS = 1, prevStep = Infinity;
+  for (let dt = 0.25; dt <= TRAVEL + 1e-9; dt += 0.25) {
+    const sNow = depthScale(dt);
+    shrinking &&= sNow < prevS;
+    const step = depthY(prevS, hy, ny) - depthY(sNow, hy, ny);  // screen distance per 0.25 s at this distance
+    speeding &&= step < prevStep;
+    prevS = sNow; prevStep = step;
+  }
+  check(shrinking && speeding && yAt(13, 10) > hy && yAt(13, 10) < yAt(12, 10), 'farther notes are smaller and higher, a coming note speeds up towards the keys (perspective), and the far end stays below the horizon');
+  {
+    const L = keyLayout(36, 96);
+    let exact = true, converge = true;
+    for (let i = 0; i <= 60; ++i) {
+      const x = 200 + L.left[i] * 600;  // a piano 600 px wide at x 200
+      exact &&= depthX(x, depthScale(0), vx) === x && depthX(x, depthScale(-1), vx) === x;
+      converge &&= Math.abs(depthX(x, depthScale(TRAVEL), vx) - vx) <= Math.abs(x - vx) * FAR_SCALE + 1e-9;
+    }
+    check(exact && converge, 'every lane meets its key exactly at the near edge and converges on the vanishing point');
+  }
+
+  // pairing and the window: [3, 5) must take only the long note that straddles it
+  const ev = (time, type, note) => ({ time, type, note, velocity: 0.5 });
+  const syn = songNotes({ duration: 10, events: [
+    ev(0, 'noteOn', 60), ev(0.5, 'noteOff', 60), ev(1, 'noteOn', 62), ev(2, 'noteOn', 64), ev(2.5, 'noteOff', 64),
+    ev(6, 'noteOn', 65), ev(6.5, 'noteOff', 65), ev(7, 'noteOn', 67), ev(7.5, 'noteOn', 67), ev(8, 'noteOff', 67), ev(9, 'noteOff', 62),
+    ev(9.5, 'noteOn', 69)] });
+  check(syn.count === 7 && syn.end[1] === 9 && syn.end[4] === 8 && syn.end[5] === 10 && syn.end[6] === 10 && syn.maxLen === 8,
+    'songNotes: note-off closes the oldest open note of its pitch, unclosed notes end at the song end');
+  const pick = (from, to) => { const w = noteWindow(syn, from, to, new Int32Array(2)); const r = []; for (let i = w[0]; i < w[1]; ++i) if (overlaps(syn, i, from, to)) r.push(syn.note[i]); return r.join(','); };
+  check(pick(3, 5) === '62', `window [3, 5): only the straddling long note (got ${pick(3, 5)}); ended and later notes skipped`);
+  check(pick(0.5, 1) === '' && pick(0, 0.5) === '60' && pick(5.9, 6.1) === '62,65', 'window edges: end is exclusive, start inside counts');
+
+  // passes: from the clock, with the loop gap; not looping stops at the last pass
+  const sp = passSpan(10 + 20.5 - 1, 10, 20.5, TRAVEL, Infinity, new Float64Array(2));
+  check(sp[0] === 0 && sp[1] === 1, 'looping: 1 s before the wrap both passes are visible');
+  const sp0 = passSpan(10 + 20.5 - 1, 10, 20.5, TRAVEL, 0, new Float64Array(2));
+  check(sp0[0] === 0 && sp0[1] === 0, 'not looping: the next pass is never drawn');
+  const spPre = passSpan(9.95, 10, 20.5, TRAVEL, Infinity, new Float64Array(2));
+  check(spPre[0] === 0 && spPre[1] === 0, 'before t0 (the start delay) pass 0 is visible');
+  check(songPitch(60, 9.9, 3, 0, 10) === 60 && songPitch(60, 10, 3, 0, 10) === 60 && songPitch(60, 10.01, 3, 0, 10) === 63 && songPitch(126, 11, 3, 0, 10) === 127 && songPitch(60, 5, 3, 0, -Infinity) === 63,
+    'songPitch: notes already posted keep the old shift, later ones take the new, clamped');
+
+  // the live-note log: retrigger, unbalanced off, allOff, cancel of notes not yet started, prune
+  {
+    const log = new NoteLog(8);
+    const entries = () => { const r = []; for (let q = log.head; q < log.next; ++q) { const j = q % log.capacity; r.push(`${log.note[j]}:${log.start[j]}-${log.end[j]}`); } return r.join(' '); };
+    log.on(60, 1, LIVE); log.on(60, 2, LIVE); log.off(60, 3, LIVE); log.off(60, 4, LIVE); log.off(61, 4, LIVE);
+    check(entries() === '60:1-2 60:2-3', `retrigger ends the earlier note; unbalanced offs are ignored (${entries()})`);
+    log.on(64, 5, SONG); log.on(65, 7, SONG); log.on(62, 5.5, LIVE);
+    log.cancel(6, SONG);
+    check(entries() === '60:1-2 60:2-3 64:5-6 65:NaN-Infinity 62:5.5-Infinity', `cancel ends the sounding song note and drops the one not yet started, live notes untouched (${entries()})`);
+    log.on(67, 8, SONG); log.allOff(9, SONG);
+    log.prune(2 + TRAVEL + 0.01);
+    check(entries() === '60:2-3 64:5-6 65:NaN-Infinity 62:5.5-Infinity 67:8-9', `allOff ends song notes; prune forgets what passed the far end (${entries()})`);
+    for (let k = 0; k < 10; ++k) log.on(70, 20 + k, LIVE);
+    check(log.size === 8 && log.start[log.head % 8] === 22, 'a full log drops its oldest entries');
+  }
+
+  // Against the real scheduler: every note it posts (loop pass 2 included) is on the
+  // road 2 s before its time, far beyond the 0.3 s scheduling lookahead, reaches the
+  // near edge exactly at its time, and is not shown more than TRAVEL s ahead.
+  for (const s of SONGS.filter((x) => /jingle_bells\.mid|one_horse/.test(x.file))) {
+    const song = parseMidi(base64ToBytes(s.b64));
+    const notes = songNotes(song);
+    let t = 10, timerFn = null;
+    const posted = [];
+    const player = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+    player.start(song, { loop: true, startDelay: 0.1 });
+    const stopAt = player.t0 + 2 * player.passLength() + 1;
+    while (t < stopAt && timerFn) { t += 0.025; timerFn(); }
+    const passLen = player.passLength();
+    const win = new Int32Array(2), span = new Float64Array(2);
+    // the highway's view at clock now: Map "absTime|note" -> y of the note's near end
+    const view = (now) => {
+      const out = new Map();
+      passSpan(now, player.t0, passLen, TRAVEL, Infinity, span);
+      for (let k = span[0]; k <= span[1]; ++k) {
+        const base = player.t0 + k * passLen, from = now - base, to = now + TRAVEL - base;
+        noteWindow(notes, from, to, win);
+        for (let i = win[0]; i < win[1]; ++i) if (overlaps(notes, i, from, to)) out.set(`${(base + notes.start[i]).toFixed(9)}|${notes.note[i]}`, yAt(base + notes.start[i], now));
+      }
+      return out;
+    };
+    const ons = posted.filter((m) => m.type === 'noteOn' && m.time < stopAt - 1);
+    let early = 0, atEdge = 0, tooEarly = 0;
+    for (const m of ons) {
+      const key = `${m.time.toFixed(9)}|${m.note}`;
+      const y2 = view(m.time - 2).get(key);
+      if (y2 !== undefined && Math.abs(y2 - depthY(depthScale(2), hy, ny)) < 1e-6) early++;
+      const y0 = view(m.time).get(key);
+      if (y0 !== undefined && y0 === ny) atEdge++;
+      if (view(m.time - TRAVEL - 0.01).has(key)) tooEarly++;
+    }
+    check(ons.length >= 2 * song.noteCount && early === ons.length && atEdge === ons.length && tooEarly === 0,
+      `${s.title}: all ${ons.length} scheduled notes (2 loop passes, pass 2 offset by ${passLen.toFixed(2)} s) are on the road 2 s ahead, reach the keys at their time, and not before ${TRAVEL} s ahead (${early}, ${atEdge}, ${tooEarly})`);
+  }
+
+  // key lanes: white keys tile the width, black keys straddle a boundary
+  const L = keyLayout(36, 96);
+  let whiteSum = 0, blackOk = true;
+  for (let i = 0; i <= 60; ++i) {
+    if (!L.black[i]) whiteSum += L.width[i];
+    else blackOk &&= Math.abs(L.left[i] + L.width[i] / 2 - (L.left[i - 1] + L.width[i - 1])) < 1e-12;
+  }
+  check(Math.abs(whiteSum - 1) < 1e-12 && L.left[0] === 0 && Math.abs(L.left[60] + L.width[60] - 1) < 1e-12 && blackOk,
+    'keyLayout 36..96: white keys tile the width; each black key is centred on the boundary after the white key below it');
+}
+
+// ---------------------------------------------------------------- 4c. transposition
+console.log('\n-- transposition (note mapping, link keys tk / to)');
+{
+  const P = await import('../params.js');
+  const semis = (k, o) => P.transposeSemitones(P.clampTranspose(k, o));
+  check(P.transposeNote(60, semis(2, -1)) === 50 && P.transposeNote(60, 0) === 60 && P.transposeNote(120, semis(12, 3)) === 127 && P.transposeNote(3, semis(-12, -3)) === 0,
+    'transposeNote: key + 12 x octave, clamped to MIDI 0..127');
+  const c = P.clampTranspose(40, -9), c2 = P.clampTranspose('abc', 2.6), c3 = P.clampTranspose(-12.4, NaN);
+  check(c.key === 12 && c.oct === -3 && c2.key === 0 && c2.oct === 3 && c3.key === -12 && c3.oct === 0, 'clampTranspose: whole steps within -12..12 and -3..3, junk is 0');
+  const odd = { ...P.DEFAULTS, depth: 2.2 };
+  const link = P.encodeLink(odd, { key: -5, oct: 2 });
+  const back = P.decodeTranspose('#' + link), backParams = P.decodeParams('#' + link);
+  check(/(^|&)tk=-5(&|$)/.test(link) && /(^|&)to=2(&|$)/.test(link) && back.key === -5 && back.oct === 2 && Math.abs(backParams.depth - 2.2) < 1e-6,
+    `link round trip keeps the transposition and the params (${link})`);
+  check(!/tk=|to=/.test(P.encodeLink(odd, { key: 0, oct: 0 })) && P.encodeLink(odd, { key: 0, oct: 0 }) === P.encodeParams(odd), 'no transposition: the link is unchanged');
+  const junk = P.decodeTranspose('#v=1&tk=99&to=x');
+  const none = P.decodeTranspose('#v=1&depth=2');
+  check(junk.key === 12 && junk.oct === 0 && none.key === 0 && none.oct === 0, 'decodeTranspose clamps junk and defaults to 0');
+  check(!('tk' in backParams) && !('to' in backParams) && packParams(backParams).length === 30, 'tk / to are not engine params (decodeParams drops them; packed params stay 30 doubles)');
+}
+
 // ---------------------------------------------------------------- 5. worklet
 console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
 {
@@ -495,6 +636,96 @@ console.log('\n-- substeps (solver steps per sample) vs note, Probe presets; CPU
   let maxAbs = 0, maxB = 0, maxA = 0;
   for (let i = 0; i < n; ++i) { maxAbs = Math.max(maxAbs, Math.hypot(row[4 * i], row[4 * i + 1])); maxB = Math.max(maxB, row[4 * i + 2]); maxA = Math.max(maxA, row[4 * i + 3]); }
   check(n === 512 && maxAbs <= 1.0001 && maxAbs > 0.99 && maxB === 1 && maxA <= 1 && maxA > 0, `waterfall row: n ${n}, peak |(R,G)| ${maxAbs.toFixed(4)}, peak B ${maxB}, peak A ${maxA.toFixed(3)}`);
+}
+
+// ---------------------------------------------------------------- 7e. background scenery
+console.log('\n-- background scenery (ridge ring, depth mapping, drawn ages, colour)');
+{
+  const L = await import('../landscape.js');
+  const { depthFactor } = await import('../scene.js');
+  // a synthetic snapshot: n points on [xMin, xMax], one narrow peak at index `at`, phase = x
+  const fake = (n, at, xMin = -10, xMax = 10, prob = (i) => (i === at ? 1 : 0)) => {
+    const s = new Float32Array(SNAP_HEADER + 4 * n);
+    s[SNAP.n] = n; s[SNAP.xMin] = xMin; s[SNAP.xMax] = xMax; s[SNAP.vDisplayMax] = 1;
+    for (let i = 0; i < n; ++i) {
+      const p = prob(i);
+      s[SNAP_HEADER + i] = Math.sqrt(p) * Math.cos(0.3 * i);
+      s[SNAP_HEADER + n + i] = Math.sqrt(p) * Math.sin(0.3 * i);
+      s[SNAP_HEADER + 2 * n + i] = p;
+      s[SNAP_HEADER + 3 * n + i] = i / n;
+    }
+    return s;
+  };
+  const argmax = (ring, age) => {
+    const b = ring.slot(age) * ring.points;
+    let best = 0;
+    for (let k = 1; k < ring.points; ++k) if (ring.height[b + k] > ring.height[b + best]) best = k;
+    return best;
+  };
+
+  // order and wrap: a ring of 8 rows of 16 points after 13 snapshots, peak moving one bin each
+  const ring = new L.RidgeRing(8, 16);
+  for (let j = 0; j < 13; ++j) ring.push(fake(64, 4 * j % 64));
+  let order = true;
+  for (let age = 0; age < 8; ++age) order &&= argmax(ring, age) === ((12 - age) % 16);
+  check(ring.filled === 8 && ring.count === 13 && order, `ring keeps the newest 8 of 13 in order, age 0 newest (filled ${ring.filled}, count ${ring.count})`);
+
+  // clear when the grid changes: n, then xMin, then xMax; not on an identical grid
+  const gen0 = ring.generation;
+  ring.push(fake(64, 0));
+  const same = ring.filled === 8 && ring.generation === gen0;
+  ring.push(fake(48, 0));
+  const byN = ring.filled === 1 && ring.count === 1;
+  ring.push(fake(48, 0)); ring.push(fake(48, 0, -9));
+  const byMin = ring.filled === 1;
+  ring.push(fake(48, 0, -9)); ring.push(fake(48, 0, -9, 11));
+  const byMax = ring.filled === 1;
+  check(same && byN && byMin && byMax && ring.generation === gen0 + 3, 'ring clears on a change of n, xMin or xMax, and only then');
+
+  // downsampling keeps a one-sample peak, at its bin, at full height; NaN reads as flat ground
+  const big = new L.RidgeRing(4, L.POINTS);
+  big.push(fake(1024, 517));
+  let kPeak = 0;  // bin k holds samples floor(k n / P) .. floor((k + 1) n / P) - 1
+  while (Math.floor(((kPeak + 1) * 1024) / L.POINTS) <= 517) kPeak++;
+  const b0 = big.slot(0) * L.POINTS;
+  check(argmax(big, 0) === kPeak && big.height[b0 + kPeak] === 1, `a one-sample peak survives 1024 -> ${L.POINTS} points at its bin (${argmax(big, 0)} vs ${kPeak})`);
+  big.push(fake(1024, 0, -10, 10, (i) => (i % 7 === 0 ? NaN : i === 300 ? 2 : 0)));
+  let finite = true;
+  for (let k = 0; k < L.POINTS; ++k) finite &&= Number.isFinite(big.height[big.slot(0) * L.POINTS + k]) && Number.isFinite(big.phase[big.slot(0) * L.POINTS + k]);
+  check(finite && big.height[big.slot(0) * L.POINTS + Math.floor((300 * L.POINTS) / 1024)] === 1, 'NaN samples give finite rows');
+
+  // depth: ridges move at the road's speed through the shared depthFactor
+  let mono = L.ridgeScale(0) === 1;
+  for (let a = 1; a < L.RING; ++a) mono &&= L.ridgeScale(a) < L.ridgeScale(a - 1) && L.ridgeScale(a) === depthFactor((L.FLOW * a) / L.SNAP_RATE);
+  check(mono && L.groundY(1, 30, 700) === 700 && L.groundY(0, 30, 700) === 30 && L.groundX(123, 1, 400) === 123 && L.groundX(123, 0, 400) === 400 && L.groundX(100, 0.5, 400) === 250,
+    'ridge scale is depthFactor(FLOW * age / SNAP_RATE), 1 at the near edge and falling; y and x are scaled about the horizon and the vanishing point');
+  const hw = await import('../highway.js');
+  if (typeof hw.depthScale === 'function') {
+    let worst = 0;
+    for (const dt of [0, 0.25, 1, 2.5, 5]) worst = Math.max(worst, Math.abs(hw.depthScale(dt) - L.ridgeScale(dt * L.SNAP_RATE)));
+    check(worst < 1e-12, `a ridge dt seconds old is at the depth of a note dt seconds away on the road (worst ${worst.toExponential(1)})`);
+  }
+
+  // drawn ages: far to near, on the stride by snapshot number, the newest always; a ridge
+  // stays drawn as it ages
+  const out = new Int32Array(Math.ceil(L.RING / L.STRIDE) + 2);
+  let agesOk = true, prev = null;
+  for (let count = 1; count < 700; ++count) {
+    const filled = Math.min(count, L.RING);
+    const m = L.drawnAges(count, filled, L.STRIDE, out);
+    const ages = Array.from(out.subarray(0, m));
+    agesOk &&= ages.at(-1) === 0 && ages.every((a, i) => a < filled && (i === 0 || a < ages[i - 1]));
+    agesOk &&= ages.slice(0, -1).every((a) => (count - 1 - a) % L.STRIDE === 0);
+    if (prev) agesOk &&= prev.filter((a) => a > 0 && a + 1 < filled).every((a) => ages.includes(a + 1));
+    prev = ages;
+  }
+  check(agesOk && L.drawnAges(0, 0, L.STRIDE, out) === 0, `drawn ages: far to near, every ${L.STRIDE}th snapshot plus the newest, each ridge kept as it ages`);
+
+  // colour: flat ground is grey, a peak is snow white, phase picks the hue in between
+  const px = new Uint8ClampedArray(12);
+  L.shade(1.0, 0, px, 0); L.shade(-2.0, 1, px, 4); L.shade(0, 0.3, px, 8);
+  check(px[0] === px[1] && px[1] === px[2] && Math.min(px[4], px[5], px[6]) >= 250 && Math.max(px[8], px[9], px[10]) - Math.min(px[8], px[9], px[10]) > 60,
+    `shade: ground grey (${px.slice(0, 3)}), peak white (${px.slice(4, 7)}), mid-height coloured (${px.slice(8, 11)})`);
 }
 
 // ---------------------------------------------------------------- 7d. main.js smoke

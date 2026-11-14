@@ -16,6 +16,10 @@ export const FLOATS = {
   mass: { name: 'Mass', lo: 0.05, hi: 5.0, centre: 1.0, def: 1.0 },
   depth: { name: 'Depth', lo: 0.1, hi: 50.0, centre: 5.0, def: 3.0 },
   width: { name: 'Width', lo: 0.5, hi: 14.0, centre: null, def: 4.0 },
+  boxWidth: { name: 'Box width', lo: 6.0, hi: 30.0, centre: null, def: 30.0 },
+  anharmonic: { name: 'Anharmonic', lo: 0.0, hi: 0.1, centre: 0.01, def: 0.0 },
+  field: { name: 'Field', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
+  leak: { name: 'Leak', lo: 0.0, hi: 1.0, centre: null, def: 0.0 },
   packetPos: { name: 'Packet pos', lo: -12.0, hi: 12.0, centre: null, def: 3.0 },
   momentum: { name: 'Momentum', lo: -6.0, hi: 6.0, centre: null, def: 0.0 },
   packetWidth: { name: 'Packet width', lo: 0.2, hi: 3.0, centre: null, def: 0.7 },
@@ -71,7 +75,7 @@ export const DEFAULTS = {
 // Each id is a choice (CHOICES), a ratio choice (RATIOS), a toggle (BOOLS) or a
 // slider (FLOATS).
 export const GROUPS = [
-  ['Potential', ['potential', 'mass', 'depth', 'width']],
+  ['Potential', ['potential', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'leak']],
   ['Packet', ['packetPos', 'momentum', 'packetWidth']],
   ['Readout', ['mapping', 'output', 'probePos', 'scanSpeed']],
   ['LFO 1', ['lfoTarget', 'lfoAmount', 'lfoSync', 'lfoRate', 'lfoRatio']],
@@ -95,13 +99,23 @@ export function fromNormalised(f, t) {
 // The analysis-relevant inputs (plugin Parameters.h sameAnalysisInputs): everything
 // except probePos, scanSpeed, the LFO, gain and the envelope. Compared exactly, after
 // the float32 rounding the plugin's parameter atomics apply.
-export const ANALYSIS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'packetPos', 'momentum', 'packetWidth'];
+export const ANALYSIS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'packetPos', 'momentum', 'packetWidth', 'boxWidth', 'anharmonic', 'field'];
 export function sameAnalysisInputs(a, b) {
   return ANALYSIS_FIELDS.every((k) => Math.fround(a[k]) === Math.fround(b[k]));
 }
 
+// Knobs that only mean something in some modes, and when they are shown. Everything
+// not listed is always shown. (Mirrored in plugin/Source/PluginEditor.cpp.)
+export const SHOWN_WHEN = {
+  depth: (p) => p.potential !== 0,       // the harmonic well has no depth or width
+  width: (p) => p.potential !== 0,
+  boxWidth: (p) => p.potential === 3,    // barrier box only
+  probePos: (p) => p.mapping === 0,      // probe mapping only
+  scanSpeed: (p) => p.mapping === 1,     // scan mapping only
+};
+
 // The fields applyPreset resets to the engine defaults before applying a preset.
-const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'packetPos', 'momentum', 'packetWidth', 'probePos', 'scanSpeed'];
+const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'leak', 'packetPos', 'momentum', 'packetWidth', 'probePos', 'scanSpeed'];
 
 // The four plugin presets set only the physics fields, starting from the engine
 // defaults, and leave the LFO, gain and envelope as they are (applyPreset).
@@ -194,4 +208,40 @@ export function decodeParams(fragment) {
     else if (k in FLOATS) out[k] = roundParam(k, Math.min(FLOATS[k].hi, Math.max(FLOATS[k].lo, n)));
   }
   return out;
+}
+
+// ---------------------------------------------------------------- transposition
+// Shifts everything played (songs, both keyboards, Web MIDI) by key semitones plus
+// oct octaves. Not an engine parameter: never in DEFAULTS or the packed params. In
+// a link it travels as tk (semitones) and to (octaves), only when non-zero.
+export const TRANSPOSE = { key: { lo: -12, hi: 12 }, oct: { lo: -3, hi: 3 } };
+
+const clampInt = (v, lo, hi) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : 0;
+};
+
+export function clampTranspose(key, oct) {
+  return { key: clampInt(key, TRANSPOSE.key.lo, TRANSPOSE.key.hi), oct: clampInt(oct, TRANSPOSE.oct.lo, TRANSPOSE.oct.hi) };
+}
+
+export const transposeSemitones = (t) => t.key + 12 * t.oct;
+
+// The pitch a played note sounds at, clamped to MIDI 0..127.
+export function transposeNote(note, semitones) {
+  return Math.min(127, Math.max(0, note + semitones));
+}
+
+// encodeParams plus the transposition keys.
+export function encodeLink(p, t) {
+  const q = new URLSearchParams(encodeParams(p));
+  if (t && t.key) q.set('tk', String(t.key));
+  if (t && t.oct) q.set('to', String(t.oct));
+  return q.toString();
+}
+
+// The transposition in a fragment, clamped to whole steps in range; 0 when absent.
+export function decodeTranspose(fragment) {
+  const q = new URLSearchParams(String(fragment || '').replace(/^#/, ''));
+  return clampTranspose(q.get('tk') ?? 0, q.get('to') ?? 0);
 }

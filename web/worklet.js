@@ -4,7 +4,7 @@
 // the wasm bytes in processorOptions.wasmBytes; the module is instantiated here.
 //
 // Messages in (port):
-//   { type: 'params', values: Float64Array(26) }   C field order (src/qs_wasm.cpp)
+//   { type: 'params', values: Float64Array(30) }   C field order (src/qs_wasm.cpp)
 //   { type: 'eRef', value }                         0 = engine's classical estimate
 //   { type: 'noteOn', note, velocity, time?, source? }   velocity 0..1
 //   { type: 'noteOff', note, time?, source? }
@@ -28,7 +28,7 @@
 const SNAP_HEADER = 16;
 const MAX_GRID = 1024;
 const SNAP_FLOATS = SNAP_HEADER + 4 * MAX_GRID;
-const PARAM_COUNT = 26;  // src/qs_wasm.cpp; checked against qs_param_count() at init
+const PARAM_COUNT = 30;  // src/qs_wasm.cpp; checked against qs_param_count() at init
 const GRID_POINTS = 512;
 const MAX_BLOCK = 128;
 const MAX_SNAPSHOTS_IN_FLIGHT = 4;

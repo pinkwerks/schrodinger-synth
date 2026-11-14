@@ -81,7 +81,7 @@ private:
     ParamChoice ratio_;
 };
 
-class SchrodingerAudioProcessorEditor final : public juce::AudioProcessorEditor {
+class SchrodingerAudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer {
 public:
     explicit SchrodingerAudioProcessorEditor(SchrodingerAudioProcessor&);
     ~SchrodingerAudioProcessorEditor() override;
@@ -93,7 +93,14 @@ private:
     struct Group {
         std::unique_ptr<juce::GroupComponent> frame;
         std::vector<std::unique_ptr<juce::Component>> controls;
+        std::vector<juce::String> ids;  // parameter ID of each control, same order
     };
+
+    // Knobs that only apply in some modes are hidden in the others (as web/params.js
+    // SHOWN_WHEN): checked on a slow timer, since the host may change the mode.
+    void timerCallback() override;
+    void updateVisibility();
+    int shownPotential_ = -1, shownMapping_ = -1;
 
     void addGroup(const juce::String& title, std::initializer_list<const char*> choiceIDs,
                   std::initializer_list<const char*> knobIDs);

@@ -2,7 +2,7 @@
 // qs::Engine::analyse() off the main thread and off the audio thread.
 //
 //   in:  { type: 'init', bytes }            wasm bytes from the main thread
-//        { type: 'analyse', id, params }    params: Float64Array(26), C field order
+//        { type: 'analyse', id, params }    params: Float64Array(30), C field order
 //   out: { type: 'ready' }
 //        { type: 'result', id, eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, ms }
 //        { type: 'error', id?, message }

@@ -97,6 +97,15 @@ struct Params {
     // The grid is sized for it at noteOn; moving it on a held note squeezes or widens
     // the box live (walls past the grid edge stop at the edge).
     real boxWidth = 30.0;
+
+    // Extra physics, appended for the same reason (web params indices 27-29). All
+    // default to 0, which leaves every potential exactly as above.
+    real anharmonic = 0.0;   // + anharmonic * x^4: uneven level spacing (bell-like partials)
+    real field = 0.0;        // + field * x: a steady tilt (Stark effect); detunes a double well
+    real leak = 0.0;         // 0..1: an absorber near both grid edges. Probability that escapes
+                             // past the walls is lost, so the note decays physically, upper
+                             // levels first (they tunnel out faster). No effect on a packet that
+                             // never reaches the edges (e.g. the harmonic well).
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static

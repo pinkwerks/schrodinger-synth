@@ -4,7 +4,8 @@
 // here once.
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
-  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, encodeParams, decodeParams,
+  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN,
+  TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose,
 } from './params.js';
 import { packParams } from './qs-api.js';
 import { AnalysisScheduler } from './analysis.js';
@@ -12,8 +13,9 @@ import { parseMidi, base64ToBytes } from './midi.js';
 import { SongPlayer } from './player.js';
 import { SONGS } from './songs.js';
 import { PlotView, readoutText } from './plot.js';
-import { Waterfall } from './waterfall.js';
+import { Landscape } from './landscape.js';
 import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
+import { NoteHighway } from './highway.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -59,27 +61,14 @@ const analysis = new AnalysisScheduler({
     const id = analysisId++;
     analysisWaiting.set(id, resolve);
     analysisWorker.postMessage({ type: 'analyse', id, params: packParams(p) });
-    showAnalysis();
   }),
   publish: (value, result) => {
     eRef = value;
     post({ type: 'eRef', value });
-    showAnalysis(result);
+    // the plot's readout line shows the eRef in use; only a failure is reported here
+    if (result && result.error) setStatus(`analysis failed: ${result.error}`, true);
   },
 });
-
-function showAnalysis(result) {
-  const el = $('analysis');
-  if (analysis.isPending && !result) {
-    el.textContent = 'analysing ... (eRef 0: classical estimate until it lands)';
-    return;
-  }
-  const r = result || analysis.lastResult;
-  if (!r) { el.textContent = 'analysis: waiting'; return; }
-  if (r.error) { el.textContent = `analysis failed: ${r.error}`; return; }
-  el.textContent = `analysis: eRef ${r.eRef.toFixed(4)}  eMean ${r.eMean.toFixed(3)}  eSpread ${r.eSpread.toFixed(3)}  ` +
-    `levels ${r.levels}  (${r.ms.toFixed(1)} ms)`;
-}
 
 // ---------------------------------------------------------------- controls
 const controls = new Map();  // key -> { set(value), wrap }
@@ -203,13 +192,13 @@ function scheduleLinkUpdate() {
   if (linkTimer !== null) clearTimeout(linkTimer);
   linkTimer = setTimeout(() => {
     linkTimer = null;
-    try { history.replaceState(null, '', '#' + encodeParams(params)); } catch { /* sandboxed frame: no URL updates */ }
+    try { history.replaceState(null, '', '#' + encodeLink(params, transpose)); } catch { /* sandboxed frame: no URL updates */ }
   }, 250);
 }
 
 async function copyLink() {
   const btn = $('share');
-  try { history.replaceState(null, '', '#' + encodeParams(params)); } catch { /* ignore */ }
+  try { history.replaceState(null, '', '#' + encodeLink(params, transpose)); } catch { /* ignore */ }
   const url = location.href;
   let ok = false;
   try { await navigator.clipboard.writeText(url); ok = true; } catch { /* no clipboard permission */ }
@@ -231,6 +220,7 @@ function loadFromLink() {
   const p = decodeParams(location.hash);
   if (!p) return false;
   params = p;
+  setTranspose(decodeTranspose(location.hash));
   refreshControls();
   paramsChanged();
   return true;
@@ -246,11 +236,21 @@ function updateSyncState(syncKey) {
 
 function refreshControls() {
   for (const [k, c] of controls) c.set(params[k]);
+  updateVisibility();
+}
+
+// Hide knobs that do nothing in the current potential or mapping (SHOWN_WHEN).
+function updateVisibility() {
+  for (const [k, shown] of Object.entries(SHOWN_WHEN)) {
+    const c = controls.get(k);
+    if (c) c.wrap.hidden = !shown(params);
+  }
 }
 
 function setParam(key, value, { fromSlider = false } = {}) {
   params[key] = roundParam(key, value);
   controls.get(key).set(params[key], fromSlider);
+  if (key === 'potential' || key === 'mapping') updateVisibility();
   paramsChanged();
 }
 
@@ -347,24 +347,13 @@ function onWorkletMessage(e) {
 }
 
 const plot = new PlotView($('plot'));
-let waterfall = null;
-try {
-  waterfall = new Waterfall($('waterfall'));
-  if (waterfall.error) $('wfNote').textContent = waterfall.error;
-} catch (err) {
-  $('wfNote').textContent = `waterfall unavailable: ${err.message}`;
-}
-
-$('wfMode').addEventListener('click', () => {
-  if (!waterfall) return;
-  waterfall.mode = 1 - waterfall.mode;
-  $('wfMode').textContent = waterfall.mode === 0 ? 'Shading: probability' : 'Shading: phase';
-  plotDirty = true;
-});
+// the background scenery, drawn by the highway under its road (one animated background
+// layer); its near edge is the piano's top, as the road's
+const landscape = new Landscape($('highway'), $('piano'));
 
 function frame() {
   if (received.length > 0) {
-    for (const buf of received) waterfall?.push(buf);
+    for (const buf of received) landscape.push(buf);
     const newest = received[received.length - 1];
     plot.setSnapshot(newest);
     // return every buffer except the one the plot keeps
@@ -377,27 +366,72 @@ function frame() {
   }
   if (plotDirty) {
     plot.draw(params.mapping);
-    waterfall?.draw();
     plotDirty = false;
   }
+  landscape.draw();  // at most 30 fps, and only when a snapshot arrived or the viewport or piano moved
   if (player.playing) $('songPos').textContent = `${player.position().toFixed(1)} / ${player.song.duration.toFixed(1)} s`;
+  highway.draw(audioNow(), player);
   requestAnimationFrame(frame);
 }
 window.addEventListener('resize', () => { plotDirty = true; });
 
 // ---------------------------------------------------------------- notes
+// Live notes only (keys, mouse/touch, Web MIDI): song notes go straight to post().
+// The highway times them on the audio clock, null until audio exists.
+const audioNow = () => (ctx ? ctx.currentTime : null);
+
+// Transposition: the one place a played note becomes the pitch that sounds, for
+// live and song notes alike, so the engine, the lit keys and the highway agree. A
+// note keeps the pitch it started at until its note-off, whatever changes meanwhile.
+let transpose = clampTranspose(0, 0);
+const soundingPitch = new Map();  // source -> Int16Array(128): played note -> pitch sounding (-1 none)
+function toPitch(type, note, source) {
+  if (!(note >= 0 && note < 128)) return note;
+  let m = soundingPitch.get(source);
+  if (!m) { m = new Int16Array(128).fill(-1); soundingPitch.set(source, m); }
+  if (type === 'noteOn') return (m[note] = transposeNote(note, transposeSemitones(transpose)));
+  const p = m[note];
+  m[note] = -1;
+  return p >= 0 ? p : transposeNote(note, transposeSemitones(transpose));
+}
+function forgetPitches() { for (const m of soundingPitch.values()) m.fill(-1); }
+function setTranspose(t) {
+  transpose = clampTranspose(t.key, t.oct);
+  // song notes not yet posted to the worklet take the new shift on the highway too
+  highway.setTranspose(transposeSemitones(transpose));
+  const sign = (v) => (v > 0 ? `+${v}` : v < 0 ? `\u2212${-v}` : '0');
+  $('transposeReset').textContent = `Key ${sign(transpose.key)}, Oct ${sign(transpose.oct)}`;
+  $('keyDown').disabled = transpose.key <= TRANSPOSE.key.lo;
+  $('keyUp').disabled = transpose.key >= TRANSPOSE.key.hi;
+  $('octDown').disabled = transpose.oct <= TRANSPOSE.oct.lo;
+  $('octUp').disabled = transpose.oct >= TRANSPOSE.oct.hi;
+}
+for (const [id, dKey, dOct] of [['keyDown', -1, 0], ['keyUp', 1, 0], ['octDown', 0, -1], ['octUp', 0, 1], ['transposeReset', 0, 0]]) {
+  $(id).addEventListener('click', () => {
+    setTranspose(id === 'transposeReset' ? { key: 0, oct: 0 } : { key: transpose.key + dKey, oct: transpose.oct + dOct });
+    scheduleLinkUpdate();
+    $(id).blur();  // give the keys back to play
+  });
+}
+
 function noteOn(note, velocity, source) {
   if (!ctx) startAudio();
+  note = toPitch('noteOn', note, source);
   post({ type: 'noteOn', note, velocity, source });
   piano.setLit(note, true);
+  highway.liveOn(note, audioNow());
 }
 function noteOff(note, source) {
+  note = toPitch('noteOff', note, source);
   post({ type: 'noteOff', note, source });
   piano.setLit(note, false);
+  highway.liveOff(note, audioNow());
 }
 function allNotesOff() {
+  forgetPitches();
   post({ type: 'allNotesOff' });
   piano.clearLit();
+  highway.liveAllOff(audioNow());
 }
 
 const piano = new PianoKeyboard($('piano'), {
@@ -405,6 +439,8 @@ const piano = new PianoKeyboard($('piano'), {
   noteOn: (n, v) => noteOn(n, v, 'ui'),
   noteOff: (n) => noteOff(n, 'ui'),
 });
+const highway = new NoteHighway($('highway'), piano);
+highway.setBackground(landscape);
 const computerKeys = new ComputerKeyboard({
   noteOn: (n, v) => noteOn(n, v, 'keys'),
   noteOff: (n) => noteOff(n, 'keys'),
@@ -452,7 +488,11 @@ const songTimers = new Set();
 const player = new SongPlayer({
   now: () => ctx.currentTime,
   post: (m) => {
+    if (m.type === 'noteOn' || m.type === 'noteOff') m.note = toPitch(m.type, m.note, m.source);
     post(m);
+    // the highway previews the song itself; it needs to know which notes carry which shift
+    if (m.type === 'noteOn') highway.songOn(m.note, m.time);
+    else if (m.type === 'cancel') highway.songCancel();
     // light the keys in time with the audio
     if ((m.type === 'noteOn' || m.type === 'noteOff') && typeof m.time === 'number') {
       const id = setTimeout(() => { songTimers.delete(id); piano.setLit(m.note, m.type === 'noteOn'); },
@@ -460,7 +500,7 @@ const player = new SongPlayer({
       songTimers.add(id);
     }
   },
-  onEnd: () => { songStopped(); },
+  onEnd: () => { songEnded(); },
 });
 
 const songList = SONGS.map((s) => ({ title: s.title, bytes: () => base64ToBytes(s.b64) }));
@@ -507,18 +547,46 @@ function songStopped() {
 }
 
 $('song').addEventListener('change', describeSong);
-$('loop').addEventListener('change', () => player.setLoop($('loop').checked));
+// Loop repeats one song; Play all moves through the list. They exclude each other.
+$('loop').addEventListener('change', () => {
+  if ($('loop').checked) $('playAll').checked = false;
+  player.setLoop($('loop').checked);
+});
+$('playAll').addEventListener('change', () => {
+  if ($('playAll').checked) { $('loop').checked = false; player.setLoop(false); }
+});
 $('songFile').addEventListener('change', () => { for (const f of $('songFile').files) addSongFile(f); $('songFile').value = ''; });
+function startSong(index, startDelay = 0.1) {
+  const s = songList[index];
+  if (!s) return false;
+  let song;
+  try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return false; }
+  allNotesOff();
+  player.start(song, { loop: $('loop').checked, startDelay });
+  $('play').textContent = 'Stop';
+  return true;
+}
+
+// Play all: when a song ends, select the next one (wrapping round) and start it
+// after a short breath. A song that fails to parse is skipped.
+const PLAY_ALL_GAP = 1.5;  // seconds between songs
+function songEnded() {
+  songStopped();
+  if (!$('playAll').checked || !ctx || songList.length === 0) return;
+  let next = +$('song').value;
+  for (let tries = 0; tries < songList.length; ++tries) {
+    next = (next + 1) % songList.length;
+    $('song').value = String(next);
+    describeSong();
+    if (startSong(next, PLAY_ALL_GAP)) return;
+  }
+}
+
 $('play').addEventListener('click', async () => {
   if (player.playing) { player.stop(); songStopped(); return; }
   await startAudio();
   if (!ctx) return;
-  const s = songList[+$('song').value];
-  let song;
-  try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return; }
-  allNotesOff();
-  player.start(song, { loop: $('loop').checked });
-  $('play').textContent = 'Stop';
+  startSong(+$('song').value);
 });
 
 // drag and drop a .mid anywhere on the page
@@ -537,6 +605,7 @@ buildControls();
   // only sets params; Start audio and the first analysis pick them up.
   const linked = decodeParams(location.hash);
   if (linked) params = linked;
+  setTranspose(decodeTranspose(location.hash));
 }
 refreshControls();
 window.addEventListener('hashchange', () => { loadFromLink(); });

@@ -1,7 +1,8 @@
 # Schrodinger synth in the browser
 
 The engine in `../core/src/engine.cpp`, compiled unchanged to WebAssembly, running in an
-AudioWorklet, with the plugin's parameters, presets, plot and waterfall.
+AudioWorklet, with the plugin's parameters, presets and plot, over a background of the
+note highway and the wavefunction's recent history as terrain.
 
 ## Build
 
@@ -40,6 +41,20 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   plugin: overlapping notes glide.
 - LFO 1 and LFO 2: with **Sync** off an LFO runs at Rate in Hz; with it on, at its Ratio
   to the note frequency (x 1/4 to x 8, the plugin's list). The control not in use is dimmed.
+- The note highway is the page's background: a road from the horizon down to the
+  piano, continuing under its see-through keys. A song's notes come down it as snowy
+  mountains (3.5 s ahead) and reach their keys as they sound; notes you play grow from
+  their key while held and recede up the road after release. Notes beyond the keys show
+  as small gold peaks at the road's edge.
+- The ground the road crosses is the wavefunction's last five seconds: each snapshot
+  becomes a ridge at the piano's edge (height |psi|^2, crest hue the phase arg psi, snow
+  white at the peaks, V as a dark terrain behind the newest) and flows to the horizon at
+  the speed of a released note, so a bouncing packet draws zig-zag mountain ranges on
+  both sides of the road. The grid spans three viewport widths at the piano's edge.
+- Transpose (Key -/+ in semitones, Oct -/+) shifts everything played: songs, both
+  keyboards and MIDI input. Click the readout to reset it. A held note keeps its pitch;
+  a playing song changes from its next scheduled note. Z / X still choose which keys
+  the computer keyboard plays.
 - Double-click a slider to reset it to its default.
 
 ## Adding a song
@@ -62,9 +77,13 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 | `main.js` | UI, parameter state, note input, Web MIDI, song player wiring, frame loop |
 | `params.js` | Parameter ranges, defaults, groups and presets (mirrors the plugin) |
 | `qs-api.js` | JS wrapper over `qs.wasm`, used by the worker and the tests |
-| `plot.js`, `waterfall.js` | Canvas2D wavefunction plot and WebGL2 history waterfall |
+| `plot.js` | Canvas2D wavefunction plot and its readout line |
+| `landscape.js` | Background scenery: each snapshot becomes a phase-coloured terrain ridge at the piano's edge that flows to the horizon; drawn into a detached canvas that the highway paints under its road, so the page has one animated background layer |
+| `waterfall.js` | WebGL2 history waterfall; no longer on the page, kept for its row test |
 | `midi.js`, `player.js` | MIDI file parser and the look-ahead scheduler |
 | `keyboard.js` | On-screen piano and computer-keyboard play |
+| `highway.js` | Note highway: the background road of song notes coming to the keys and live notes leaving them, and its snow |
+| `scene.js` | Horizon, vanishing point and depth factor shared by the background layers |
 | `songs.js` | Generated: the `songs/*.mid` files as base64 |
 | `test/` | Node tests and the native harness |
 

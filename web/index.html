@@ -10,6 +10,9 @@
   <script type="module" src="snow.js"></script>
 </head>
 <body>
+  <!-- the background layer, under the UI: the note highway's road (highway.js) over the
+       scenery (landscape.js), both drawn into this one canvas -->
+  <canvas id="highway" aria-hidden="true"></canvas>
   <header>
     <h1><span class="holly">❄</span> Schrödinger synth <span class="sub">a quantum sleigh ride</span></h1>
     <button id="audio" class="primary">Start audio</button>
@@ -33,14 +36,6 @@
         </span>
       </div>
       <canvas id="plot"></canvas>
-      <div class="readout-row">
-        <span id="analysis" class="mono muted">analysis: waiting</span>
-        <span>
-          <span id="wfNote" class="muted"></span>
-          <button id="wfMode">Shading: probability</button>
-        </span>
-      </div>
-      <canvas id="waterfall"></canvas>
     </section>
 
     <section id="groups" class="groups"></section>
@@ -57,9 +52,18 @@
         <select id="song" aria-label="Song"></select>
         <button id="play">Play</button>
         <label><input id="loop" type="checkbox"> Loop</label>
+        <label title="When a song ends, play the next one in the list (wraps around)"><input id="playAll" type="checkbox"> Play all</label>
         <label class="file">Load .mid<input id="songFile" type="file" accept=".mid,.midi,audio/midi" multiple></label>
         <span id="songInfo" class="muted"></span>
         <span id="songPos" class="mono muted"></span>
+      </div>
+      <div class="transpose" title="Shifts everything played: songs, both keyboards and MIDI input">
+        <span class="section-title">Transpose</span>
+        <button id="keyDown" aria-label="Key down a semitone">Key −</button>
+        <button id="keyUp" aria-label="Key up a semitone">Key +</button>
+        <button id="octDown" aria-label="Octave down">Oct −</button>
+        <button id="octUp" aria-label="Octave up">Oct +</button>
+        <button id="transposeReset" class="mono" title="Back to no transposition">Key 0, Oct 0</button>
       </div>
     </section>
 

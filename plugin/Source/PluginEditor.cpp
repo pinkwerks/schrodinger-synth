@@ -271,7 +271,7 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     addAndMakeVisible(waterfall_);
     view_.onSnapshot = [this](const qs::Snapshot& s) { waterfall_.pushSnapshot(s); };
 
-    addGroup("Potential", {id::potential}, {id::mass, id::depth, id::width, id::boxWidth});
+    addGroup("Potential", {id::potential}, {id::mass, id::depth, id::width, id::boxWidth, id::anharmonic, id::field, id::leak});
     addGroup("Packet", {}, {id::packetPos, id::momentum, id::packetWidth});
     addGroup("Readout", {id::mapping, id::output}, {id::probePos, id::scanSpeed});
     addGroup("Output / Envelope", {}, {id::gain, id::attack, id::decay, id::sustain, id::release});
@@ -300,9 +300,36 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     constexpr int extra = kWaterfallHeight + kWaterfallGap + kLfoExtraHeight;
     setResizeLimits(860, 640 + extra, 1800, 1600);
     setSize(1000, 730 + extra);
+    updateVisibility();
+    startTimerHz(10);
 }
 
-SchrodingerAudioProcessorEditor::~SchrodingerAudioProcessorEditor() = default;
+SchrodingerAudioProcessorEditor::~SchrodingerAudioProcessorEditor() { stopTimer(); }
+
+namespace {
+// Mirrors web/params.js SHOWN_WHEN. Potential: 0 Harmonic .. 3 Barrier box; mapping: 0 Probe, 1 Scan.
+bool shownFor(const juce::String& id, int potential, int mapping) {
+    if (id == qsp::id::depth || id == qsp::id::width) return potential != 0;
+    if (id == qsp::id::boxWidth) return potential == 3;
+    if (id == qsp::id::probePos) return mapping == 0;
+    if (id == qsp::id::scanSpeed) return mapping == 1;
+    return true;
+}
+}  // namespace
+
+void SchrodingerAudioProcessorEditor::timerCallback() { updateVisibility(); }
+
+void SchrodingerAudioProcessorEditor::updateVisibility() {
+    const int potential = juce::roundToInt(processor_.apvts.getRawParameterValue(qsp::id::potential)->load());
+    const int mapping = juce::roundToInt(processor_.apvts.getRawParameterValue(qsp::id::mapping)->load());
+    if (potential == shownPotential_ && mapping == shownMapping_) return;
+    shownPotential_ = potential;
+    shownMapping_ = mapping;
+    for (auto& g : groups_)
+        for (size_t i = 0; i < g.controls.size(); ++i)
+            g.controls[i]->setVisible(shownFor(g.ids[i], potential, mapping));
+    resized();
+}
 
 void SchrodingerAudioProcessorEditor::addGroup(const juce::String& title,
                                                std::initializer_list<const char*> choiceIDs,
@@ -312,10 +339,12 @@ void SchrodingerAudioProcessorEditor::addGroup(const juce::String& title,
     addAndMakeVisible(*g.frame);
     for (auto* cid : choiceIDs) {
         g.controls.push_back(std::make_unique<ParamChoice>(processor_.apvts, cid));
+        g.ids.push_back(cid);
         addAndMakeVisible(*g.controls.back());
     }
     for (auto* kid : knobIDs) {
         g.controls.push_back(std::make_unique<ParamKnob>(processor_.apvts, kid));
+        g.ids.push_back(kid);
         addAndMakeVisible(*g.controls.back());
     }
     groups_.push_back(std::move(g));
@@ -327,7 +356,8 @@ void SchrodingerAudioProcessorEditor::layoutGroup(Group& g, juce::Rectangle<int>
 
     std::vector<juce::Component*> choices, knobs;
     for (auto& c : g.controls)
-        (dynamic_cast<ParamChoice*>(c.get()) != nullptr ? choices : knobs).push_back(c.get());
+        if (c->isVisible())
+            (dynamic_cast<ParamChoice*>(c.get()) != nullptr ? choices : knobs).push_back(c.get());
 
     if (!choices.empty()) {
         auto col = inner.removeFromLeft(kChoiceWidth);
@@ -366,6 +396,7 @@ void SchrodingerAudioProcessorEditor::resized() {
         int w = 2 * kGroupPad;
         bool hasChoice = false;
         for (auto& c : g.controls) {
+            if (!c->isVisible()) continue;
             if (dynamic_cast<ParamChoice*>(c.get()) != nullptr)
                 hasChoice = true;
             else

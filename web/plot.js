@@ -6,7 +6,7 @@ import { SNAP, SNAP_HEADER } from './qs-api.js';
 
 // Christmas palette: pine potential, holly-red Re, ribbon-gold Im, snow-white |psi|^2
 const C = {
-  plotBg: '#06120c',
+  plotBg: 'rgba(6, 18, 12, 0.35)',   // see-through: the background road shows behind the plot
   potential: 'rgba(76, 140, 92, 0.38)',
   re: 'rgba(239, 91, 103, 0.92)',
   im: 'rgba(242, 195, 91, 0.92)',
@@ -59,6 +59,7 @@ export class PlotView {
     const g = this.g;
     const W = this.canvas.width, H = this.canvas.height;
     g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, H);
     g.fillStyle = C.plotBg;
     g.fillRect(0, 0, W, H);
     g.scale(dpr, dpr);

@@ -23,7 +23,7 @@ inline real gridExtent(const Params& p) {
 
 // V at position x for the given (possibly modulated) depth and width.
 // curvature scales the harmonic well (the LFO's Depth target on Harmonic).
-inline real potentialAt(const Params& p, real x, real depth, real width, real curvature) {
+inline real shapeAt(const Params& p, real x, real depth, real width, real curvature) {
     switch (p.potential) {
         case Potential::Harmonic:
             return 0.5 * p.mass * curvature * x * x;
@@ -41,6 +41,23 @@ inline real potentialAt(const Params& p, real x, real depth, real width, real cu
         }
     }
     return 0.0;
+}
+
+// The potential's shape plus the extra terms every potential shares.
+inline real potentialAt(const Params& p, real x, real depth, real width, real curvature) {
+    const real x2 = x * x;
+    return shapeAt(p, x, depth, width, curvature) + p.anharmonic * x2 * x2 + p.field * x;
+}
+
+// Absorbing strength (imaginary potential, in energy units) at x for leak in 0..1:
+// zero inside, rising smoothly over the outer 2.5 units of the grid.
+inline real absorberAt(real leak, real x, real xMin, real xMax) {
+    if (leak <= 0.0) return 0.0;
+    const real w = 2.5;
+    const real d = std::min(x - xMin, xMax - x);
+    if (d >= w) return 0.0;
+    const real u = 1.0 - std::max(d, 0.0) / w;
+    return leak * 4.0 * u * u;
 }
 
 // Where the initial packet actually goes: the requested centre, pulled inside the

@@ -1,6 +1,7 @@
 // Engine tests: reference parity with python/reference_cn.py, conservation, pitch,
 // band-limiting, real-time safety (no allocation) and cost.
 // Run: build/core/qs_tests   (exit code 0 = all passed)
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -354,6 +355,68 @@ static void testBoxWidth() {
     CHECK(e.energy() > e0, "squeezing the box did not add energy");
 }
 
+// The extra physics knobs: anharmonic spreads the levels unevenly, a field detunes
+// the double well and stops tunnelling, and a leak drains a square well with low walls.
+static void testExtraPhysics() {
+    std::printf("extra physics: anharmonic, field, leak\n");
+    {
+        auto p = paramsFor(ref::kCases[0]);
+        p.anharmonic = 0.02;
+        const auto a = qs::Engine::analyse(p);
+        std::vector<double> lv(a.energy.begin(), a.energy.begin() + std::min(a.levels, 8));
+        std::sort(lv.begin(), lv.end());
+        double prevGap = 0.0;
+        bool widening = lv.size() >= 4;
+        for (size_t k = 1; k < lv.size(); ++k) {
+            const double gap = lv[k] - lv[k - 1];
+            if (k > 1 && gap <= prevGap) widening = false;
+            prevGap = gap;
+        }
+        std::printf("  anharmonic 0.02: populated level gaps grow with energy: %s (first %.3f, last %.3f)\n",
+                    widening ? "yes" : "NO", lv.size() > 1 ? lv[1] - lv[0] : 0.0, prevGap);
+        CHECK(widening, "anharmonic term did not stretch the level spacing");
+    }
+    auto leftFraction = [](double field) {
+        auto p = paramsFor(ref::kCases[2]);  // double well, packet resting low in the left well,
+        p.packetPos = -2.0;                  // below the barrier, so it can only tunnel
+        p.field = field;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+        e.noteOn(110.0, 1.0f);
+        double minLeft = 1.0;
+        for (int s = 0; s < 40000; ++s) {  // well past one tunnelling period (about 300 time units)
+            e.stepOnce();
+            if (s % 500 == 0) {
+                const qs::cplx* q = e.psi();
+                const double* x = e.x();
+                double left = 0, all = 0;
+                for (int j = 0; j < e.gridSize(); ++j) { all += std::norm(q[j]); if (x[j] < 0) left += std::norm(q[j]); }
+                minLeft = std::min(minLeft, left / all);
+            }
+        }
+        return minLeft;
+    };
+    const double f0 = leftFraction(0.0), f1 = leftFraction(0.3);  // +field lowers the left well (x < 0)
+    std::printf("  double well, lowest left-well probability: field 0 -> %.2f, field +0.3 -> %.2f\n", f0, f1);
+    CHECK(f1 > f0 + 0.2, "a field did not hold the packet in its well");
+    {
+        auto p = paramsFor(ref::kCases[1]);  // square well, packet above low walls
+        p.depth = 1.0;
+        p.leak = 1.0;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+        e.noteOn(110.0, 1.0f);
+        std::vector<float> l(256), r(256);
+        for (int b = 0; b < 48000 / 256; ++b) e.process(l.data(), r.data(), 256);
+        std::printf("  square well, walls 1.0, leak 1: norm after 1 s = %.3f\n", e.norm());
+        CHECK(e.norm() < 0.5, "leak did not drain the well");
+    }
+}
+
 static void testCost() {
     std::printf("cost: fraction of one core for 1 s of audio\n");
     for (const auto& c : ref::kCases) {
@@ -387,6 +450,7 @@ int main() {
     testParametricResonance();
     testEdgeCases();
     testBoxWidth();
+    testExtraPhysics();
     testCost();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;

@@ -38,7 +38,7 @@ def make_grid(p, n=512):
     return x, dx
 
 
-def potential(p, x):
+def shape(p, x):
     pot, m, depth, width = p["potential"], p["mass"], p["depth"], p["width"]
     if pot == "harmonic":
         return 0.5 * m * x**2
@@ -50,6 +50,12 @@ def potential(p, x):
     walls = 40.0 * smooth_step(np.abs(x) - 0.5 * p.get("boxWidth", 30.0), 0.15)
     bump = smooth_step(x + width / 2, 0.08) * smooth_step(width / 2 - x, 0.08)
     return walls + depth * bump
+
+
+
+def potential(p, x):
+    # engine physics.h potentialAt: the shape plus terms every potential shares
+    return shape(p, x) + p.get("anharmonic", 0.0) * x**4 + p.get("field", 0.0) * x
 
 
 def packet(p, x, dx):

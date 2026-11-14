@@ -179,6 +179,7 @@ struct Engine::Impl {
 
     // CN coefficients for the current dt and v
     std::vector<real> ad, imr, imi, cpr, cpi;
+    std::vector<real> absorb, gam;   // absorber Gamma(x) (leak), and alpha * Gamma for the current dt
     real coefDt = -1.0;
     real dt = 0.01;
 
@@ -213,7 +214,7 @@ struct Engine::Impl {
 
     explicit Impl(int gridPoints) : n(std::clamp(gridPoints, 16, kMaxGrid)) {
         auto sz = [&](std::vector<real>& a) { a.assign(n, 0.0); };
-        for (auto* a : {&x, &v0, &v, &ypr, &ypi, &ad, &imr, &imi, &cpr, &cpi}) sz(*a);
+        for (auto* a : {&x, &v0, &v, &ypr, &ypi, &ad, &imr, &imi, &cpr, &cpi, &absorb, &gam}) sz(*a);
         qr.assign(n + 2, 0.0);
         qi.assign(n + 2, 0.0);
         QR = qr.data() + 1;
@@ -258,7 +259,10 @@ struct Engine::Impl {
         Params g = noteP;  // potential type and grid fixed at noteOn
         g.mass = p.mass;
         g.boxWidth = p.boxWidth;  // the box walls move live on the existing grid
-        for (int j = 0; j < n; ++j) v[j] = potentialAt(g, x[j] - shift, depth, width, curvature) + slope * x[j];
+        for (int j = 0; j < n; ++j) {
+            v[j] = potentialAt(g, x[j] - shift, depth, width, curvature) + slope * x[j];
+            absorb[j] = absorberAt(p.leak, x[j], xMin, xMax);
+        }
         invMdx2 = 1.0 / (p.mass * dx * dx);
         offE = -0.5 * invMdx2;
         coefDt = -1.0;  // force coefficient rebuild
@@ -272,8 +276,9 @@ struct Engine::Impl {
         for (int j = 0; j < n; ++j) {
             const real dj = invMdx2 + v[j] - eShift;
             ad[j] = alpha * dj;
+            gam[j] = alpha * absorb[j];  // H gets -i Gamma: a_j = (1 + alpha Gamma) + i alpha d_j
             // m_j = a_j - b c'_{j-1};  a_j = 1 + i ad_j;  b c' = (-bI ci, bI cr)
-            const real mr = 1.0 + (j > 0 ? bI * prevCi : 0.0);
+            const real mr = 1.0 + gam[j] + (j > 0 ? bI * prevCi : 0.0);
             const real mi = ad[j] - (j > 0 ? bI * prevCr : 0.0);
             const real den = mr * mr + mi * mi;
             imr[j] = mr / den;
@@ -362,8 +367,9 @@ struct Engine::Impl {
         for (int j = 0; j < n; ++j) {
             const real sr_ = QR[j - 1] + QR[j + 1];  // ghost cells are zero
             const real si_ = QI[j - 1] + QI[j + 1];
-            const real rr = QR[j] + ad[j] * QI[j] + bI * si_;
-            const real ri = QI[j] - ad[j] * QR[j] - bI * sr_;
+            const real keep = 1.0 - gam[j];  // (1 - alpha Gamma) on the right-hand side
+            const real rr = keep * QR[j] + ad[j] * QI[j] + bI * si_;
+            const real ri = keep * QI[j] - ad[j] * QR[j] - bI * sr_;
             const real tr = rr + bI * yi;
             const real ti = ri - bI * yr;
             yr = tr * imr[j] - ti * imi[j];
@@ -565,7 +571,7 @@ struct Engine::Impl {
                 break;
             }
         }
-        renormalise();
+        if (p.leak <= 0.0) renormalise();  // with a leak the norm is meant to fall
     }
 };
 
@@ -584,7 +590,8 @@ void Engine::setParams(const Params& p) {
     const bool live = p.depth != m.p.depth || p.width != m.p.width || p.mass != m.p.mass ||
                       p.lfoTarget != m.p.lfoTarget || p.lfoAmount != m.p.lfoAmount ||
                       p.lfo2Target != m.p.lfo2Target || p.lfo2Amount != m.p.lfo2Amount ||
-                      p.boxWidth != m.p.boxWidth;
+                      p.boxWidth != m.p.boxWidth || p.anharmonic != m.p.anharmonic ||
+                      p.field != m.p.field || p.leak != m.p.leak;
     const bool pitch = p.mapping != m.p.mapping || p.scanSpeed != m.p.scanSpeed;
     m.p = p;
     if (live) m.potentialDirty = true;
