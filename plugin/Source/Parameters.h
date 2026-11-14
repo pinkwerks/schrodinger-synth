@@ -111,7 +111,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     layout.add(c(id::potential, "Potential", potentialChoices(), static_cast<int>(d.potential)),
                c(id::mapping, "Mapping", mappingChoices(), static_cast<int>(d.mapping)),
                c(id::output, "Output", outputChoices(), static_cast<int>(d.output)),
-               f(id::mass, "Mass", {0.2f, 5.0f}, d.mass),
+               f(id::mass, "Mass", skewedRange(0.05f, 5.0f, 1.0f), d.mass),
                f(id::depth, "Depth", skewedRange(0.1f, 50.0f, 5.0f), d.depth),
                f(id::width, "Width", {0.5f, 14.0f}, d.width),
                f(id::packetPos, "Packet pos", {-12.0f, 12.0f}, d.packetPos),

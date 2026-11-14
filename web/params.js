@@ -13,7 +13,7 @@ export const CHOICES = {
 // Float parameters: range lo..hi, skew centre (null for linear), default and unit
 // label. Defaults are the qs::Params defaults in core/include/qs/engine.h.
 export const FLOATS = {
-  mass: { name: 'Mass', lo: 0.2, hi: 5.0, centre: null, def: 1.0 },
+  mass: { name: 'Mass', lo: 0.05, hi: 5.0, centre: 1.0, def: 1.0 },
   depth: { name: 'Depth', lo: 0.1, hi: 50.0, centre: 5.0, def: 3.0 },
   width: { name: 'Width', lo: 0.5, hi: 14.0, centre: null, def: 4.0 },
   packetPos: { name: 'Packet pos', lo: -12.0, hi: 12.0, centre: null, def: 3.0 },
