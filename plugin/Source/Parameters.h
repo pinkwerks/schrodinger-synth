@@ -18,6 +18,7 @@ inline constexpr const char* output = "output";
 inline constexpr const char* mass = "mass";
 inline constexpr const char* depth = "depth";
 inline constexpr const char* width = "width";
+inline constexpr const char* boxWidth = "boxWidth";
 inline constexpr const char* packetPos = "packetPos";
 inline constexpr const char* momentum = "momentum";
 inline constexpr const char* packetWidth = "packetWidth";
@@ -114,6 +115,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::mass, "Mass", skewedRange(0.05f, 5.0f, 1.0f), d.mass),
                f(id::depth, "Depth", skewedRange(0.1f, 50.0f, 5.0f), d.depth),
                f(id::width, "Width", {0.5f, 14.0f}, d.width),
+               f(id::boxWidth, "Box width", {6.0f, 30.0f}, d.boxWidth),
                f(id::packetPos, "Packet pos", {-12.0f, 12.0f}, d.packetPos),
                f(id::momentum, "Momentum", {-6.0f, 6.0f}, d.momentum),
                f(id::packetWidth, "Packet width", {0.2f, 3.0f}, d.packetWidth),
@@ -143,7 +145,7 @@ class ParamReader {
 public:
     explicit ParamReader(const juce::AudioProcessorValueTreeState& s)
         : potential(get(s, id::potential)), mapping(get(s, id::mapping)), output(get(s, id::output)),
-          mass(get(s, id::mass)), depth(get(s, id::depth)), width(get(s, id::width)),
+          mass(get(s, id::mass)), depth(get(s, id::depth)), width(get(s, id::width)), boxWidth(get(s, id::boxWidth)),
           packetPos(get(s, id::packetPos)), momentum(get(s, id::momentum)),
           packetWidth(get(s, id::packetWidth)), probePos(get(s, id::probePos)),
           scanSpeed(get(s, id::scanSpeed)), lfoTarget(get(s, id::lfoTarget)),
@@ -163,6 +165,7 @@ public:
         p.mass = mass->load();
         p.depth = depth->load();
         p.width = width->load();
+        p.boxWidth = boxWidth->load();
         p.packetPos = packetPos->load();
         p.momentum = momentum->load();
         p.packetWidth = packetWidth->load();
@@ -196,7 +199,7 @@ private:
         return juce::jlimit(0, maxIndex, static_cast<int>(std::lround(a.load())));
     }
 
-    std::atomic<float>*potential, *mapping, *output, *mass, *depth, *width, *packetPos, *momentum,
+    std::atomic<float>*potential, *mapping, *output, *mass, *depth, *width, *boxWidth, *packetPos, *momentum,
         *packetWidth, *probePos, *scanSpeed, *lfoTarget, *lfoRate, *lfoAmount, *lfoSync, *lfoRatio,
         *lfo2Target, *lfo2Rate, *lfo2Amount, *lfo2Sync, *lfo2Ratio, *gain, *attack,
         *decay, *sustain, *release;
@@ -208,7 +211,7 @@ inline bool sameAnalysisInputs(const qs::Params& a, const qs::Params& b) noexcep
     // Exact comparison on purpose: any change at all means a new analysis.
     const std::equal_to<qs::real> eq;
     return a.potential == b.potential && a.mapping == b.mapping && a.output == b.output &&
-           eq(a.mass, b.mass) && eq(a.depth, b.depth) && eq(a.width, b.width) &&
+           eq(a.mass, b.mass) && eq(a.depth, b.depth) && eq(a.width, b.width) && eq(a.boxWidth, b.boxWidth) &&
            eq(a.packetPos, b.packetPos) && eq(a.momentum, b.momentum) &&
            eq(a.packetWidth, b.packetWidth);
 }

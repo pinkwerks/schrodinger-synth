@@ -31,7 +31,7 @@ using cplx = std::complex<double>;
 //   Harmonic   [-20, 20]                V = 0.5 m x^2               (omega = 1)
 //   SquareWell [-(w/2+3), w/2+3]        walls of height `depth` at +-w/2, edge 0.15
 //   DoubleWell [-L/2, L/2], L = max(20, 2w+12)   V = depth ((x/a)^2 - 1)^2, a = w/2
-//   BarrierBox [-16, 16]                walls (height 40) at +-15, barrier of height
+//   BarrierBox [-(b/2+1), b/2+1]        walls (height 40) at +-b/2, b = boxWidth, barrier of height
 //                                       `depth`, width w, smoothed edges 0.08
 // The grid is rebuilt at noteOn only. Modulation (below) moves V on the existing grid.
 enum class Potential : int { Harmonic = 0, SquareWell = 1, DoubleWell = 2, BarrierBox = 3 };
@@ -91,6 +91,12 @@ struct Params {
     real decay = 0.3;        // seconds
     real sustain = 1.0;      // 0..1
     real release = 0.25;     // seconds
+
+    // BarrierBox only: distance between the outer walls. Last in the struct so the
+    // web build's flat params array (web/src/qs_wasm.cpp) keeps its earlier indices.
+    // The grid is sized for it at noteOn; moving it on a held note squeezes or widens
+    // the box live (walls past the grid edge stop at the edge).
+    real boxWidth = 30.0;
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static

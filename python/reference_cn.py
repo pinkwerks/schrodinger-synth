@@ -28,7 +28,7 @@ def grid_extent(p):
         return p["width"] + 6.0
     if pot == "double":
         return max(20.0, 2 * p["width"] + 12.0)
-    return 32.0  # barrier box
+    return p.get("boxWidth", 30.0) + 2.0  # barrier box
 
 
 def make_grid(p, n=512):
@@ -47,7 +47,7 @@ def potential(p, x):
     if pot == "double":
         a = width / 2
         return depth * ((x / a) ** 2 - 1) ** 2
-    walls = 40.0 * smooth_step(np.abs(x) - 15.0, 0.15)
+    walls = 40.0 * smooth_step(np.abs(x) - 0.5 * p.get("boxWidth", 30.0), 0.15)
     bump = smooth_step(x + width / 2, 0.08) * smooth_step(width / 2 - x, 0.08)
     return walls + depth * bump
 

@@ -16,7 +16,7 @@ inline real gridExtent(const Params& p) {
         case Potential::Harmonic: return 40.0;
         case Potential::SquareWell: return p.width + 6.0;
         case Potential::DoubleWell: return std::max(20.0, 2.0 * p.width + 12.0);
-        case Potential::BarrierBox: return 32.0;
+        case Potential::BarrierBox: return p.boxWidth + 2.0;
     }
     return 40.0;
 }
@@ -35,7 +35,7 @@ inline real potentialAt(const Params& p, real x, real depth, real width, real cu
             return depth * u * u;
         }
         case Potential::BarrierBox: {
-            const real walls = 40.0 * smoothStep(std::abs(x) - 15.0, 0.15);
+            const real walls = 40.0 * smoothStep(std::abs(x) - 0.5 * p.boxWidth, 0.15);
             const real bump = smoothStep(x + width / 2.0, 0.08) * smoothStep(width / 2.0 - x, 0.08);
             return walls + depth * bump;
         }

@@ -326,6 +326,34 @@ static void testEdgeCases() {
     CHECK(e2.substeps() <= 6, "substeps %d above the cap", e2.substeps());
 }
 
+// The barrier box's outer walls move with boxWidth: a narrower box spaces the levels
+// further apart (higher eRef), and squeezing it under a held note adds energy.
+static void testBoxWidth() {
+    std::printf("barrier box width: level spacing and a live squeeze\n");
+    auto p = paramsFor(ref::kCases[3]);
+    const auto wide = qs::Engine::analyse(p);
+    p.boxWidth = 14.0;
+    p.packetPos = -3.0;
+    const auto narrow = qs::Engine::analyse(p);
+    std::printf("  eRef: box 30 -> %.4f, box 14 -> %.4f\n", wide.eRef, narrow.eRef);
+    CHECK(narrow.eRef > 1.5 * wide.eRef, "narrow box did not raise the level spacing");
+    auto q = paramsFor(ref::kCases[3]);
+    q.packetPos = -3.0;
+    qs::Engine e;
+    e.prepare(48000.0, 256);
+    e.setParams(q);
+    e.setReferenceEnergy(qs::Engine::analyse(q).eRef);
+    e.noteOn(110.0, 1.0f);
+    std::vector<float> l(256), r(256);
+    e.process(l.data(), r.data(), 256);
+    const double e0 = e.energy();
+    q.boxWidth = 12.0;
+    e.setParams(q);
+    for (int b = 0; b < 20; ++b) e.process(l.data(), r.data(), 256);
+    std::printf("  <H> before squeeze %.4f, after squeezing the box 30 -> 12: %.4f\n", e0, e.energy());
+    CHECK(e.energy() > e0, "squeezing the box did not add energy");
+}
+
 static void testCost() {
     std::printf("cost: fraction of one core for 1 s of audio\n");
     for (const auto& c : ref::kCases) {
@@ -358,6 +386,7 @@ int main() {
     testLiveChanges();
     testParametricResonance();
     testEdgeCases();
+    testBoxWidth();
     testCost();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;

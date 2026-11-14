@@ -259,6 +259,7 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
         {id::mass, static_cast<float>(d.mass)},
         {id::depth, static_cast<float>(d.depth)},
         {id::width, static_cast<float>(d.width)},
+        {id::boxWidth, static_cast<float>(d.boxWidth)},
         {id::packetPos, static_cast<float>(d.packetPos)},
         {id::momentum, static_cast<float>(d.momentum)},
         {id::packetWidth, static_cast<float>(d.packetWidth)},

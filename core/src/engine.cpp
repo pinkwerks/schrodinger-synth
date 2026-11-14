@@ -257,6 +257,7 @@ struct Engine::Impl {
         const real slope = tilt * std::max(eMean, 1e-3) / std::max(0.5 * (xMax - xMin), 1e-6);
         Params g = noteP;  // potential type and grid fixed at noteOn
         g.mass = p.mass;
+        g.boxWidth = p.boxWidth;  // the box walls move live on the existing grid
         for (int j = 0; j < n; ++j) v[j] = potentialAt(g, x[j] - shift, depth, width, curvature) + slope * x[j];
         invMdx2 = 1.0 / (p.mass * dx * dx);
         offE = -0.5 * invMdx2;
@@ -582,7 +583,8 @@ void Engine::setParams(const Params& p) {
     Impl& m = *impl_;
     const bool live = p.depth != m.p.depth || p.width != m.p.width || p.mass != m.p.mass ||
                       p.lfoTarget != m.p.lfoTarget || p.lfoAmount != m.p.lfoAmount ||
-                      p.lfo2Target != m.p.lfo2Target || p.lfo2Amount != m.p.lfo2Amount;
+                      p.lfo2Target != m.p.lfo2Target || p.lfo2Amount != m.p.lfo2Amount ||
+                      p.boxWidth != m.p.boxWidth;
     const bool pitch = p.mapping != m.p.mapping || p.scanSpeed != m.p.scanSpeed;
     m.p = p;
     if (live) m.potentialDirty = true;
