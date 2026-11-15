@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "qs/engine.h"
+#include "qs/voice.h"
 #include "reference_data.h"
 
 // ---- allocation counter (counts only while armed)
@@ -417,6 +418,58 @@ static void testExtraPhysics() {
     }
 }
 
+// The formant voice: "ee" has its first formant low (437 Hz) where "ah" has it high
+// (936 Hz), the level stays near the dry sound, and nothing allocates.
+static void testVoice() {
+    std::printf("formant voice: vowels, level, real-time safety\n");
+    auto p = paramsFor(ref::kCases[0]);
+    p.output = qs::Output::Prob;  // a bright harmonic source
+    auto render = [&](int vowel, double& dryRms, double& wetRms, double& hiFrac) {
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        e.noteOn(110.0, 1.0f);
+        qs::Voice v(48000.0);
+        v.setNow(qs::voiceVowel(vowel));
+        std::vector<float> l(256), r(256), wet;
+        double d2 = 0, w2 = 0;
+        for (int b = 0; b < 48000 / 256; ++b) {
+            e.process(l.data(), r.data(), 256);
+            for (float s : l) d2 += s * s;
+            v.process(l.data(), r.data(), 256);
+            for (float s : l) { w2 += s * s; wet.push_back(s); }
+        }
+        dryRms = std::sqrt(d2 / wet.size());
+        wetRms = std::sqrt(w2 / wet.size());
+        double lo = 0, hi = 0;  // power near 'ee' F1 (300-600 Hz) against near 'ah' F1 (800-1100 Hz)
+        std::vector<float> seg(wet.end() - 24000, wet.end());
+        for (double f = 110; f < 1200; f += 110) {
+            const double m = dftMag(seg, f, 48000.0);
+            if (f >= 300 && f <= 600) lo += m * m;
+            if (f >= 800 && f <= 1100) hi += m * m;
+        }
+        hiFrac = lo / std::max(hi, 1e-30);
+    };
+    double dA, wA, hA, dI, wI, hI;
+    render(0, dA, wA, hA);
+    render(2, dI, wI, hI);
+    std::printf("  'ah': rms %.3f -> %.3f, power 300-600 Hz / 800-1100 Hz = %.2f | 'ee': rms %.3f -> %.3f, ratio %.2f\n",
+                dA, wA, hA, dI, wI, hI);
+    CHECK(hI > 4.0 * hA, "'ee' does not put its first formant lower than 'ah'");
+    CHECK(wA > 0.3 * dA && wA < 3.0 * dA, "voice level far from the dry level (%.3f vs %.3f)", wA, dA);
+    qs::Voice v(48000.0);
+    std::vector<float> l(256, 0.1f), r(256, 0.1f);
+    gAllocs = 0;
+    gArmed = true;
+    for (int k = 0; k < 100; ++k) v.schedule(v.now() + 100 * k, qs::voiceVowel(k % 5));
+    for (int b = 0; b < 200; ++b) v.process(l.data(), r.data(), 256);
+    v.clear();
+    gArmed = false;
+    std::printf("  allocations while scheduling and processing: %ld, pending after 51200 samples: %d\n", gAllocs.load(), v.pending());
+    CHECK(gAllocs.load() == 0, "voice allocated on the audio path");
+}
+
 static void testCost() {
     std::printf("cost: fraction of one core for 1 s of audio\n");
     for (const auto& c : ref::kCases) {
@@ -451,6 +504,7 @@ int main() {
     testEdgeCases();
     testBoxWidth();
     testExtraPhysics();
+    testVoice();
     testCost();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;

@@ -82,6 +82,82 @@ def is_vowel(p):
 _dict = None
 
 
+# ---------------------------------------------------------------- German and Ukrainian
+# Letter-to-sound rules (in the spirit of the 1970s rule sets used by speech chips):
+# both languages spell close to how they sound. Output uses the same ARPAbet names.
+GERMAN_RULES = [  # longest match first, applied left to right
+    ("tsch", ["CH"]), ("sch", ["SH"]), ("chs", ["K", "S"]), ("ck", ["K"]), ("ph", ["F"]),
+    ("th", ["T"]), ("qu", ["K", "V"]), ("ng", ["NG"]), ("nk", ["NG", "K"]), ("pf", ["P", "F"]),
+    ("tz", ["T", "S"]), ("ss", ["S"]), ("ß", ["S"]),
+    ("ie", ["IY"]), ("ei", ["AY"]), ("ai", ["AY"]), ("eu", ["OY"]), ("äu", ["OY"]), ("au", ["AW"]),
+    ("aa", ["AA"]), ("ah", ["AA"]), ("ee", ["EY"]), ("eh", ["EY"]), ("oo", ["OW"]), ("oh", ["OW"]),
+    ("uh", ["UW"]), ("ih", ["IY"]), ("äh", ["EH"]), ("öh", ["ER"]), ("üh", ["IY"]),
+    ("ä", ["EH"]), ("ö", ["ER"]), ("ü", ["IY"]),
+    ("a", ["AA"]), ("e", ["EH"]), ("i", ["IH"]), ("o", ["AO"]), ("u", ["UH"]), ("y", ["IY"]),
+    ("b", ["B"]), ("c", ["K"]), ("d", ["D"]), ("f", ["F"]), ("g", ["G"]), ("h", ["HH"]), ("j", ["Y"]),
+    ("k", ["K"]), ("l", ["L"]), ("m", ["M"]), ("n", ["N"]), ("p", ["P"]), ("r", ["R"]), ("s", ["S"]),
+    ("t", ["T"]), ("v", ["F"]), ("w", ["V"]), ("x", ["K", "S"]), ("z", ["T", "S"]),
+]
+GERMAN_BACK = set("aou")  # "ch" after these is the back sound (approximated by HH)
+
+
+def german(word):
+    w = word.lower()
+    out, i = [], 0
+    while i < len(w):
+        if w.startswith("ch", i):
+            out.append("HH" if i > 0 and w[i - 1] in GERMAN_BACK else "SH")  # ach-Laut / ich-Laut
+            i += 2
+            continue
+        if i == 0 and w.startswith(("sp", "st")):
+            out += ["SH", "P" if w[1] == "p" else "T"]
+            i += 2
+            continue
+        if w[i] == "s" and i == 0 and len(w) > 1 and w[1] in "aeiouäöüy":
+            out.append("Z")
+            i += 1
+            continue
+        for g, ph in GERMAN_RULES:
+            if w.startswith(g, i):
+                out += ph
+                i += len(g)
+                break
+        else:
+            i += 1  # punctuation and anything unknown
+    # double consonant letters (ll, mm, nn, tt...) are one sound
+    out = [ph for k, ph in enumerate(out) if k == 0 or ph != out[k - 1] or ph in VOWELS or ph in DIPHTHONGS]
+    # final devoicing, a vocalised final -er, and a schwa for unstressed final -e
+    devoice = {"B": "P", "D": "T", "G": "K", "V": "F", "Z": "S"}
+    if out and out[-1] in devoice:
+        out[-1] = devoice[out[-1]]
+    if w.endswith("er") and len(out) >= 2 and out[-2:] == ["EH", "R"]:
+        out[-2:] = ["ER"]
+    elif w.endswith("e") and len(w) > 2 and out and out[-1] == "EH":
+        out[-1] = "AH"
+    return out
+
+
+UKRAINIAN = {
+    "а": ["AA"], "е": ["EH"], "є": ["Y", "EH"], "и": ["IH"], "і": ["IY"], "ї": ["Y", "IY"], "о": ["AO"],
+    "у": ["UW"], "ю": ["Y", "UW"], "я": ["Y", "AA"],
+    "б": ["B"], "в": ["V"], "г": ["HH"], "ґ": ["G"], "д": ["D"], "ж": ["ZH"], "з": ["Z"], "й": ["Y"],
+    "к": ["K"], "л": ["L"], "м": ["M"], "н": ["N"], "п": ["P"], "р": ["R"], "с": ["S"], "т": ["T"],
+    "ф": ["F"], "х": ["HH"], "ц": ["T", "S"], "ч": ["CH"], "ш": ["SH"], "щ": ["SH", "CH"],
+}
+
+
+def ukrainian(word):
+    return [p for ch in word.lower() for p in UKRAINIAN.get(ch, [])]  # soft sign and apostrophe are silent
+
+
+def pronounce_lang(word, lang):
+    if lang == "de":
+        return german(word)
+    if lang == "uk":
+        return ukrainian(word)
+    return pronounce(word)
+
+
 def pronounce(word):
     global _dict
     if _dict is None:
@@ -197,11 +273,11 @@ def consonant_segments(p, next_vowel):
     return [(c["dur"], vec(f, c["bw"], c["voiced"], c["asp"], c["fric"], c["ff"], c["fb"]))]
 
 
-def keyframes(words):
+def keyframes(words, lang="en"):
     keys = []  # (time, vector)
     for word in words:
         texts = [s["text"].rstrip("-") for s in word]
-        sylls = split_syllables(pronounce("".join(texts)), len(word))
+        sylls = split_syllables(pronounce_lang("".join(texts), lang), len(word))
         for span, (onset, nucleus, coda) in zip(word, sylls):
             targets = vowel_targets(nucleus)
             first_v, last_v = targets[0], targets[-1]
@@ -255,7 +331,7 @@ def main():
         sys.exit(f"{score_path} has no lyrics")
     notes, total = notes_with_lyrics(score)
     words = syllable_spans(notes)
-    keys = keyframes(words)
+    keys = keyframes(words, score.get("lyrics_language", "en"))
     frames = control_frames(keys, total + 2.0)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
