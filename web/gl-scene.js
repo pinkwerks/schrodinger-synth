@@ -2,12 +2,13 @@
 // travel through, leaving behind what the sound makes. NoteHighway (highway.js) owns it
 // when WebGL2 is available and feeds it each frame; the 2D road and Landscape's 2D picture
 // are the fallback.
-//   - The camera is the scenery's pinhole (scene.js): a point at world (X, Y, Z), the
-//     ground at Y = -1, projects to x = vx + f X / Z, y = hy - f Y / Z in CSS px, with f
-//     the horizon-to-near-edge distance. Z = 1 is the near edge (the piano's top), so the
-//     lanes, the keys and the 2D fallback agree; a lane is a line of constant X. The world
-//     tilts a little after the pointer about the near edge (tilt()), so the lanes still
-//     meet their keys.
+//   - The camera is a pinhole at the eye, which sits in the sleigh's seat facing backward
+//     (the crane lifts it): a point in the camera's frame (X, Y, Z) projects to
+//     x = vx + f X / Z, y = hy - f Y / Z in CSS px, f from the Field of view, (vx, hy) where
+//     the horizon crosses the middle with the view level (Horizon height). The view turns
+//     about the eye itself (tilt(): yaw, pitch, roll); the world is drawn in the eye's level
+//     frame divided by its height, so the snow under the eye is at Y = -1. The note lanes
+//     are in the world, a Lane width per key across the road, lowest key left.
 //   - Everything recedes with the ground, placed by the distance travelled since it was
 //     made (highway.js integrates it; uMove here), so a change of speed moves nothing
 //     already out there.
@@ -18,10 +19,11 @@
 //     only with their settings on); plus far mountains and drifts, read filtered over each
 //     vertex's patch so the distance does not alias.
 //   - Light ribbons: one from each of the sleigh's runners, laid a row per 1 / ROWS_PER_Z of
-//     distance in a texture ring at the runner (on the snow under the eye): its height (the
+//     distance in a texture ring where the runner is (the sleigh flies with the eye: in the
+//     air or on the snow, runnerLevel and runnerBase): its height over the runner (the
 //     real or imaginary part of the sounding partials' phasor: runnerHeights), brightness,
 //     width and tint; nothing laid changes after, and each ribbon is drawn between
-//     consecutive rows, streaming away behind the sleigh with the ground.
+//     consecutive rows, streaming away behind the sleigh with the ground: its path.
 //   - Note tracks on the road (off by default): each sounding note sprays parallel stripes
 //     into the snow of its own key's lane, one per chosen partial (paintTracks), a ring of
 //     rows read through a lane lookup texture built from keyLayout(), static once laid.
@@ -42,7 +44,7 @@ export { POINTS };
 
 export const SPEC_RATE = 60;      // spectrum rows per second at 1x (ROWS_PER_Z times BASE_SPEED)
 export const SPEC_ROWS = 1024;    // the energy levels' paint: 25.6 units (46 m) of distance, fading out over its last quarter
-export const PAINT_Z0 = 0.2;      // the paint is laid this far ahead of the eye (true lengths), under the keys at any eye height
+export const PAINT_Z0 = SLEIGH_TAIL / 1.8;   // the note tracks are laid this far ahead of the eye (true lengths): where the sleigh's runners end
 export const LANE_W = 2048;       // lane lookup texels over the keyboard's width
 // The ground's world grid (true lengths: the standard eye, 1.8 m, is 1): columns uniform
 // (xs) out to xb either side, then each wider by xr out to reach; rows from the eye each
@@ -65,13 +67,12 @@ export const SCROLL_PERIOD = 26 * 315;   // world Z the shaders' travel runs bef
 // drifts are the same after the travel starts over.
 export const DRIFT_W = [1.3, 1.9, 5.0, 0.6].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
 // Where the paint at true point (Xt, Zt) was painted: its row (the ring's position, rowPos
-// the newest) and its place across the lanes then (u, 0..1 over roadX0..roadX0 + roadW),
-// from the eye's height cOf(row) when that row was painted: GROUND_FS's lookup, so a crane
-// move never slides the paint. rate: rows per unit of distance.
-export function paintAt(Xt, Zt, rowPos, rows, rate, cOf, roadX0, roadW, out = [0, 0]) {
+// the newest) and its place across the lanes (u, 0..1 over roadX0..roadX0 + roadW, in the
+// world): GROUND_FS's lookup, taking nothing of the eye, so the camera never slides the
+// paint. rate: rows per unit of distance.
+export function paintAt(Xt, Zt, rowPos, rate, roadX0, roadW, out = [0, 0]) {
   const back = (Zt - PAINT_Z0) * rate, row = rowPos - back;
-  const c = cOf((((Math.floor(row + 0.5)) % rows) + rows) % rows);
-  out[0] = row; out[1] = (Xt / Math.max(c, 1e-3) - roadX0) / roadW;
+  out[0] = row; out[1] = (Xt - roadX0) / roadW;
   return out;
 }
 // The near hills' height (true lengths) at ground point Xt, w (true lengths: w the ground's
@@ -150,50 +151,47 @@ export function projectPoint(X, Y, Z, vx, hy, f, out) {
   return out;
 }
 
-// The camera's tilt as the shaders apply it (COMMON tilt()): the world swung sideways by
-// yaw (Z - 1), pitched about the near edge (Y -1, Z 1) and rolled about the depth axis by roll (1 - 1 / Z), 0 at the near
-// edge. Returns [X, Y, Z].
+// The camera's turn as the shaders apply it (COMMON tilt()): a point in the eye's level frame
+// turned into the camera's, about the eye itself: yaw about the vertical (+ swings the
+// distance right), then pitch (+ looks up), then roll about the line of sight. A rotation:
+// distances from the eye are kept. Returns [X, Y, Z].
 export function tiltPoint(p, pitch, roll, yaw = 0) {
-  const x0 = p[0] + yaw * (p[2] - 1);
-  let y = p[1] + 1, z = p[2] - 1;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const x = p[0] * cy + p[2] * sy, z0 = -p[0] * sy + p[2] * cy;
   const ca = Math.cos(pitch), sa = Math.sin(pitch);
-  const X = x0, Y = y * ca - z * sa - 1, Z = y * sa + z * ca + 1;
-  const r = roll * Math.max(0, 1 - 1 / Math.max(Z, 1e-3)), cr = Math.cos(r), sr = Math.sin(r);
-  y = Y + 1;
-  return [X * cr - y * sr, X * sr + y * cr - 1, Z];
+  const y = p[1] * ca - z0 * sa, z = p[1] * sa + z0 * ca;
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  return [x * cr - y * sr, x * sr + y * cr, z];
 }
 
-// The depth of the mesh's nearest row: the ground there must reach below the canvas's
-// bottom edge, h px below the horizon (f px to the near edge), with the world pitched up by
-// pitch about the near edge (tilt()), which lifts the ground under the keys. A ground point
-// at Z = 1 - q pitched by a sits at y = horizon + f (1 - q sin a) / (1 - q cos a).
+// The nearest depth (the eye's level frame, view units: the snow at Y = -1) of the snow
+// seen through the middle of the canvas's bottom edge, h px below where the level horizon
+// crosses (f px focal length), with the view pitched by pitch: the old screen mesh's first
+// row, which only the probe's comparison still uses. Looking up so far that the bottom edge
+// sees no snow, the clip plane's.
 export function nearestZ(f, h, pitch) {
-  const floor = CLIP_NEAR * 2;
-  let q = 1 - f / Math.max(1, h);                       // untilted: Z = f / h
-  if (pitch > 0) {
-    const den = h * Math.cos(pitch) - f * Math.sin(pitch);
-    q = den > 0 ? (h - f) / den : 1;
-  }
-  return Math.max(floor, 0.88 * (1 - q));
+  const floor = CLIP_NEAR * 2, a = Math.atan(h / f) - pitch;   // the bottom ray's angle below level
+  return a > 0.01 ? Math.max(floor, 1 / Math.tan(a)) : floor;
 }
 
-// The world direction (unit [x, y, z]) seen at CSS pixel (sx, sy) through the tilted camera
-// (v: vx, hy, f, pitch, roll, yaw): the sky shader's skyRay(), the inverse of tilt() at infinity.
+// The world direction (unit [x, y, z]) seen at CSS pixel (sx, sy) through the turned camera
+// (v: vx, hy, f, pitch, roll, yaw): the sky shader's skyRay(), the inverse of tilt().
 export function skyRay(sx, sy, v) {
   let x = (sx - v.vx) / v.f, y = (v.hy - sy) / v.f, z = 1;
   const cr = Math.cos(v.roll), sr = Math.sin(v.roll);
   [x, y] = [x * cr + y * sr, -x * sr + y * cr];
   const ca = Math.cos(v.pitch), sa = Math.sin(v.pitch);
   [y, z] = [y * ca + z * sa, -y * sa + z * ca];
-  x -= v.yaw * z;
+  const cw = Math.cos(v.yaw), sw = Math.sin(v.yaw);
+  [x, z] = [x * cw - z * sw, x * sw + z * cw];
   const n = Math.hypot(x, y, z);
   return [x / n, y / n, z / n];
 }
 
-// A point in the camera's frame in true lengths (the eye at the origin, eye above the snow,
-// so the snow at Y = -eye and the near edge Zn = eye ahead) as the shaders take it: divided
-// by Zn. The projection x = f X / Z is the same either way: this is the eye moved, not the
-// world resized (tested: a tree projects as a pinhole at that height predicts).
+// A point in the eye's level frame in true lengths (the eye at the origin, eye above the
+// snow, so the snow at Y = -eye) as the shaders take it: divided by the eye's height. The
+// projection x = f X / Z is the same either way: this is the eye moved, not the world
+// resized (tested: a tree projects as a pinhole at that height predicts).
 export function toView(p, eye) { return [p[0] / eye, p[1] / eye, p[2] / eye]; }
 
 // ---------------------------------------------------------------- the northern lights (pure)
@@ -305,12 +303,12 @@ export function moonDirection(heightDeg, sideDeg, out = [0, 0, 0]) {
   return out;
 }
 
-// The most the world may pitch down (radians, negative) and keep the horizon, as the sky
-// shader draws it, at or below screen y `top` everywhere across the canvas (width cw, the
-// vanishing point at vx, f px from horizon to near edge, untilted horizon at hy), at roll
-// and yaw. The horizon is y = hy + f tan(pitch) / cos(roll) + (x - vx) (-tan roll).
+// The most the view may pitch down (radians, negative) and keep the horizon at or below
+// screen y `top` everywhere across the canvas (width cw, the vanishing point at vx, focal
+// length f px, the level horizon at hy), at roll and yaw. The horizon is
+// y = hy + f tan(pitch) / cos(roll) + (x - vx) (-tan roll).
 export function pitchFloor(hy, f, cw, vx, roll, yaw, top) {
-  const slope = -Math.tan(roll), xc = vx;   // yaw shears sideways: it does not move the horizon
+  const slope = -Math.tan(roll), xc = vx;   // yaw turns about the vertical: it does not move the horizon
   const lowest = Math.min(0, slope * (0 - xc), slope * (cw - xc));   // the rise at the canvas's higher end
   return Math.atan(((top - hy - lowest) * Math.cos(roll)) / f);
 }
@@ -337,13 +335,14 @@ export function rollWithin(p, extra, extraMax, limit) {
 }
 
 // The crane, between two ends: c (0 with the pointer at the window's bottom, 1 at its top,
-// eased), through s = smoothstep(c), gives the eye's height (from low to high, evenly in
-// log, so the low end has room) and the pitch it asks for (from lowTilt up to highTilt
-// down). out: [eye height, pitch (radians, + up)].
+// eased) gives the eye's height and the pitch it asks for. Its lower half keeps the eye at
+// low (in the sleigh's seat); its upper half lifts it to high, evenly in log through
+// smoothstep(2 c - 1). The pitch goes over the whole of it, through s = smoothstep(c),
+// from lowTilt up to highTilt down. out: [eye height, pitch (radians, + up)].
 export function cranePose(c, low, high, lowTilt, highTilt, out = [0, 0]) {
   c = Math.min(1, Math.max(0, c));
-  const s = c * c * (3 - 2 * c);
-  out[0] = Math.exp(Math.log(low) + (Math.log(high) - Math.log(low)) * s);
+  const s = c * c * (3 - 2 * c), u = Math.max(0, 2 * c - 1), lift = u * u * (3 - 2 * u);
+  out[0] = Math.exp(Math.log(low) + (Math.log(high) - Math.log(low)) * lift);
   out[1] = lowTilt + (-highTilt - lowTilt) * s;
   return out;
 }
@@ -378,17 +377,6 @@ export function cranePitch(c, lo, hi, lowTilt, highTilt) {
   return up + (down - up) * s;
 }
 
-
-// The most the world may pitch up (radians) and still have ground under the canvas's bottom
-// corners: every ray through the bottom edge (h below the horizon, at most halfW to the side
-// of the vanishing point, at roll) still looks down at the snow, by MAX_PITCH_MARGIN. (The
-// ground mesh is fixed in the world around the eye, so wherever such a ray meets the snow
-// there is ground to meet: no nearest row to keep in view.)
-export const MAX_PITCH_MARGIN = 0.05;
-export function maxPitch(f, h, most = 0.65, halfW = 0, roll = 0) {
-  const down = (h / f) * Math.cos(roll) - (halfW / f) * Math.abs(Math.sin(roll));   // the shallowest bottom ray's slope, untilted
-  return Math.min(most, Math.atan(Math.max(0, down)) - MAX_PITCH_MARGIN);
-}
 
 // World X of a point at CSS x on the near edge (Z = 1).
 export function worldX(x, vx, f) { return (x - vx) / f; }
@@ -483,6 +471,15 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
 // (runnerHeights), a quarter-cycle apart for one partial, interweaving for many.
 export const TRAIL_SLOTS = 2, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // the two runners; rows (12.8 units of distance)
 export const RUNNER_Z = SLEIGH_TAIL / 1.8;   // the runners lay their ribbons where they end, this far ahead of the point under the eye (true lengths)
+// The sleigh flies with the eye: we sit in its seat, so its runners are always the seated
+// eye's height (Low eye height, seatEyeM) under the eye, wherever the crane takes it, never
+// closer to the snow than RUNNER_CLEAR (true lengths). Heights here are in the world, true
+// lengths from the level the eye rides at the low crane (the camera's rise over the land,
+// camRise, included): runnerLevel is where the runners are with nothing under them, and
+// runnerBase where they are over land at landAbs.
+export const RUNNER_CLEAR = 0.03 / 1.8;
+export function runnerLevel(camRise, eyeM, seatEyeM) { return camRise + (eyeM - seatEyeM) / 1.8; }
+export function runnerBase(landAbs, level) { return Math.max(landAbs + RUNNER_CLEAR, level); }
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 // The starting phases [first, second] of the partial with this index in its note.
 export function wanderStart(index, out = [0, 0]) { out[0] = GOLDEN_ANGLE * index; out[1] = GOLDEN_ANGLE * (2 * index + 1); return out; }
@@ -502,9 +499,9 @@ export function strongestPartials(ids, weights, k, top, floor = RIBBON_FLOOR) {
   order.sort((a, b) => weights[b] - weights[a] || a - b);
   return order.slice(0, Math.max(0, Math.round(top))).map((j) => ids[j]);
 }
-// The two runners' ribbon heights above the snow [left, right] (true lengths) from the summed
-// phasor re + i im of total weight W: base + swing (1 + part / W) / 2, so each swings between
-// base and base + swing and never under the snow.
+// The two runners' ribbon heights over their runners [left, right] (true lengths) from the
+// summed phasor re + i im of total weight W: base + swing (1 + part / W) / 2, so each swings
+// between base and base + swing and never under its runner.
 export function runnerHeights(re, im, W, base, swing, out = [0, 0]) {
   const w = Math.max(W, 1e-9);
   out[0] = base + swing * 0.5 * (1 + Math.max(-1, Math.min(1, re / w)));
@@ -893,25 +890,21 @@ precision highp sampler2D;
 /*SWITCHES*/
 uniform vec4 uView;    // canvas width, height (CSS px), vanishing point x, horizon y
 uniform vec4 uCam;     // f (px), 1 / zMin, 1 / zFar, mesh rows - 1
-uniform vec4 uTilt;    // pitch, roll and yaw (radians) of the world about the near edge; 1 / Zn
-// The camera is an eye at a height above the snow; the near edge (where the snow meets the
-// piano's top) is the snow Zn ahead, Zn the eye's height in true lengths (the standard eye,
-// 1.8 m, is 1). The shaders draw in the camera's frame divided by Zn: the snow at -1, the
-// near edge at Z 1. A pinhole projects a point the same whatever it is divided by, so this
+uniform vec4 uTilt;    // pitch, roll and yaw (radians) of the view about the eye; the view over true lengths (1 / the eye's height)
+// The camera is an eye at a height above the snow (true lengths: the standard eye, 1.8 m,
+// is 1). The shaders draw in the eye's level frame divided by that height: the snow under
+// the eye at Y = -1. A pinhole projects a point the same whatever it is divided by, so this
 // is the eye moved, not the world resized; trueZ() turns a view depth back into true length.
 float trueZ(float Z) { return Z / max(uTilt.w, 1e-3); }
 const float TAU = 6.28318530718;
-// The world tilted about the near edge (the line Y -1, Z 1, where the lanes meet the keys,
-// which stays put): swung sideways in proportion to the distance from it (yaw), pitched
-// about that line, and rolled about the depth axis by an angle that is 0 at the near edge
-// and grows to the full roll at the horizon.
+// The view turned about the eye itself (tiltPoint in JS): yaw about the vertical, then pitch
+// (+ up), then roll about the line of sight.
 vec3 tilt(vec3 p) {
-  p.x += uTilt.z * (p.z - 1.0);   // yaw: the distance swings sideways, the near edge stays
-  float y = p.y + 1.0, z = p.z - 1.0, ca = cos(uTilt.x), sa = sin(uTilt.x);
-  p = vec3(p.x, y * ca - z * sa - 1.0, y * sa + z * ca + 1.0);
-  float r = uTilt.y * max(0.0, 1.0 - 1.0 / max(p.z, 1e-3)), cr = cos(r), sr = sin(r);
-  y = p.y + 1.0;
-  return vec3(p.x * cr - y * sr, p.x * sr + y * cr - 1.0, p.z);
+  float cy = cos(uTilt.z), sy = sin(uTilt.z), ca = cos(uTilt.x), sa = sin(uTilt.x), cr = cos(uTilt.y), sr = sin(uTilt.y);
+  float x = p.x * cy + p.z * sy, z = -p.x * sy + p.z * cy;
+  float y = p.y * ca - z * sa;
+  z = p.y * sa + z * ca;
+  return vec3(x * cr - y * sr, x * sr + y * cr, z);
 }
 vec4 project(vec3 p) {
   p = tilt(p);
@@ -943,8 +936,8 @@ vec3 fogColour(vec2 s) {
 }
 `;
 
-// The snow surface's height, shared by the ground and the pines standing on it. World
-// units: the camera is 1 above flat ground (Y = -1) and Z = 1 is the near edge.
+// The snow surface's height, shared by the ground and the pines standing on it. View
+// units: the eye is 1 above flat ground (Y = -1).
 const HEIGHT = `
 uniform vec4 uRoad;    // world X of lane fraction 0, band width (world), band shown (0 or 1), 0
 uniform vec4 uRidgeA;  // ring position of the newest row (texture v times rows), rows filled, world X of grid point 0, grid points per world unit
@@ -1024,8 +1017,7 @@ float seatAt(float X, float Z) {
 }
 float groundAt(float X, float Z, float dx, float dz, out vec4 psi) {
   psi = ridgeAt(X, Z, dx, dz);
-  // the road's band in fixed world lengths (its width at the standard eye), wherever the eye
-  // is (the lanes follow the eye to stay on the keys; the land does not)
+  // the road's band, in the world (true lengths) as the lanes are
   float c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y, ax = abs(X / uLook2.y - c);
   // the land's own level under the band, averaged across it when its row was emitted (the
   // history's .w): the band follows it (over hills and dips), so the road never runs in a
@@ -1089,7 +1081,7 @@ vec3 moonlit(vec3 alb, vec3 N, float Z) {
   // a low moon is still moonlit rather than near-black; slopes facing the moon the brightest
   float d = max((dot(N, uLight.xyz) + MOON_WRAP) / (1.0 + MOON_WRAP), 0.0);
   vec3 l = alb * (AMB * (0.55 + 0.45 * N.y) + MOON * d);
-  return l * mix(0.55, 1.0, smoothstep(0.45, 1.0, Z));   // the ground right under the keys (view depth) a little darker
+  return l;
 }
 vec3 phaseColour(float phase, float h) {      // landscape.js shade()
   float a = clamp(h, 0.0, 1.0);
@@ -1144,13 +1136,12 @@ in vec3 vLit;
 in vec3 vFogC;
 in float vFog;
 uniform vec4 uRoad;
-uniform vec4 uRoad2;   // nearest Z of the keys' band (a little under the keys), 0, 0, 0
 uniform vec4 uSpec;    // ring position of the newest row, ring rows, rows per unit of distance (true), spectrum brightness (0 off)
 uniform vec4 uMove;
 uniform vec4 uLook2;   // (.y: the view over true lengths)
 uniform sampler2D uLaneTex;
 uniform sampler2D uSpecTex;
-uniform sampler2D uSpecC;   // each painted row's eye height then (true lengths; 0: never painted): the lanes' world place when it was painted
+uniform sampler2D uSpecC;   // 1 where a row has been painted, 0 never
 uniform vec4 uWire;    // 1: drawing the mesh's edges (the Wireframe setting), in one colour
 out vec4 o;
 void main() {
@@ -1159,16 +1150,15 @@ void main() {
   float Xt = vPos.x / uLook2.y, Zt = vPos.z / uLook2.y;
   // the row painted here: laid at PAINT_Z0 ahead of the eye, gone back with the ground since
   float back = (Zt - ${PAINT_Z0.toFixed(3)}) * uSpec.z, row = uSpec.x - back;
-  // and where the lanes lay in the world when it was painted (the eye's height then): this
-  // point's place across them then, so the paint never moves with the camera after
-  float cRow = texelFetch(uSpecC, ivec2(int(mod(floor(row + 0.5), uSpec.y)), 0), 0).r;
-  float u = (Xt / max(cRow, 1e-3) - uRoad.x) / uRoad.y;
+  // this point's place across the lanes, which are in the world (true lengths)
+  float painted = texelFetch(uSpecC, ivec2(int(mod(floor(row + 0.5), uSpec.y)), 0), 0).r;
+  float u = (Xt - uRoad.x) / uRoad.y;
   // derivatives first, outside any branch
   float rowFw = fwidth(back), laneFw = fwidth(u) * ${(52 * 8).toFixed(1)};   // the paint's rows, and stripes (about 8 a lane), a pixel covers
   vec3 col = vLit;
   vec3 emis = vec3(0.0);
   // the note tracks, in the snow of each key's lane as it was, flowing away
-  float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * step(0.0, back) * step(1e-3, cRow);
+  float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * step(0.0, back) * step(0.5, painted);
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
     // Note tracks, spray-painted: each row was painted once and only recedes with the ground
     // since (fading over the ring's last quarter and into the fog, never with what sounds now)
@@ -1328,11 +1318,13 @@ out vec4 o;
 void main() { o = vec4(vSeat, 0.0, 0.0, 1.0); }
 `;
 
-// The light ribbons: one per partial, each segment between two deposits (rows of the trail
-// texture: texel 0 the depth it was laid at, just ahead of the eye then; texels 1 + 2k and
-// 2 + 2k the partial in slot k: world X, height above the snow, brightness, its ribbon's tag;
-// its width (true lengths), its key (1 black), its own hue), facing the camera, as wide as
-// its velocity made it.
+// The light ribbons: one per runner, each segment between two deposits (rows of the trail
+// texture: texel 0 the depth it was laid at, at the runners' tails then; texels 1 + 2k and
+// 2 + 2k ribbon k: world X, height above its runner, brightness, its ribbon's tag; its width
+// (true lengths), its key (1 black), its own hue, the runners' level then (runnerLevel)),
+// facing the camera, as wide as its velocity made it. Each hangs where its runner was when
+// it was laid, in the air where the sleigh flew and down on the snow where it rode
+// (runnerBase), and stays there.
 const TRAIL_VS = COMMON + FOG + HEIGHT + LIGHT + `
 layout(location = 0) in vec2 aCorner;   // along (0 the newer deposit, 1 the older), across (-1..1)
 uniform sampler2D uTrails;
@@ -1342,8 +1334,12 @@ out float vGlow;
 out float vFog;
 out vec3 vCol;
 float trailGround(float Xt, float Zt) {
-  // the snow under the ribbon, as a tree's seat reads it (true lengths)
+  // the snow under the ribbon, as a tree's seat reads it (true lengths, less the camera's rise)
   return seatAt(Xt * uLook2.y, Zt * uLook2.y) / uLook2.y;
+}
+// where its runner was (runnerBase, less the camera's rise as the view has it)
+float runnerAt(float Xt, float Zt, float level) {
+  return max(trailGround(Xt, Zt) + ${RUNNER_CLEAR.toFixed(6)}, level - uLook2.w);
 }
 vec3 hue(float h) { return clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); }
 void main() {
@@ -1359,7 +1355,7 @@ void main() {
   float fr = uTrail.x - floor(uTrail.x);
   float zA = cA + (float(j) + fr) / uTrail.z, zB = cB + (float(j) + 1.0 + fr) / uTrail.z;   // true depths now
   float s = uLook2.y;
-  vec3 qA = vec3(a.x * s, (trailGround(a.x, zA) + a.y) * s - 1.0, zA * s), qB = vec3(b.x * s, (trailGround(b.x, zB) + b.y) * s - 1.0, zB * s);
+  vec3 qA = vec3(a.x * s, (runnerAt(a.x, zA, a2.w) + a.y) * s - 1.0, zA * s), qB = vec3(b.x * s, (runnerAt(b.x, zB, b2.w) + b.y) * s - 1.0, zB * s);
   vec4 pA = project(qA), pB = project(qB);
   if (pA.w <= 0.02 || pB.w <= 0.02) return;
   float along = aCorner.x;
@@ -1421,31 +1417,31 @@ void main() {
 `;
 
 
-// The sleigh we ride (sleigh-model.js), on the snow under the eye: following the land there,
-// pitched to its slope between its rear and its front (seatAt), its runners Runner spacing
-// apart; moonlit with a dusting of snow, its iron and gold with a sheen. The camera is not
-// where the eye stands: tilt() pitches the world about the ground one eye height ahead, so a
-// camera looking up sits low and behind the eye, down at the snow at the low crane and in
-// the sleigh's own tub at the middle one. So SLEIGH_FS sees through whatever of it is nearer
-// the camera than about a metre, or higher than the camera: it never rises over the
-// view, only the sleigh below the camera shows.
+// The sleigh we ride (sleigh-model.js), under the eye: its runners Low eye height below it
+// (flying with the crane), never into the snow (riding the land there, pitched to its slope
+// between its rear and its front: seatAt), Runner spacing apart; moonlit with a dusting of
+// snow, its iron and gold with a sheen. We sit in its seat, so the eye is over it: SLEIGH_FS
+// sees through what passes within a few tenths of a metre of the eye, and the whole of it
+// with the eye under a seated eye's height above it (a low Low eye height, or a bump
+// pushing it up), where it would wall the view.
 const SLEIGH_VS = COMMON + FOG + HEIGHT + LIGHT + `
 layout(location = 0) in vec3 aPos;    // metres, the sleigh's frame (sleigh-model.js)
 layout(location = 1) in vec3 aNrm;
 layout(location = 2) in float aPart;
-uniform vec4 uSleigh;  // across scale (Runner spacing over the built gauge), 0, 0, 0
+uniform vec4 uSleigh;  // across scale (Runner spacing over the built gauge), its runners' lift over the level the eye rides (true lengths: runnerLevel less the camera's rise), 0, 0
 out vec3 vCol;
 out vec3 vFogC;
 out float vFog;
 out vec3 vSeen;     // where the camera sees it, true lengths
-out float vBelow;   // how far below the camera, true lengths
+out float vSeat;    // 1 with the eye a seated eye's height or more over the sleigh, 0 well under it
 void main() {
   float s = uLook2.y;
   vec3 q = aPos / 1.8;                  // true lengths
   q.x *= uSleigh.x;
-  // the snow under its rear and its front: its height there, and its pitch between
-  float zr = 0.2 / 1.8, zf = -1.3 / 1.8;
-  float hr = seatAt(0.0, zr * s) / s, hf = seatAt(0.0, zf * s) / s;
+  // under the eye, the seated eye's height below it (flying with the crane), and never into
+  // the snow under its rear and its front (runnerBase): pitched between the two
+  float zr = 1.6 / 1.8, zf = -0.3 / 1.8;
+  float hr = max(seatAt(0.0, zr * s) / s + ${RUNNER_CLEAR.toFixed(6)}, uSleigh.y), hf = max(seatAt(0.0, zf * s) / s + ${RUNNER_CLEAR.toFixed(6)}, uSleigh.y);
   float pitch = atan(hr - hf, zr - zf), cp = cos(pitch), sp = sin(pitch), cz = 0.5 * (zr + zf), hc = 0.5 * (hr + hf);
   float yy = q.y * cp + (q.z - cz) * sp, zz = -q.y * sp + (q.z - cz) * cp + cz;
   vec3 n = vec3(aNrm.x / max(uSleigh.x, 1e-3), aNrm.y * cp + aNrm.z * sp, -aNrm.y * sp + aNrm.z * cp);
@@ -1465,7 +1461,7 @@ void main() {
   vFogC = fogColour(vec2((cpos.x / cpos.w + 1.0) * 0.5 * uView.x, (1.0 - cpos.y / cpos.w) * 0.5 * uView.y));
   vFog = fogAt(max(p.z, 0.0));
   vSeen = tilt(p) / s;
-  vBelow = (cos(uTilt.x) - sin(uTilt.x) - 1.0 - p.y) / s;   // the camera's height: tilt() inverted at the origin
+  vSeat = smoothstep(0.8 / 1.8, 1.05 / 1.8, 1.0 / s - hc);   // the eye's height over the sleigh's base
 }
 `;
 
@@ -1475,13 +1471,13 @@ in vec3 vCol;
 in vec3 vFogC;
 in float vFog;
 in vec3 vSeen;
-in float vBelow;
+in float vSeat;
 uniform vec4 uWire;    // 1: drawing the edges (the Wireframe switch)
 out vec4 o;
 void main() {
-  // seen through near the camera and above it (a fixed dither, so no sorting), per pixel:
-  // a panel's corners can be far off while its middle passes the camera
-  float clear = smoothstep(0.6 / 1.8, 1.1 / 1.8, length(vSeen)) * smoothstep(0.0, 0.1 / 1.8, vBelow);
+  // seen through right by the eye (a fixed dither, so no sorting), per pixel: a panel's
+  // corners can be far off while its middle passes the eye
+  float clear = smoothstep(0.25 / 1.8, 0.4 / 1.8, length(vSeen)) * vSeat;
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   if (clear < 0.999 && clear <= dither) discard;
   if (uWire.x > 0.0) { o = vec4(mix(vec3(1.0, 0.75, 0.2), vec3(0.3, 0.22, 0.06), vFog), 1.0); return; }
@@ -1497,7 +1493,7 @@ void main() {
 `;
 
 // The sky as directions: each pixel's ray turned back through the camera's tilt (the
-// inverse of tilt() at infinity, skyRay() in JS), so the horizon's glow, the stars and the
+// inverse of tilt(), skyRay() in JS), so the horizon's glow, the stars and the
 // moon turn exactly with the land. Stars sit on a cube-face grid of directions, each drawn
 // as a soft spot at least a pixel wide with its light spread over it, so none flickers as
 // the sky turns.
@@ -1528,7 +1524,8 @@ vec3 skyRay(vec2 s) {
   d = vec3(d.x * cr + d.y * sr, -d.x * sr + d.y * cr, d.z);
   float ca = cos(uTilt.x), sa = sin(uTilt.x);
   d = vec3(d.x, d.y * ca + d.z * sa, -d.y * sa + d.z * ca);
-  d.x -= uTilt.z * d.z;
+  float cy = cos(uTilt.z), sy = sin(uTilt.z);
+  d = vec3(d.x * cy - d.z * sy, d.y, d.x * sy + d.z * cy);
   return normalize(d);
 }
 // the curtains' path or brightness at u (0..1 along a curtain)
@@ -1788,7 +1785,7 @@ export class GLScene {
     this.view = 0;   // the Debug panel's view of the ground (DEBUG_VIEWS)
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
     const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
-    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uSpecC', 'uWire'], off);
+    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uSpec', 'uLaneTex', 'uSpecTex', 'uSpecC', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.sleighProg = program(gl, SLEIGH_VS, SLEIGH_FS, [...U_VIEW, ...U_HEIGHT, 'uSleigh', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB', 'uAurD'], off);
@@ -2041,16 +2038,16 @@ export class GLScene {
     this.trailEver = true;
   }
 
-  // The ring's rows from..to, each the row of SPEC_W bytes given (paintTracks), painted with
-  // the eye at c (true lengths): where the lanes lay in the world then (uSpecC).
-  writeSpectrum(row, from, to, c = 1) {
+  // The ring's rows from..to, each the row of SPEC_W bytes given (paintTracks), marked
+  // painted (uSpecC).
+  writeSpectrum(row, from, to) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.specTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let k = Math.max(from, to - SPEC_ROWS + 1); k <= to; ++k) {
       const r = ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS;
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, SPEC_W, 1, gl.RED, gl.UNSIGNED_BYTE, row);
-      this.specC[r] = c;
+      this.specC[r] = 1;
     }
     gl.bindTexture(gl.TEXTURE_2D, this.specCTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
@@ -2157,7 +2154,7 @@ export class GLScene {
     const zMin = nearestZ(v.f, v.ch - v.hy, v.pitch);
     const pixX = v.cw / v.bw, pixY = v.ch / v.bh;
     // the moon in the light's direction, seen through the tilted camera: a far point that way
-    const L = v.light, far = 1e4, mp = tiltPoint([L[0] * far, -1 + L[1] * far, 1 + L[2] * far], v.pitch, v.roll, v.yaw);
+    const L = v.light, far = 1e4, mp = tiltPoint([L[0] * far, L[1] * far, L[2] * far], v.pitch, v.roll, v.yaw);
     const moonOn = mp[2] > 0 ? 1 : 0;
     const moonSX = v.vx + (v.f * mp[0]) / Math.max(1e-3, mp[2]), moonSY = v.hy - (v.f * mp[1]) / Math.max(1e-3, mp[2]);
     const moonX = moonOn ? moonSX : v.cw * 0.25, moonRx = v.cw * 0.32, moonRy = Math.max(60, (v.ch - v.hy) * 0.3);
@@ -2165,7 +2162,6 @@ export class GLScene {
     const G = this.ground, gu = G.u;
     gl.useProgram(G.p); this.setOn(G);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
-    gl.uniform4f(gu.uRoad2, v.roadZ0, 0, 0, 0);
     gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z, v.specOn ? v.specGain : 0);
     for (const [i, tex, loc] of this.groundUnits) {
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -2242,7 +2238,7 @@ export class GLScene {
       const P = this.sleighProg;
       gl.useProgram(P.p); this.setOn(P);
       this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy);
-      gl.uniform4f(P.u.uSleigh, (v.runnerSpacing || SLEIGH_GAUGE / 1.8) * 1.8 / SLEIGH_GAUGE, 0, 0, 0);
+      gl.uniform4f(P.u.uSleigh, (v.runnerSpacing || SLEIGH_GAUGE / 1.8) * 1.8 / SLEIGH_GAUGE, v.runnerLift || 0, 0, 0);
       gl.bindVertexArray(this.sleighVao);
       gl.uniform4f(P.u.uWire, 0, 0, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, SLEIGH.verts);

@@ -1,14 +1,15 @@
 // The sleigh we ride: a low-poly traditional horse-drawn sleigh, built here as triangles
 // (non-indexed: 7 floats a vertex, position x y z in metres, normal x y z, part). Its frame:
-// x across (the runners at -/+ SLEIGH_GAUGE / 2), y up from the snow, z along the road: we sit
-// facing backward, looking along +z, so its front (the curled runner ends, the dash) is
-// behind us at -z and its rear (the rear rail, the runners' tails) just ahead of us at +z.
+// x across (the runners at -/+ SLEIGH_GAUGE / 2), y up from the snow, z along the road, 0 under
+// the eye: we sit at its front facing backward, looking along +z, on the seat at z 0 (the
+// backrest, the dash and the curled runner ends behind us at -z), with the rest of it, the
+// floor, the side panels, the rear rail and the runners' tails, ahead of us at +z.
 // Parts: SLEIGH_PART.BODY (deep red), TRIM (gold), IRON (the runners), WOOD (the floor).
-// gl-scene.js draws it on the snow under the eye (SLEIGH_VS).
+// gl-scene.js draws it under the eye, flying with it (SLEIGH_VS).
 
 export const SLEIGH_PART = { BODY: 0, TRIM: 1, IRON: 2, WOOD: 3 };
 export const SLEIGH_GAUGE = 1.1;    // metres between the runners as built (the shader scales it to Runner spacing)
-export const SLEIGH_TAIL = 0.45;    // metres ahead of the eye's ground point where the runners end (their ribbons start there)
+export const SLEIGH_TAIL = 1.85;    // metres ahead of the eye's ground point where the runners end (their ribbons start there)
 export const SLEIGH_LENGTH = 2.4;   // metres, curl to tail
 
 function build() {
@@ -56,23 +57,23 @@ function build() {
   }
   for (const s of [-1, 1]) {
     sweep(s * g, runner, 0.022, 0.018, SLEIGH_PART.IRON);
-    for (const z of [0.25, -0.45, -1.15]) box(s * g - 0.02, s * g + 0.02, 0.04, 0.36, z - 0.02, z + 0.02, SLEIGH_PART.IRON);   // struts
-    box(s * g - 0.03, s * g + 0.03, 0.34, 0.37, -1.55, 0.33, SLEIGH_PART.WOOD);   // the bearers the floor sits on
+    for (const z of [1.6, 0.85, 0.05]) box(s * g - 0.02, s * g + 0.02, 0.04, 0.36, z - 0.02, z + 0.02, SLEIGH_PART.IRON);   // struts
+    box(s * g - 0.03, s * g + 0.03, 0.34, 0.37, -0.45, 1.75, SLEIGH_PART.WOOD);   // the bearers the floor sits on
   }
-  box(-W, W, 0.37, 0.41, -1.55, 0.33, SLEIGH_PART.WOOD);   // the floor
+  box(-W, W, 0.37, 0.41, -0.45, 1.75, SLEIGH_PART.WOOD);   // the floor
   for (const s of [-1, 1]) {
-    box(s * W - 0.015, s * W + 0.015, 0.41, 0.74, -1.5, 0.33, SLEIGH_PART.BODY);   // the side panels
-    box(s * W - 0.03, s * W + 0.03, 0.74, 0.77, -1.5, 0.35, SLEIGH_PART.TRIM);     // their gold rails
+    box(s * W - 0.015, s * W + 0.015, 0.41, 0.74, -0.4, 1.75, SLEIGH_PART.BODY);   // the side panels
+    box(s * W - 0.03, s * W + 0.03, 0.74, 0.77, -0.4, 1.77, SLEIGH_PART.TRIM);     // their gold rails
   }
-  box(-W, W, 0.41, 0.6, 0.31, 0.35, SLEIGH_PART.BODY);      // the low rear panel before us
-  box(-W - 0.02, W + 0.02, 0.6, 0.63, 0.3, 0.37, SLEIGH_PART.TRIM);   // its rail
-  box(-W, W, 0.41, 0.52, -0.2, 0.25, SLEIGH_PART.BODY);     // our seat
-  box(-W, W, 0.52, 1.02, -0.26, -0.2, SLEIGH_PART.BODY);    // its backrest, behind us
-  box(-W - 0.02, W + 0.02, 1.02, 1.05, -0.28, -0.18, SLEIGH_PART.TRIM);
+  box(-W, W, 0.41, 0.6, 1.71, 1.75, SLEIGH_PART.BODY);      // the low rear panel, across the far end before us
+  box(-W - 0.02, W + 0.02, 0.6, 0.63, 1.7, 1.77, SLEIGH_PART.TRIM);   // its rail
+  box(-W, W, 0.41, 0.52, -0.25, 0.2, SLEIGH_PART.BODY);     // our seat
+  box(-W, W, 0.52, 1.02, -0.31, -0.25, SLEIGH_PART.BODY);   // its backrest, behind us
+  box(-W - 0.02, W + 0.02, 1.02, 1.05, -0.33, -0.23, SLEIGH_PART.TRIM);
   // the dash at the front, raked back
-  const dash = [[-1.5, 0.41], [-1.62, 0.7], [-1.66, 0.95]];
+  const dash = [[-0.45, 0.41], [-0.52, 0.7], [-0.55, 0.95]];
   for (let x = -W; x < W - 1e-6; x += 2 * W / 6) sweep(x + W / 6, dash, W / 6, 0.015, SLEIGH_PART.BODY);
-  box(-W - 0.02, W + 0.02, 0.95, 0.98, -1.7, -1.62, SLEIGH_PART.TRIM);   // its gold top
+  box(-W - 0.02, W + 0.02, 0.95, 0.98, -0.59, -0.51, SLEIGH_PART.TRIM);   // its gold top
   return new Float32Array(out);
 }
 

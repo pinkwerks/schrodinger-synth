@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, paintTracks, TRACK_SLOTS, TRACKS, scanWeights, wanderStart, wanderStep, runnerHeights, RUNNER_Z, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, paintTracks, TRACK_SLOTS, TRACKS, scanWeights, wanderStart, wanderStep, runnerHeights, runnerLevel, runnerBase, RUNNER_CLEAR, RUNNER_Z, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -241,33 +241,27 @@ console.log('\n-- a note is kept while it can still sound');
   check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note is kept past TRAVEL, up to the notes\' horizon (its release)');
 }
 
-console.log('\n-- the camera tilt: the near edge stays put');
+console.log('\n-- the camera: a pinhole at the eye, turning about itself');
 {
-  let worst = 0;
-  for (const pitch of [-0.5, 0, 0.07, 0.5]) for (const roll of [-0.3, 0, 0.3]) for (const yaw of [-0.03, 0, 0.03]) for (const X of [-2, -0.3, 0, 1.1, 3]) {
-    const p = tiltPoint([X, -1, 1], pitch, roll, yaw);
-    worst = Math.max(worst, Math.abs(p[0] - X), Math.abs(p[1] + 1), Math.abs(p[2] - 1));
-  }
-  check(worst < 1e-12, `points on the near edge (Y -1, Z 1), where the lanes meet the keys, do not move at any pitch, roll and yaw (worst ${worst.toExponential(1)})`);
-  const far = tiltPoint([0, -1, 200], 0.12, 0);
-  check(far[1] < -1 - 20, 'a positive pitch lowers the far ground (the view looks up)');
-  const r = tiltPoint([1, -1, 1e6], 0, 0.14);
-  check(near(Math.atan2(r[1] + 1, r[0]), 0.14, 1e-5), 'at the horizon the roll is the full angle');
-}
-{
-  // every ray through the canvas's bottom corners still looks down at the snow at any pitch
-  // the view allows, any roll (the ground mesh is fixed in the world around the eye: where such
-  // a ray meets the snow there is ground)
-  let ok = true, worst = Infinity;
-  for (const [cw, f, h] of [[1600, 806, 994], [1280, 369, 624], [1280, 510, 994], [900, 400, 994], [1600, 806, 830]]) for (const roll of [-0.24, 0, 0.14]) for (const want of [-0.65, 0, 0.24, 0.48, 0.8, 1.05]) {
-    const pitch = Math.min(want, maxPitch(f, h, 1.05, cw / 2, roll));   // as the highway clamps it
-    for (const sx of [0, cw]) {
-      const d = skyRay(sx, h, { vx: cw / 2, hy: 0, f, pitch, roll, yaw: 0 });
-      ok &&= d[1] < 0;
-      worst = Math.min(worst, -Math.asin(d[1]));
+  // a rotation about the eye: every point keeps its distance from it, and the turn undone by
+  // the sky's ray (skyRay) gives back the direction the point is in
+  let worstLen = 0, worstDir = 0;
+  const f = 768, vx = 640, hy = 240;
+  for (const pitch of [-0.5, 0, 0.07, 0.5]) for (const roll of [-0.3, 0, 0.3]) for (const yaw of [-0.03, 0, 0.03]) for (const q of [[-2, -1, 3], [0.3, 0.4, 0.8], [1.1, -1, 40], [3, 2, 9]]) {
+    const p = tiltPoint(q, pitch, roll, yaw);
+    worstLen = Math.max(worstLen, Math.abs(Math.hypot(...p) - Math.hypot(...q)));
+    if (p[2] > 0) {
+      const d = skyRay(vx + (f * p[0]) / p[2], hy - (f * p[1]) / p[2], { vx, hy, f, pitch, roll, yaw }), n = Math.hypot(...q);
+      worstDir = Math.max(worstDir, Math.abs(d[0] - q[0] / n), Math.abs(d[1] - q[1] / n), Math.abs(d[2] - q[2] / n));
     }
   }
-  check(ok && worst > 0.01, `the canvas's bottom corners still look down at the snow at every pitch the view allows, at any roll (${(worst * 180 / Math.PI).toFixed(1)} degrees down at the shallowest)`);
+  check(worstLen < 1e-12 && worstDir < 1e-9, `the view turns about the eye: distances kept (worst ${worstLen.toExponential(1)}), and a point projects (x = vx + f X / Z after the turn) where the sky's ray for that pixel points at it (worst ${worstDir.toExponential(1)})`);
+  const pt = tiltPoint([0, -1, 2], 0, 0, 0);
+  check(pt[0] === 0 && pt[1] === -1 && pt[2] === 2, 'level, a point stays where it is: a plain pinhole, x = vx + f X / Z, y = hy - f Y / Z');
+  const far = tiltPoint([0, -1, 200], 0.12, 0);
+  check(far[1] < -20, 'a positive pitch lowers what is ahead (the view looks up)');
+  const r = tiltPoint([1, 0, 1e6], 0, 0.14);
+  check(near(Math.atan2(r[1], r[0]), 0.14, 1e-5) && near(Math.atan2(tiltPoint([1, 0, 1], 0, 0.14)[1], tiltPoint([1, 0, 1], 0, 0.14)[0]), 0.14, 1e-5), 'the roll is the same angle near and far: a rigid turn about the line of sight');
 }
 
 console.log('\n-- the forest: where the trees grow and how tall');
@@ -371,10 +365,10 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
 console.log('\n-- scene settings: the Advanced constants');
 {
   const d = defaultSettings();
-  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUpDeg === 21 && d.lookDownDeg === 11 && d.highAboveM === 5 && d.swayTau === 0.45 && d.bendRoll === 1,
-    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left, the tilts 21° up low and 11° down high');
+  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 1.2 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.3 && d.lookUpDeg === 12 && d.lookDownDeg === 11 && d.highAboveM === 5 && d.swayTau === 0.45 && d.bendRoll === 1 && d.fovDeg === 55 && d.laneWidthCm === 8,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 1.2 m in the seat and 5 m over the trees high), travel 9.7 km/h, the moon 8° left, the tilts 12° up low and 11° down high, a 55° field of view, 8 cm lanes');
   const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
-  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 &&  c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
+  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.15 && c.lowEyeM === 0.5 &&  c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
     'each is clamped to a range that keeps the scene whole; junk falls back to the default');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -383,7 +377,7 @@ console.log('\n-- scene settings: the Advanced constants');
   check(l.fogM === 80 && l.handheldSpeed === 2 && !('wire' in l), 'they are remembered (the Wireframe switch is not)');
   store.set(SETTINGS_KEY, JSON.stringify({ horizon: 0.03, fog: 0.07, speed: 2, treeSize: 10, sway: 1.5 }));
   const old = loadSettings(storage);
-  check(old.horizon === 0.22 && old.speedKmh === 9.7 && old.treeMax === 15 && old.sway === 1.5 && !('fog' in old) && !('speed' in old),
+  check(old.horizon === 0.3 && old.speedKmh === 9.7 && old.treeMax === 15 && old.sway === 1.5 && !('fog' in old) && !('speed' in old),
     'old saved settings: the numbers in the old units (speed, tree size, fog, horizon 0.03) give way to the defaults; the rest stay');
 }
 
@@ -488,13 +482,13 @@ console.log('\n-- the sky turns with the land');
   for (const [pitch, roll, yaw] of [[0, 0, 0], [0.24, 0, 0], [-0.3, 0.14, 0.02], [0.5, -0.4, -0.03]]) {
     for (const dir of [[0, 0.1, 1], [-0.5, 0.2, 0.84], [0.3, 0.5, 0.8], [0.7, 0.05, 0.7]]) {
       const n = Math.hypot(...dir), w = dir.map((x) => x / n), far = 1e7;
-      const p = tiltPoint([w[0] * far, -1 + w[1] * far, 1 + w[2] * far], pitch, roll, yaw);
+      const p = tiltPoint([w[0] * far, w[1] * far, w[2] * far], pitch, roll, yaw);
       const v = { vx: 700, hy: 30, f: 806, pitch, roll, yaw };
       const r = skyRay(v.vx + (v.f * p[0]) / p[2], v.hy - (v.f * p[1]) / p[2], v);
       worst = Math.max(worst, Math.hypot(r[0] - w[0], r[1] - w[1], r[2] - w[2]));
     }
   }
-  check(worst < 2e-3, `each pixel's ray is the direction the land's projection puts there, at any pitch, roll and yaw (worst ${worst.toExponential(1)})`);
+  check(worst < 1e-9, `each pixel's ray is the direction the land's projection puts there, at any pitch, roll and yaw (worst ${worst.toExponential(1)})`);
 }
 
 console.log('\n-- looking down, the horizon stays on screen');
@@ -526,31 +520,31 @@ console.log('\n-- a real camera height: the eye moves, the world keeps its size'
     // a pine 4 units tall standing 6 out, its foot on the snow (Y = -eye from the eye)
     const foot = proj(toView([1.5, -eye, 6], eye)), top = proj(toView([1.5, -eye + 4, 6], eye));
     worst = Math.max(worst, Math.abs(foot[1] - top[1] - (V.f * 4) / 6));
-    // where the snow meets the piano: depth = eye, on screen the near edge whatever the eye
-    lanes = Math.max(lanes, Math.abs(proj(toView([0.7 * eye, -eye, eye], eye))[1] - (V.hy + V.f)), Math.abs(proj(toView([0.7 * eye, -eye, eye], eye))[0] - (V.vx + 0.7 * V.f)));
+    // a lane's edge 0.3 to the side, 5 ahead: where it is in the world, seen from that height
+    lanes = Math.max(lanes, Math.abs(proj(toView([0.3, -eye, 5], eye))[0] - (V.vx + (V.f * 0.3) / 5)), Math.abs(proj(toView([0.3, -eye, 5], eye))[1] - (V.hy + (V.f * eye) / 5)));
   }
   check(worst < 1e-9, 'a tree keeps its true height at any eye height: on screen it is f H / Z, perspective alone');
-  check(lanes < 1e-9, 'and the snow meets the piano on the near edge at any eye height, the lanes at their keys');
+  check(lanes < 1e-9, 'and the lanes are in the world: a point of the road projects as a pinhole at the eye\'s height predicts');
 }
 
-console.log('\n-- the crane: low and looking up, high and looking down, the horizon always in view');
+console.log('\n-- the crane: in the seat looking up, lifted high looking down, the horizon always in view');
 {
-  let mono = true, prev = null;
+  let mono = true, seat = true, prev = null;
   for (let i = 0; i <= 40; ++i) {
-    const p = cranePose(i / 40, 0.4, 20, 0.36, 0.19);
-    if (prev) mono &&= p[0] > prev[0] && p[1] < prev[1];
+    const p = cranePose(i / 40, 1.2, 20, 0.36, 0.19);
+    if (prev) mono &&= (i <= 20 ? p[0] === 1.2 : p[0] > prev[0]) && p[1] < prev[1];
     prev = p.slice();
   }
-  const lo = cranePose(0, 0.4, 20, 0.36, 0.19), hi = cranePose(1, 0.4, 20, 0.36, 0.19), mid = cranePose(0.5, 0.4, 20, 0.36, 0.19);
-  check(mono && near(lo[0], 0.4) && near(lo[1], 0.36) && near(hi[0], 20) && near(hi[1], -0.19) && near(mid[0], Math.sqrt(0.4 * 20)) && near(mid[1], (0.36 - 0.19) / 2),
-    'two ends only: 0.4 m looking up at the bottom, 20 m looking down at the top, smoothstep between (the height in log)');
+  const lo = cranePose(0, 1.2, 20, 0.36, 0.19), hi = cranePose(1, 1.2, 20, 0.36, 0.19), mid = cranePose(0.5, 1.2, 20, 0.36, 0.19), up = cranePose(0.75, 1.2, 20, 0.36, 0.19);
+  check(mono && near(lo[0], 1.2) && near(lo[1], 0.36) && near(hi[0], 20) && near(hi[1], -0.19) && near(mid[0], 1.2) && near(mid[1], (0.36 - 0.19) / 2) && near(up[0], Math.sqrt(1.2 * 20)),
+    'the eye stays in the seat (1.2 m) over the crane\'s lower half, tilting from looking up; its upper half lifts it to 20 m (smoothstep, the height in log), looking down');
   let ok = true, worst = Infinity;
-  for (const [cw, ch, header, pianoTop] of [[1600, 1000, 50, 780], [1920, 1080, 50, 860], [900, 700, 90, 600]]) {
-    const hy = 0.22 * ch, f = pianoTop - hy, vx = cw / 2, top = header + 0.08 * ch, bottom = pianoTop - 0.15 * ch;
+  for (const [cw, ch, header] of [[1600, 1000, 50], [1920, 1080, 50], [900, 700, 90], [1280, 800, 93]]) {
+    const hy = 0.3 * ch, f = (0.5 * ch) / Math.tan((55 * Math.PI) / 360), vx = cw / 2, top = header + 0.08 * ch, bottom = 0.95 * ch;
     const rl = rollLimit(cw, top, bottom);
     for (const want0 of [-0.3, 0, 0.14]) for (let i = 0; i <= 20; ++i) {
       const roll = Math.max(-rl, Math.min(rl, want0));
-      let l = pitchFloor(hy, f, cw, vx, roll, 0, top), h = Math.min(maxPitch(f, ch - hy), pitchCeil(hy, f, cw, vx, roll, bottom));
+      let l = pitchFloor(hy, f, cw, vx, roll, 0, top), h = pitchCeil(hy, f, cw, vx, roll, bottom);
       if (l > h) l = h = 0.5 * (l + h);
       const p = cranePitch(i / 20, l, h, 0.36, 0.19);
       for (const x of [0, cw / 2, cw]) {
@@ -560,11 +554,25 @@ console.log('\n-- the crane: low and looking up, high and looking down, the hori
       }
     }
   }
-  check(ok, `the horizon stays between just below the header and above the piano at every pointer height, roll and window (margin ${worst.toFixed(1)} px)`);
+  check(ok, `the horizon stays between just below the header and just above the canvas's bottom at every crane height, roll and window (margin ${worst.toFixed(1)} px)`);
   let together = true;
   for (let i = 1; i <= 40; ++i) together &&= cranePitch(i / 40, -0.15, 0.4, 0.36, 0.19) < cranePitch((i - 1) / 40, -0.15, 0.4, 0.36, 0.19);
   check(together && near(cranePitch(1, -0.15, 0.4, 0.36, 0.19), -0.15) && near(cranePitch(0, -0.15, 0.4, 0.36, 0.19), 0.36),
     'the pitch the view allows shapes the same smooth curve: its ends brought inside, never a stop mid-travel');
+}
+
+console.log('\n-- from the seat: the rear of the sleigh in view');
+{
+  // a 1280 x 800 window at the defaults, the crane in its middle (the eye in the seat): the
+  // rear rail and the runners' tails (the sleigh's frame, metres) land inside the window, below
+  // the horizon; the sleigh flies with the eye, so the same holds at any crane height for its tilt
+  const d = defaultSettings(), cw = 1280, ch = 800, f = (0.5 * ch) / Math.tan((d.fovDeg * Math.PI) / 360), hy = d.horizon * ch;
+  const pose = cranePose(0.5, d.lowEyeM, d.treeMax + d.highAboveM, d.lookUpDeg * Math.PI / 180, d.lookDownDeg * Math.PI / 180);
+  const seen = (x, y, z, pitch) => { const p = tiltPoint([x, y - d.lowEyeM, z], pitch, 0, 0); return [cw / 2 + (f * p[0]) / p[2], hy - (f * p[1]) / p[2]]; };
+  const rail = seen(0, 0.63, 1.73, pose[1]), tails = [-1, 1].map((k) => seen((k * d.runnerSpacingM) / 2, 0.03, SLEIGH_TAIL, pose[1]));
+  const inside = ([x, y]) => x > 0 && x < cw && y > hy && y < ch;
+  check(near(pose[0], d.lowEyeM) && inside(rail) && tails.every(inside),
+    `at the default crane the eye is in the seat (${d.lowEyeM} m) and the sleigh's rear rail is in view at the bottom of a 1280 x 800 window (y ${rail[1].toFixed(0)}), with the runners' tails, where the ribbons start, in the frame below it (y ${tails[0][1].toFixed(0)}; hidden by the sleigh's own floor)`);
 }
 
 console.log('\n-- the forest and the land stay put in the world, whatever the eye');
@@ -577,7 +585,7 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   const plant = (eyeM) => {
     const xs = [];
     const me = {
-      glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
+      glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), roadOk: true, roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
       settings: { trees: true, bgTrees: 1, treeDensity: 1, treesBehindM: 7 },
       scene: { groundTravel: () => 0.7, plantTree: (X) => xs.push(+X.toFixed(9)) },
       roadOk: true, dist: 30, plantNext: 0, bgNext: 0, bgSeq: 0, plantSeq: 0, bgTree: new Float64Array(3), treeX: new Float64Array(3), treeK: new Int32Array(3),
@@ -592,7 +600,7 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   // which way each faces, set once at planting: a way of its own (random), signal and background trees alike
   const planted = [];
   const me = {
-    glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
+    glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), roadOk: true, roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
     settings: { trees: true, bgTrees: 1, treeDensity: 1, treesBehindM: 7, leanMaxDeg: 12 },
     scene: { groundTravel: () => 0.7, plantTree: (X, w, level, variation, lean, background, yaw) => planted.push({ X, background, yaw }) },
     roadOk: true, dist: 30, plantNext: 0, bgNext: 0, bgSeq: 0, plantSeq: 0, bgTree: new Float64Array(4), treeX: new Float64Array(3), treeK: new Int32Array(3),
@@ -818,10 +826,10 @@ console.log('\n-- the handheld drift: slow and smooth');
   check(ok && peak > 0.5, `within -1..1 and using most of it (peak ${peak.toFixed(2)})`);
   check(maxStep < 0.03, `no jitter: at most ${maxStep.toFixed(4)} per 60 Hz frame (under 0.6 Hz)`);
   check(HANDHELD_AMP.every((a) => a > 0 && a < 0.05), 'a few hundredths of a radian at 1x');
-  // corner coverage at full mouse sway (2x) plus full handheld (2x)
+  // the nearest snow seen through the bottom edge's middle, at full sway (2x) plus full handheld (2x)
   const pitch = 2 * 0.24 + 2 * HANDHELD_AMP[0];
-  const z = nearestZ(806, 994, pitch), p = tiltPoint([0, -1, z], pitch, 0, 2 * HANDHELD_AMP[2]);
-  check(p[2] > 0 && (806 * -p[1]) / p[2] >= 994, 'the ground still reaches the bottom edge at full sway and full handheld');
+  const z = nearestZ(806, 994, pitch), p = tiltPoint([0, -1, z], pitch, 0, 0);
+  check(p[2] > 0 && Math.abs((806 * -p[1]) / p[2] - 994) < 1e-6, 'the nearest snow in view (nearestZ) projects onto the canvas\'s bottom edge, pitched up at full sway and full handheld');
 }
 
 console.log('\n-- spray paint and light ribbons');
@@ -882,7 +890,7 @@ console.log('\n-- spray paint and light ribbons');
   const paint = new Map(), trail = new Map();
   const hw = Object.create(NoteHighway.prototype);
   Object.assign(hw, {
-    glView: { look: new Float64Array([0, 0, 0, 0, 0, 1 / 1.2]), roadX0: -0.5, roadW: 1 },
+    glView: { look: new Float64Array([0, 0, 0, 0, 0, 1 / 1.2]), roadX0: -0.5, roadW: 1, eye: 1.2, camRise: 0 },
     dist: 0, layout: L, settings: { ...ds, spectrum: 1, ribbonsPerNote: 6 }, synthParams: { mapping: 0, output: 0 },
     soundNotes: new Float64Array(5 * 128), soundCount: 0, partials: new Float64Array(128),
     levelsRef: 0.5, levelsE: new Float64Array([0.5]), levelsP: new Float64Array([1]), levelsN: 1,
@@ -917,9 +925,9 @@ console.log('\n-- spray paint and light ribbons');
   check(lit > 100 && paintAfter.every((x, i) => x === paintBefore[i]), 'note tracks: after a note-off, a row laid before it is exactly as bright a second later');
   check(hw.glView.specOn === true, 'and the paint stays on with nothing sounding');
   check(trailBefore[6] > 0.9 && trailBefore[8] > 0 && trailBefore[14] > 0.9 && trailAfter.every((x, i) => x === trailBefore[i]), 'the runners\' ribbons: a row laid before the note-off is unchanged after (place, height, brightness, width)');
-  // where they were laid: at the runners, Runner spacing apart about the centre line, on the snow just ahead of the point under the eye
+  // where they were laid: at the runners' tails, Runner spacing apart about the centre line
   const half = 0.5 * ds.runnerSpacingM / 1.8;
-  check(near(trailBefore[0], RUNNER_Z, 1e-6) && near(trailBefore[4], -half, 1e-6) && near(trailBefore[12], half, 1e-6), `two ribbons at the runners, ${ds.runnerSpacingM} m apart (-/+ half about the centre line), laid just ahead of the point under the eye`);
+  check(near(trailBefore[0], RUNNER_Z, 1e-6) && near(trailBefore[4], -half, 1e-6) && near(trailBefore[12], half, 1e-6), `two ribbons at the runners, ${ds.runnerSpacingM} m apart (-/+ half about the centre line), laid at the runners' tails`);
   // their heights: the real part left, the imaginary part right; one partial: a quarter-cycle apart
   let follows = true;
   for (const [phi, row] of laid) {
@@ -932,6 +940,25 @@ console.log('\n-- spray paint and light ribbons');
   env = 1; onset = t; frame();
   const next = trail.get(((hw.trailIdx % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS);
   check(next[7] !== tag0 && next[15] !== trailBefore[15] && next[7] !== next[15], 'after a silence, new ribbons (new tags): not joined across it');
+  // the sleigh flies with the eye: each row laid where the runners are, the seated eye's height
+  // under the eye at any crane height (and the camera's rise over the land with it)
+  {
+    let at = true;
+    for (const [eyeM, rise] of [[1.2, 0], [4.85, 0.1], [20, 0.03], [0.6, 0]]) {
+      hw.glView.eye = eyeM; hw.glView.camRise = rise;
+      hw.dist += 4 * step; t += 4 * dt; hw.soundCount = 1; hw.soundNotes.set([60, 1, 0.8, 0, onset], 0); hw.updateSpectrum(0, dt);
+      const r = trail.get(((hw.trailIdx % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS);
+      const eyeAbs = rise + eyeM / 1.8;   // the eye in the world, true lengths
+      at &&= near(r[11], eyeAbs - ds.lowEyeM / 1.8, 1e-5) && r[19] === r[11] && near(r[11], runnerLevel(rise, eyeM, ds.lowEyeM), 1e-5);
+    }
+    hw.glView.eye = 1.2; hw.glView.camRise = 0;
+    check(at, 'each row is laid at the runners: the eye\'s place in the world less the seat\'s offset (Low eye height), from the seat up to 20 m');
+    check(runnerBase(0.5, 0.2) === 0.5 + RUNNER_CLEAR && runnerBase(-0.4, 0.2) === 0.2 && near(RUNNER_CLEAR * 1.8, 0.03),
+      'and never into the snow: over land higher than that, the runners ride 3 cm over it (runnerBase), in the sleigh and the ribbons alike');
+    const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+    check(/runnerAt\(a\.x, zA, a2\.w\)/.test(src) && /max\(seatAt\(0\.0, zr \* s\) \/ s \+ \$\{RUNNER_CLEAR\.toFixed\(6\)\}, uSleigh\.y\)/.test(src),
+      'the shaders place both the same way: the ribbons from their rows\' runner level, the sleigh from its lift (uSleigh.y)');
+  }
   // a chord: the phasor sums every note's chosen partials; brightness their sum, thickness the hardest note, tint the loudest's key
   hw.soundNotes.set([60, 0.6, 0.4, 0, onset, 61, 1, 0.9, 1, t], 0);
   hw.dist += step; t += dt; hw.soundCount = 2; hw.updateSpectrum(0, dt);
@@ -1023,23 +1050,29 @@ console.log('\n-- the settings panel: sections by subject');
 
 console.log('\n-- the tilts and the roll in degrees');
 {
-  check(ADVANCED.lookUpDeg[2] === 60 && ADVANCED.lookUpDeg[0] === 21 && ADVANCED.lookDownDeg[0] === 11, 'Low tilt 21 degrees up to 60, High tilt 11');
+  check(ADVANCED.lookUpDeg[2] === 40 && ADVANCED.lookUpDeg[0] === 12 && ADVANCED.lookDownDeg[0] === 11, 'Low tilt 12 degrees up to 40, High tilt 11');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.5, lookDown: 0.3, rollAmt: 0.2, sway: 1.1 }));
   const l = loadSettings(storage);
-  check(near(l.lookUpDeg, 28.6479, 1e-3) && near(l.lookDownDeg, 17.1887, 1e-3) && !('lookUp' in l) && l.sway === 1.1, 'a browser\'s saved radians come back as the same angles in degrees');
+  check(l.lookUpDeg === 12 && near(l.lookDownDeg, 17.1887, 1e-3) && !('lookUp' in l) && l.sway === 1.1, 'a browser\'s saved radians come back as the same angles in degrees (Low tilt, for a camera that turned about the near edge, gives way to the seat camera\'s default)');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 13, lowEyeM: 0.4, horizon: 0.22, lookUpDeg: 30, lookDownDeg: 20, fogM: 60 }));
+  const l13 = loadSettings(storage);
+  check(l13.lowEyeM === 1.2 && l13.horizon === 0.3 && l13.lookUpDeg === 12 && l13.lookDownDeg === 20 && l13.fogM === 60, 'a version 13 save: the low eye, the horizon and the low tilt give way to the seat camera\'s defaults, the rest stay');
+  const oldCam = decodeScene('sLow=0.4&sHor=0.2&sFog=60'), newCam = decodeScene('sEye=1.5&sHorizon=0.4&sFov=70&sLane=10');
+  check(oldCam && !('lowEyeM' in oldCam) && !('horizon' in oldCam) && oldCam.fogM === 60 && newCam.lowEyeM === 1.5 && newCam.horizon === 0.4 && newCam.fovDeg === 70 && newCam.laneWidthCm === 10,
+    'an old link\'s low eye and horizon (sLow, sHor) are ignored; the new names (sEye, sHorizon, sFov, sLane) load');
   store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.36 }));
-  check(loadSettings(storage).lookUpDeg === 21, 'and the old defaults give way to the new ones');
+  check(loadSettings(storage).lookUpDeg === 12, 'and the old defaults give way to the new ones');
   const a = decodeScene('sUp=0.5&sDown=0.2&sRoll=0.1'), b = decodeScene('sUp=0.5&sUpDeg=40');
   check(near(a.lookUpDeg, 28.6479, 1e-3) && near(a.lookDownDeg, 11.4592, 1e-3) && b.lookUpDeg === 40, 'an old link\'s radians (sUp, sDown) load as degrees; a new link\'s degrees (sUpDeg) win');
   const e = encodeScene({ ...defaultSettings(), lookUpDeg: 40 });
   check(e.some(([n, v]) => n === 'sUpDeg' && v === '40') && !e.some(([n]) => n === 'sUp'), 'and a link is written in degrees, under the new names');
-  // the most it can tilt up: the horizon just above the keys (pitchCeil), the bottom corners on the snow (maxPitch)
-  const cw = 1280, hy = 176, ny = 545, ch = 800, f = ny - hy;
-  const cap = Math.min(maxPitch(f, ch - hy, 1.05, cw / 2, 0), pitchCeil(hy, f, cw, cw / 2, 0, Math.min(ny, ch) - 12));
+  // the most it can tilt up: the horizon just above the canvas's bottom (pitchCeil)
+  const cw = 1280, ch = 800, hy = 0.3 * ch, f = (0.5 * ch) / Math.tan((55 * Math.PI) / 360);
+  const cap = pitchCeil(hy, f, cw, cw / 2, 0, 0.95 * ch);
   const yH = hy + f * Math.tan(cap);
-  check(cap > 0.7 && yH <= ny - 12 + 1e-6 && yH > ny - 13, `looking up, the horizon may come down to 12 px above the keys (${(cap * 180 / Math.PI).toFixed(1)} degrees in a 1280 x 800 window with the piano at 545)`);
+  check(cap > ADVANCED.lookUpDeg[0] * Math.PI / 180 && Math.abs(yH - 0.95 * ch) < 1e-6, `looking up, the horizon may come down to 5% of the window above its bottom (${(cap * 180 / Math.PI).toFixed(1)} degrees in a 1280 x 800 window at a 55 degree field of view), past the default Low tilt`);
 }
 
 console.log('\n-- the crane follows the notes');
@@ -1204,24 +1237,22 @@ console.log('\n-- the ribbons\' partials: each note\'s strongest');
 
 console.log('\n-- the paint on the road stays where it was painted');
 {
-  // rows painted while the crane swept (the eye's height at each row's painting), then time frozen
-  const rows = SPEC_ROWS, rate = ROWS_PER_Z, cOfRow = new Float64Array(rows);
-  for (let r = 0; r < rows; ++r) cOfRow[r] = 0.22 + 10.9 * (0.5 + 0.5 * Math.sin(r * 0.05));
-  const cOf = (r) => cOfRow[r], roadX0 = -0.62, roadW = 1.24, rowPos = 700.3;
+  // rows painted while the crane swept, then time frozen
+  const rows = SPEC_ROWS, rate = ROWS_PER_Z, roadX0 = -0.62, roadW = 1.24, rowPos = 700.3;
   // the lookup takes nothing of the eye now: the same ground point reads the same paint at any crane height
   const pts = [[0.1, 3], [-0.4, 9.5], [1.2, 17]];
-  const first = pts.map(([x, z]) => paintAt(x, z, rowPos, rows, rate, cOf, roadX0, roadW).slice());
+  const first = pts.map(([x, z]) => paintAt(x, z, rowPos, rate, roadX0, roadW).slice());
   let same = true;
-  for (const eyeM of [0.4, 1.8, 20]) pts.forEach(([x, z], i) => { const p = paintAt(x, z, rowPos, rows, rate, cOf, roadX0, roadW); same &&= p[0] === first[i][0] && p[1] === first[i][1]; });
+  for (const eyeM of [0.4, 1.8, 20]) pts.forEach(([x, z], i) => { const p = paintAt(x, z, rowPos, rate, roadX0, roadW); same &&= p[0] === first[i][0] && p[1] === first[i][1]; });
   const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
   const fs = src.slice(src.indexOf('const GROUND_FS'), src.indexOf('const PINE_VS'));
   const hwSrc = readFileSync(new URL('../highway.js', import.meta.url), 'utf8');
-  check(same && /float Xt = vPos\.x \/ uLook2\.y, Zt = vPos\.z \/ uLook2\.y;/.test(fs) && /\(Xt \/ max\(cRow, 1e-3\) - uRoad\.x\) \/ uRoad\.y/.test(fs) && !/ROWS_PER_Z \/ v\.look\[5\]/.test(src) && /writeSpectrum\(row, span\[0\], span\[1\], 1 \/ v\.look\[5\]\)/.test(hwSrc),
-    'the paint is looked up by true ground position and the lanes\' place when each row was painted: sweeping the crane with time frozen moves nothing');
+  check(same && /float Xt = vPos\.x \/ uLook2\.y, Zt = vPos\.z \/ uLook2\.y;/.test(fs) && /float u = \(Xt - uRoad\.x\) \/ uRoad\.y;/.test(fs) && !/ROWS_PER_Z \/ v\.look\[5\]/.test(src) && /writeSpectrum\(row, span\[0\], span\[1\]\)/.test(hwSrc),
+    'the paint is looked up by true ground position across lanes that are in the world: sweeping the crane with time frozen moves nothing');
   // a row painted with the eye at 1.8 m: a partial on its key's line in the world as it is painted
-  const cAt18 = () => 1, uKey = 0.4375;   // a key's lane middle, as a fraction of the keyboard
-  const onLine = paintAt(roadX0 + roadW * uKey, PAINT_Z0, 512, rows, rate, cAt18, roadX0, roadW);
-  check(near(onLine[1], uKey, 1e-12) && near(onLine[0], 512, 1e-12), 'a row painted with the eye at 1.8 m sits on its key\'s line as it is painted (and recedes from there with the ground)');
+  const uKey = 0.4375;   // a key's lane middle, as a fraction of the keyboard
+  const onLine = paintAt(roadX0 + roadW * uKey, PAINT_Z0, 512, rate, roadX0, roadW);
+  check(near(onLine[1], uKey, 1e-12) && near(onLine[0], 512, 1e-12) && near(PAINT_Z0, RUNNER_Z), 'a row sits on its key\'s line in the world as it is painted, at the runners\' tails (and recedes from there with the ground)');
 }
 
 console.log('\n-- the northern lights: fixed in height, rays drifting and lit by the notes');

@@ -1,5 +1,5 @@
 // Note highway: a rhythm-game road in perspective on a full-screen layer under the synth
-// UI. Its near edge is the on-screen piano's top, read from the piano's
+// UI. The 2D road's near edge is the on-screen piano's top, read from the piano's
 // screen rectangle every frame so it follows scrolling and resizing: the lanes leave
 // the keyboard key for key (keyLayout() in keyboard.js places both), converge on the
 // vanishing point the scenery shares (scene.js) at the top of the window, and
@@ -18,14 +18,16 @@
 // In the WebGL scene each signal drives exactly one thing, through one range from a MIN to
 // a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
 // speeds):
-//   We ride a sleigh facing backward (sleigh-model.js; Show sleigh: drawn on the snow under
-//   the eye, seen through near the camera and above it, so only what is below the camera
-//   shows: its rear rail and runner tails at the bottom of the view from a middling crane,
-//   nothing of it at the lowest or the highest), and each of its two runners leaves a light ribbon on the
-//   snow behind us (Runner spacing apart). The sounding notes' chosen partials (their energy
+//   The camera is our eye in a sleigh's seat, facing backward (sleigh-model.js; Show sleigh:
+//   its rear rail at the bottom of the view, the ribbons rising from behind it); the sleigh goes where the
+//   eye goes, riding the snow in the crane's lower half and flying with it above (its runners
+//   the seated eye's height, Low eye height, under the eye, never into the snow). Each of its
+//   two runners leaves a light ribbon where it is (Runner spacing apart), so the ribbons are
+//   the sleigh's path: in the air where it flew, on the snow where it rode, staying where they
+//   were laid as we travel on. The sounding notes' chosen partials (their energy
 //   levels, as the engine plays them; Ribbons per note) are summed as a phasor, each turning
 //   at Ribbon wave speed times its ratio to its note: its real part -> the left runner's
-//   ribbon's height, its imaginary part -> the right's (Ribbon height .. + Ribbon swing; as
+//   ribbon's height over its runner, its imaginary part -> the right's (Ribbon height .. + Ribbon swing; as
 //   the synth's Re / Im output, left and right); their loudness together (population times
 //   envelope) -> the ribbons' brightness; velocity (the hardest sounding) -> their thickness
 //   (Ribbon thickness min..max); the loudest note's key colour -> their tint (a white key's
@@ -40,10 +42,10 @@
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
 //   speed); with Note tracks on the road (off by default), note pitch -> which lane a note's
-//   tracks run in, and its energy levels (its ribbons' partials) -> its stripes' brightness
+//   tracks run in (the lanes in the world, Lane width a key, lowest key left), and its energy levels (its ribbons' partials) -> its stripes' brightness
 //   within the lane, a stripe each; the sounding notes' pitch (their mean, weighted by envelope
 //   and velocity, over the keyboard; held through silence; glided to over Crane smoothing) ->
-//   the crane (Low..High eye height and tilt), as the user asked, in place of the pointer's
+//   the crane (the seat for its lower half, then up to High eye height; Low..High tilt), as the user asked, in place of the pointer's
 //   height (Crane follows the notes off: the pointer's height again; on, the pointer moves
 //   nothing); pitch bend -> the roll (with the handheld drift).
 //   Random, not a signal: the trees' models, and which way each tree faces.
@@ -51,11 +53,12 @@
 // schedules on.
 //
 // Two renderers draw this. With WebGL2 (chosen in the constructor: the first getContext
-// on the canvas) gl-scene.js draws the whole background as one snowy night: the road is
-// the band of snow in front of the keys, lane for lane, over Landscape's history as snowy
-// terrain, with the notes' light ribbons in the air above it; the ground always travels
-// away at the road's speed, snow falls in
-// the scene, and the camera sways after the pointer and drifts a little as if handheld.
+// on the canvas) gl-scene.js draws the whole background as one snowy night seen from the
+// sleigh: a pinhole camera at the eye (Field of view, Horizon height), the road a band of
+// snow behind us, lane for lane in the world, over Landscape's history as snowy terrain,
+// with the runners' light ribbons above it; the ground always travels away at the road's
+// speed, snow falls in the scene, and the view turns about the eye with the crane, a pitch
+// bend and a little handheld drift.
 // Otherwise, or with
 // ?gl=0 in the page's address, or while the WebGL context is lost (on a second canvas
 // laid over it), the 2D road below draws over Landscape's 2D picture.
@@ -65,8 +68,8 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, wanderStart, wanderStep, runnerHeights, RUNNER_Z, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
-import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, wanderStart, wanderStep, runnerHeights, runnerLevel, RUNNER_Z, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
 export const TRAVEL = 3.5;     // seconds of road: how far ahead song notes show, how long live notes take to leave
@@ -331,19 +334,20 @@ const EMIT_BEHIND_M = 3;   // the history is emitted this far behind where the t
 const PHASE_SLOTS = 64;   // partials (per note instance) whose phases the ribbons' phasor keeps at once
 const NOTE_TRAVEL = 1.3;   // the WebGL scene keeps a note this many TRAVELs after it (at 1x): its release
 const NOTE_DEPTH = BASE_SPEED * TRAVEL * NOTE_TRAVEL;   // world Z: how far back that is
-const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
+const CAMERA_RIDE = 0.25;  // s: the camera follows the snow under the sleigh this slowly
+const RIDE_AT = [1.6 / 1.8, -0.3 / 1.8];   // true depths: the sleigh's rear and front, where its shader reads the snow (SLEIGH_VS)
 // The scene's unit of length is the standard eye height: 1.8 m. The settings are in metres
-// and km/h; lowering the eye (Eye height, or crouching when looking up) with the near edge
-// kept on the piano is the world scaled up about the camera by EYE_M / eye (uLook2.y).
+// and km/h; the shaders draw the world divided by the eye's height, EYE_M / eye (uLook2.y):
+// the eye moved, not the world resized.
 const EYE_M = 1.8;
 const DEG = Math.PI / 180;
 const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
 const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
-const HORIZON_ABOVE_KEYS = 12;   // looking up, the horizon stays at least this far above the piano's top (CSS px)
 const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
-const MAX_PITCH = 1.05;    // radians (60 degrees): the most the view tilts, pointer, handheld and all (the
+const HORIZON_BOTTOM = 0.05; // looking up, it stays this much of the canvas above the canvas's bottom edge
+const PSI_BOX = 10;        // true lengths (18 m): the width of the ground the wavefunction's box is laid across
 const BEND_ROLL = 0.14;    // radians the view rolls into a full pitch bend (times Roll with pitch bend)
-const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
+const MAX_ROLL = 0.45;     // radians: the most the view rolls (the bend and the handheld drift)
 
 export class NoteHighway {
   // options.renderer: 'auto' (WebGL2 when available) or '2d'.
@@ -470,7 +474,7 @@ export class NoteHighway {
     const forced2D = typeof location !== 'undefined' && /[?&]gl=0(&|$)/.test(location.search || '');
     // the view's state, the distance's and the pointer's: both renderers use them
     this.glView = {
-      bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, roadZ0: 1, 
+      bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, 
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, emitZ: -10 / 1.8,
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
       camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayBend: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, treeFade: 4 / 1.8, auroraOn: false, auroraGain: 1, auroraHeight: 1, auroraDir: 0, auroraWidth: (2 * Math.PI) / 3, auroraShape: new Float32Array(AURORA_N), auroraBright: new Float32Array(AURORA_N), auroraDrift: [0, 0, 0], mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
@@ -932,19 +936,19 @@ export class NoteHighway {
   }
 
   // ------------------------------------------------------------ WebGL frame
-  // Measures the canvas and the piano into the scene's view; true when anything moved.
+  // Measures the canvas into the scene's view (the camera's lens and the lanes in the
+  // world); true when anything moved.
   measureGL() {
-    const c = this.glCanvas, v = this.glView;
+    const c = this.glCanvas, v = this.glView, set = this.settings;
     const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, GL_MAX_DPR) * GL_RES;
     const cw = c.clientWidth, ch = c.clientHeight;
     const cr = c.getBoundingClientRect(), r = this.piano.el.getBoundingClientRect();
     const px = r.left - cr.left, pw = r.width, ny = r.top - cr.top;
     const version = this.piano.layoutVersion;
-    const hfrac = this.settings.horizon;
+    const lens = `${set.horizon} ${set.fovDeg} ${set.laneWidthCm} ${this.headerBottom()}`;
     if (cw === this.cw && ch === this.ch && dpr === this.dpr && px === this.px && pw === this.pw && ny === this.ny &&
-        version === this.layoutVersion && hfrac === this.hfrac && this.settings.lookDownDeg === this.lookDownSeen) return false;
-    this.hfrac = hfrac;
-    this.lookDownSeen = this.settings.lookDownDeg;
+        version === this.layoutVersion && lens === this.lensSeen) return false;
+    this.lensSeen = lens;
     if (version !== this.layoutVersion || !this.layout) {
       this.layout = this.piano.layout || keyLayout(this.piano.lo, this.piano.hi);
       this.scene.setLayout(this.layout);
@@ -954,22 +958,22 @@ export class NoteHighway {
     this.layoutVersion = version;
     const bw = Math.max(1, Math.round(cw * dpr)), bh = Math.max(1, Math.round(ch * dpr));
     if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
-    // the horizon from the scene settings, but low enough below the header (its limit,
-    // HORIZON_MARGIN under it) that the view can still look down most of Look down
-    const hy0 = ch * hfrac, room = this.headerBottom() + HORIZON_MARGIN * ch + 0.6 * Math.max(0, ny - hy0) * Math.tan(this.settings.lookDownDeg * DEG);
-    const hy = Math.min(0.45 * ch, Math.max(hy0, room)), vx = cw * VANISH_X_FRAC;
-    this.hy = hy; this.vx = vx;
-    this.roadOk = pw > 0 && ny - hy >= MIN_ROAD;
-    // f: the horizon-to-near-edge distance, the viewport's bottom when the piano is out of reach
-    const f = this.roadOk ? ny - hy : Math.max(MIN_ROAD, ch - hy);
-    let whites = 0;
-    for (let i = 0; i <= this.layout.hi - this.layout.lo; ++i) if (!this.layout.black[i]) whites++;
+    // the 2D road's own layout, should the page fall back to it (layout2D)
+    this.hy = ch * HORIZON_FRAC; this.vx = cw * VANISH_X_FRAC;
+    this.roadOk = pw > 0 && ny - this.hy >= MIN_ROAD;
+    // the lens: the Field of view (vertical) sets the focal length; the level horizon at
+    // Horizon height, kept between the header and the canvas's bottom
+    const top = this.headerBottom() + HORIZON_MARGIN * ch, bottom = ch * (1 - HORIZON_BOTTOM);
+    const hy = Math.min(bottom, Math.max(top, ch * set.horizon)), vx = cw * VANISH_X_FRAC;
+    const f = (0.5 * ch) / Math.tan(0.5 * set.fovDeg * DEG);
     v.bw = bw; v.bh = bh; v.cw = cw; v.ch = ch; v.vx = vx; v.hy = hy; v.f = f;
-    v.roadX0 = (px - vx) / f; v.roadW = Math.max(1, pw) / f; v.roadOk = this.roadOk;
-    v.roadZ0 = f / (f + r.height * UNDER_KEYS);  // the road runs on under the keys as far as the 2D one
-    this.whites = whites;
-    v.gridX0 = -(SPAN * cw) / 2 / f;
-    v.gridPerX = (f * 127) / (SPAN * cw);
+    // the lanes in the world (true lengths): a Lane width per key, lowest key left, centred on
+    // the sleigh's track
+    const keys = this.layout.hi - this.layout.lo + 1, roadW = (keys * set.laneWidthCm) / 100 / EYE_M;
+    v.roadX0 = -0.5 * roadW; v.roadW = roadW; v.roadOk = true;
+    // the wavefunction's box laid across a fixed width of ground
+    v.gridX0 = -0.5 * PSI_BOX;
+    v.gridPerX = 127 / PSI_BOX;
     return true;
   }
 
@@ -1050,7 +1054,7 @@ export class NoteHighway {
         paintTracks(row, list, n, S);   // each note's tracks in its own lane, a stripe per chosen partial
         if (n > 0) { this.specSeen = d; this.specEver = true; }
         // silent for longer than the ring holds: its rows are all dark already
-        if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1], 1 / v.look[5]);   // painted where the lanes lie in the world now
+        if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1]);
         this.specIdx = span[1];
         changed = true;
       }
@@ -1091,9 +1095,9 @@ export class NoteHighway {
   // wanderStep at Ribbon wave speed times its ratio to the note); summed as w exp(i theta)
   // (w: population times envelope), the left runner's ribbon rides at the real part and the
   // right's at the imaginary part, between Ribbon height and Ribbon height + Ribbon swing
-  // above the snow (runnerHeights), a quarter-cycle apart for one partial. Each row of
-  // distance both are laid at their runners (Runner spacing apart, just ahead of the point
-  // under the eye), as bright as the partials are loud together, as wide as the hardest
+  // over their runners (runnerHeights), a quarter-cycle apart for one partial. Each row of
+  // distance both are laid at their runners (Runner spacing apart, at their tails, where the
+  // sleigh is: runnerLevel), as bright as the partials are loud together, as wide as the hardest
   // note sounding, tinted by the loudest note's key. Nothing laid changes after; in silence
   // nothing is laid.
   updateTrails(list, n, d, dt) {
@@ -1132,9 +1136,9 @@ export class NoteHighway {
     // silent for longer than the ring holds: its rows are all dark already (a row left
     // unwritten would show what was laid there a lap ago)
     if (!sounding && !(d - this.trailLit < TRAIL_ROWS / ROWS_PER_Z || this.trailLit > d)) return false;
-    const row = this.trailRow, h = this.runnerH;
+    const row = this.trailRow, h = this.runnerH, level = runnerLevel(this.glView.camRise, this.glView.eye, set.lowEyeM);
     row.fill(0);
-    row[0] = RUNNER_Z;   // the depth this row is laid at (true lengths): the runners, just ahead of the point under the eye
+    row[0] = RUNNER_Z;   // the depth this row is laid at (true lengths): the runners' tails
     if (sounding) {
       runnerHeights(re, im, W, set.ribbonBaseM / EYE_M, set.ribbonSwingM / EYE_M, h);
       const half = 0.5 * set.runnerSpacingM / EYE_M, q = S * loud, pitch = 69 + 12 * Math.log2(list[q + 3] / 440);
@@ -1144,6 +1148,7 @@ export class NoteHighway {
         row[o + 4] = inRange(vel, wMin, wMax, wMin > 0) / 100 / EYE_M;   // its width, true lengths
         row[o + 5] = list[q + 6];                                           // the loudest note's key: 0 white, 1 black
         row[o + 6] = ((pitch / 12) % 1 + 1) % 1;                           // and its hue
+        row[o + 7] = level;                                                 // where the runners are now, in the world (runnerLevel)
       }
     }
     this.scene.writeTrails(row, span[0], span[1]);
@@ -1189,20 +1194,32 @@ export class NoteHighway {
     v.snowCount += (snowCount(v.storm, this.settings.snowMin, Math.max(this.settings.snowMin, this.settings.snowMax)) - v.snowCount) * (1 - Math.exp(-Math.max(0, dt) / 0.5));
   }
 
-  // The camera rides the land: it rises with the ground under the keys' band (the newest
-  // snapshot's |psi|^2 there, as the band's level in the shader), smoothed over about a
-  // second, so on a rise we see over it and in a dip we stay just above it. The shader
-  // lowers everything by this rise, which keeps the near edge on the piano.
+  // The camera rides the land: it rises with the snow under the sleigh (its rear and its
+  // front: the history rows there, as the shader reads them, each its own |psi|^2 under the
+  // middle of the road eased to the band's level by Band flattening), smoothed over a few
+  // tenths of a second, so the sleigh rides the snow with the eye the seat's height over it,
+  // rather than climbing towards the eye on a rise or hanging over a dip. The shader lowers
+  // everything by this rise.
   rideLand(ring, dt, still) {
     const v = this.glView;
     let target = 0;
     if (ring && ring.filled > 0) {
-      const P = ring.points, base = ring.slot(0) * P;
+      const P = ring.points;
       // the band in fixed world lengths, as the shader smooths under it
       const k0 = Math.max(0, Math.floor((v.roadX0 - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil((v.roadX0 + v.roadW - v.gridX0) * v.gridPerX));
+      const kc = Math.min(P - 1, Math.max(0, Math.round(-v.gridX0 * v.gridPerX)));
       let sum = 0, n = 0;
-      for (let k = k0; k <= k1; ++k) { sum += ring.height[base + k]; n++; }
-      target = n ? (sum / n) * v.psiH : 0;
+      for (const z of RIDE_AT) {
+        const age = Math.round((z - v.emitZ) * v.snapsPerZ);
+        if (age < 0 || age >= ring.filled) continue;
+        const base = ring.slot(age) * P;
+        let band = 0;
+        for (let k = k0; k <= k1; ++k) band += ring.height[base + k];
+        band /= Math.max(1, k1 - k0 + 1);
+        const own = ring.height[base + kc];
+        sum += (own + (band - own) * this.settings.bandFlat) * v.psiH; n++;
+      }
+      target = n ? sum / n : 0;
     }
     const k = still ? 1 : 1 - Math.exp(-dt / CAMERA_RIDE);
     v.camRise += (target - v.camRise) * k;
@@ -1238,9 +1255,8 @@ export class NoteHighway {
   // is as dense at any travel speed.
   plantTrees(t, ring, still) {
     const v = this.glView, set = this.settings, D = this.dist;
-    if (still || !set.trees || !this.roadOk) { this.plantNext = D; this.bgNext = D; return; }
-    // in fixed world lengths (true): the road's band at the standard eye, whatever the eye's
-    // height now (the lanes follow the eye; the forest does not); planted behind the eye
+    if (still || !set.trees || !v.roadOk) { this.plantNext = D; this.bgNext = D; return; }
+    // in the world (true lengths): beside the road's band, planted behind the eye
     const behind = -set.treesBehindM / EYE_M, travel = this.scene.groundTravel(v);
     const pad = 0.12 * v.roadW, bandL = v.roadX0 - pad, bandR = v.roadX0 + v.roadW + pad, c = v.roadX0 + 0.5 * v.roadW;
     // ground depth of a tree planted when the travel was dd: behind the viewer then
@@ -1287,9 +1303,9 @@ export class NoteHighway {
     return true;
   }
 
-  // The camera's tilt follows the pointer, smoothed: pitch with its height and roll with
-  // its side, pivoting at the near edge (gl-scene.js tilt()), with a handheld drift on top;
-  // level under reduced motion. Returns whether the pointer's sway is still settling.
+  // The camera's crane and tilt, smoothed: the eye's height and pitch from the notes (or the
+  // pointer's height), roll with a pitch bend, turning about the eye (gl-scene.js tilt()),
+  // with a handheld drift on top; level under reduced motion. Returns whether the pointer's sway is still settling.
   updateTilt(dt, still) {
     const v = this.glView, set = this.settings;
     let crane = 0.5;
@@ -1314,6 +1330,7 @@ export class NoteHighway {
     else { v.crane += (crane - v.crane) * k; this.craneState[1] = 0; }
     v.swayBend += (bend - v.swayBend) * k;
     // the crane: the eye's height and the pitch it asks for, both from the one crane value
+    // (its lower half keeps the eye in the seat, Low eye height, and only tilts it)
     const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
     const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, lookUp * set.sway, lookDown * set.sway, this.pose);
     v.eye = pose[0];
@@ -1322,31 +1339,30 @@ export class NoteHighway {
     const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * set.handheldSpeed;
     // the roll: the pitch bend and the handheld drift, scaled into what lets the tilted
     // horizon fit on screen (rollLimit)
-    const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
+    const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, v.ch * (1 - HORIZON_BOTTOM)));
     const extraMax = BEND_ROLL * set.bendRoll + hand * HANDHELD_AMP[1];
     v.roll = rollWithin(0, v.swayBend + hand * HANDHELD_AMP[1] * handheld(t, 1), extraMax, rl);
     v.yaw = hand * HANDHELD_AMP[2] * handheld(t, 2);
-    // the pitch from the same crane value, on a curve shaped by what the projection allows
-    // now (the horizon between just below the header and above the piano, the ground under
-    // the canvas's bottom corners: pitchRange), leaving room for the handheld drift on top
+    // the pitch from the same crane value, inside what keeps the horizon on screen now
+    // (between just below the header and just above the canvas's bottom: pitchRange),
+    // leaving room for the handheld drift on top
     const r = this.pitchRange(), drift = hand * HANDHELD_AMP[0];
     const lo = Math.min(r[0] + drift, r[1]), hi = Math.max(r[1] - drift, lo);
     v.swayPitch = cranePitch(still ? 0.5 : v.crane, lo, hi, lookUp * set.sway, lookDown * set.sway);
     // where this window caps Low tilt (level, as the pointer's middle has it): its slider shows it
-    const hi0 = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), 0), pitchCeil(v.hy, v.f, v.cw, v.vx, 0, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
-    if (v.roadOk !== false && v.cw > 0) setSettingCap('lookUpDeg', set.sway > 0 ? (hi0 - drift) / set.sway / DEG : null);
+    const hi0 = pitchCeil(v.hy, v.f, v.cw, v.vx, 0, v.ch * (1 - HORIZON_BOTTOM));
+    if (v.cw > 0) setSettingCap('lookUpDeg', set.sway > 0 ? (hi0 - drift) / set.sway / DEG : null);
     v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
     return Math.abs(crane - v.crane) > 1e-4 || Math.abs(this.craneState[1]) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
   }
 
   // The pitch the view may have now, [most down, most up] in radians: the horizon at least
-  // HORIZON_MARGIN of the canvas below the header and HORIZON_ABOVE_KEYS above the piano's top
-  // (or the canvas's bottom, whichever is higher) across the canvas at the current roll
-  // (pitchFloor, pitchCeil), and the ground under the canvas's bottom corners (maxPitch).
+  // HORIZON_MARGIN of the canvas below the header and HORIZON_BOTTOM of it above the canvas's
+  // bottom edge, across the canvas at the current roll (pitchFloor, pitchCeil).
   pitchRange() {
     const v = this.glView, r = this.pitchSpan;
     const lo = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch);
-    const hi = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), v.roll), pitchCeil(v.hy, v.f, v.cw, v.vx, v.roll, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
+    const hi = pitchCeil(v.hy, v.f, v.cw, v.vx, v.roll, v.ch * (1 - HORIZON_BOTTOM));
     if (lo <= hi) { r[0] = lo; r[1] = hi; } else { r[0] = r[1] = 0.5 * (lo + hi); }
     return r;
   }
@@ -1389,10 +1405,10 @@ export class NoteHighway {
     const ridges = ring ? sc.uploadRidges(ring, this.dist, bk0, bk1) : false;
     this.rideLand(ring, dt, still);
     this.snowfall(ring, dt);
+    const tilting = this.updateTilt(dt, still);   // (first: the runners lay the ribbons where the crane has the sleigh now)
     const spectrum = this.updateSpectrum(now, dt);
     this.updateAurora(ring, dt, still, t);
     this.plantTrees(t, ring, still);
-    const tilting = this.updateTilt(dt, still);
     // (under reduced motion the notes only move when the audio clock does)
     if (still && !(moved || this.glDirty || ridges || spectrum || tilting || now !== this.drawnNow)) {
       this.glStats.skipped++;
@@ -1410,8 +1426,8 @@ export class NoteHighway {
     v.treeMax = Math.max(set.treeMinM, set.treeMax) / EYE_M;
     v.treeVariety = set.treeVariety;
     v.sheen = set.sheen;
-    // the eye in the world's view frame: the pitch about the near edge undone (for the sheen)
-    { const ca = Math.cos(v.pitch), sa = Math.sin(v.pitch), py = 1, pz = -1; v.eyeW[0] = 0; v.eyeW[1] = py * ca + pz * sa - 1; v.eyeW[2] = -py * sa + pz * ca + 1; }
+    // the eye in the world's view frame (for the sheen): the view turns about it, so the origin
+    v.eyeW[0] = 0; v.eyeW[1] = 0; v.eyeW[2] = 0;
     // no farther than the fog swallows them (fogAt reaches 0.995 there): past it they would only cost
     // the forest goes no farther than the land is final (beyond, the land eases flat and a
     // tree would float): landFinalZ, out to Terrain distance
@@ -1427,6 +1443,7 @@ export class NoteHighway {
     v.treesOn = set.trees;
     v.sleighOn = set.sleigh;
     v.runnerSpacing = set.runnerSpacingM / EYE_M;
+    v.runnerLift = runnerLevel(0, v.eye, set.lowEyeM);   // the sleigh flies with the eye, its runners the seated eye's height under it
     v.wire = !!set.wire;
     v.snowTime = t;
     v.audioNow = now;
