@@ -1,7 +1,13 @@
-add_library(qs_core STATIC src/engine.cpp src/poly.cpp)
+add_library(qs_core STATIC src/engine.cpp src/poly.cpp src/lanes.cpp)
 target_include_directories(qs_core PUBLIC include)
 set_target_properties(qs_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(qs_core PRIVATE -Wall -Wextra)
+# The lane kernels fix their own roundings (src/lanes.h): no compiler-made FMA there. The
+# AVX2 and AVX-512 kernels get their instruction sets per function, so the library stays a
+# baseline x86-64 build.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(src/lanes.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 add_executable(qs_tests tests/tests.cpp)
 target_link_libraries(qs_tests PRIVATE qs_core)

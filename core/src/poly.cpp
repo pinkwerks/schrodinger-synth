@@ -1,8 +1,8 @@
 // Polyphonic wrapper around qs::Engine. See qs/poly.h for the contract.
 #include "qs/poly.h"
+#include "lanes.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 namespace qs {
@@ -12,6 +12,9 @@ constexpr real kPi = 3.14159265358979323846;
 
 PolyEngine::PolyEngine(int maxVoices, int gridPoints) : slots_(static_cast<size_t>(std::clamp(maxVoices, 1, kMaxVoices))) {
     for (auto& s : slots_) s.engine = std::make_unique<Engine>(gridPoints);
+    laneIsa_ = lanes::best();
+    kernel_ = lanes::kernel(laneIsa_);
+    passBudget_ = passBudgetFor(laneIsa_);
     prepare(sampleRate_, maxBlock_);
 }
 
@@ -21,6 +24,21 @@ void PolyEngine::prepare(double sampleRate, int maxBlockSize) {
     sampleRate_ = sampleRate > 0 ? sampleRate : 48000.0;
     maxBlock_ = std::max(maxBlockSize, 1);
     for (auto& s : slots_) s.engine->prepare(sampleRate_, maxBlock_);
+    if (!lanes_) {  // the grid size never changes, so the bank and the voices' lanes stay
+        lanes_ = std::make_unique<lanes::Bank>();
+        lanes_->allocate(slots_[0].engine->gridSize());
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            Engine::Lane lane;
+            lane.qr = lanes_->qr + lanes::kLanes + i;  // grid point 0 of lane i
+            lane.qi = lanes_->qi + lanes::kLanes + i;
+            lane.er = lanes_->er + i;
+            lane.ei = lanes_->ei + i;
+            lane.cr = lanes_->cr + i;
+            lane.ci = lanes_->ci + i;
+            lane.stride = lanes::kLanes;
+            slots_[i].engine->attachLane(lane);
+        }
+    }
     const int fade = std::max(1, static_cast<int>(std::lround(kStealSeconds * sampleRate_)));
     ramp_.assign(static_cast<size_t>(fade), 0.0f);
     for (int j = 0; j < fade; ++j)  // raised cosine from just below 1 down to exactly 0
@@ -229,53 +247,20 @@ void PolyEngine::allNotesOff() {
         if (s.held) noteOff(s.key);
 }
 
-int PolyEngine::stepCost(const int* steps, int count) {
-    int cost = 0;
-    for (int pass = 1; pass <= kMaxSubsteps; ++pass) {
-        int g = 0;
-        for (int i = 0; i < count; ++i) g += steps[i] >= pass ? 1 : 0;
-        if (g > 0) cost += std::max(g, 2);
-    }
-    return cost;
-}
-
-// Runs only between calls and between chunks of process(), never inside one: the fused
-// and per-voice paths reach the voices' samples in different orders, so a cap changed
-// mid-chunk would reach them at different samples.
+// The pass budget as caps: every sounding Probe voice in poly mode may take at most
+// passBudget_ steps per sample, whatever the other voices do (see "CPU budget" in
+// qs/poly.h). Runs only between calls and between chunks of process(), never inside one:
+// the lane, fused and per-voice paths reach the voices' samples in different orders, so a
+// cap changed mid-chunk would reach them at different samples.
 void PolyEngine::shareSteps() {
     if (polyphony_ == 1) {  // a plain Engine, uncapped; voices fading out of poly mode keep their caps
         slots_[0].engine->setMaxSubsteps(kMaxSubsteps);
         return;
     }
-    const int voices = maxVoices();
-    int need[kMaxVoices], cap[kMaxVoices], idx[kMaxVoices];
-    bool fading[kMaxVoices];
-    int count = 0;
-    for (int i = 0; i < voices; ++i) {
-        const Slot& s = slots_[static_cast<size_t>(i)];
-        const int want = sounding(s) ? s.engine->substepNeed() : 0;
-        if (want <= 0) {  // silent, or Scan: no cap
-            s.engine->setMaxSubsteps(kMaxSubsteps);
-            continue;
-        }
-        idx[count] = i;
-        need[count] = want;
-        cap[count] = kMaxSubsteps;
-        fading[count] = s.state == Slot::State::Fading;
-        ++count;
+    for (auto& s : slots_) {
+        const bool probe = sounding(s) && s.engine->substepNeed() > 0;  // silent, or Scan: no cap
+        s.engine->setMaxSubsteps(probe ? passBudget_ : kMaxSubsteps);
     }
-    // Take one step at a time until the passes fit: first from caps above a voice's need
-    // (no audible change), then from voices fading out, then from the voice with the most
-    // steps (the larger need, then the later slot, on a tie): the highest notes give way.
-    while (stepCost(cap, count) > kPolyStepBudget) {
-        int pick = -1;
-        auto rank = [&](int c) { return std::array<int, 5>{cap[c] > need[c], fading[c], cap[c], need[c], c}; };
-        for (int c = 0; c < count; ++c)
-            if (cap[c] > 1 && (pick < 0 || rank(c) > rank(pick))) pick = c;
-        if (pick < 0) break;  // every voice at 1 step (count <= kMaxVoices <= kPolyStepBudget: not reached)
-        --cap[pick];
-    }
-    for (int c = 0; c < count; ++c) slots_[static_cast<size_t>(idx[c])].engine->setMaxSubsteps(cap[c]);
 }
 
 void PolyEngine::renderSlot(Slot& s, float* l, float* r, int n) {
@@ -346,7 +331,9 @@ void PolyEngine::renderMix(float* left, float* right, int n) {
 }
 
 // renderMix with every voice advanced sample by sample and the solver steps of all the
-// voices fused (Engine::stepTogether). Each voice keeps the segments renderMix gives it:
+// voices taken together: poly Probe voices in the lane kernel (Stepping::Lanes), the rest
+// (Scan, a voice started in mono, or every voice under Stepping::Fused) in the scalar fused
+// sweep (Engine::stepTogether). Each voice keeps the segments renderMix gives it:
 // renderSlot calls Engine::process once per stretch between its own events (the end of
 // a fade, a deferred noteOff, the end of the chunk), and a segment here is exactly such
 // a call, split by Engine::beginBlock .. endBlock. The slot logic between segments is
@@ -355,6 +342,8 @@ void PolyEngine::renderMix(float* left, float* right, int n) {
 void PolyEngine::renderMixFused(float* left, float* right, int n) {
     const int voices = maxVoices();
     const int fade = static_cast<int>(ramp_.size());
+    const bool checked = stepping_ == Stepping::LanesChecked;
+    const bool lanesOn = stepping_ == Stepping::Lanes || checked;
     int segStart[kMaxVoices], segEnd[kMaxVoices], restart[kMaxVoices], steps[kMaxVoices];
     // begun: Engine::beginBlock returned true; running: and the note has not ended since
     bool open[kMaxVoices], begun[kMaxVoices], running[kMaxVoices], rawBefore[kMaxVoices], started[kMaxVoices];
@@ -446,9 +435,29 @@ void PolyEngine::renderMixFused(float* left, float* right, int n) {
             }
             for (int pass = 0; pass < most; ++pass) {
                 int count = 0;
-                for (int i = 0; i < voices; ++i)
-                    if (steps[i] > pass) group[count++] = slots_[static_cast<size_t>(i)].engine.get();
-                Engine::stepTogether(group, count);
+                unsigned mask = 0;
+                for (int i = 0; i < voices; ++i) {
+                    if (steps[i] <= pass) continue;
+                    const Slot& s = slots_[static_cast<size_t>(i)];
+                    // A note started in mono stays on the scalar path: mono is a plain Engine, bit for bit.
+                    if (lanesOn && !s.raw && s.engine->laneReady()) {
+                        if (checked) s.engine->laneCheckPrepare();
+                        else s.engine->lanePrepare();
+                        mask |= 1u << i;
+                    } else {
+                        group[count++] = s.engine.get();
+                    }
+                }
+                if (mask != 0) {
+                    kernel_(*lanes_, mask);
+                    for (int i = 0; i < voices; ++i) {
+                        if (!((mask >> i) & 1u)) continue;
+                        Engine& e = *slots_[static_cast<size_t>(i)].engine;
+                        if (checked) laneResidual_ = std::max(laneResidual_, double(e.laneChecked()));
+                        else e.laneStepped();
+                    }
+                }
+                if (count > 0) Engine::stepTogether(group, count);
             }
             for (int i = 0; i < voices; ++i) {
                 if (!open[i] || !running[i]) continue;
@@ -513,8 +522,8 @@ void PolyEngine::process(float* left, float* right, int numSamples) {
     for (int off = 0; off < numSamples; off += maxBlock_) {
         const int n = std::min(maxBlock_, numSamples - off);
         if (off > 0) shareSteps();  // releases and fades that ended in the last chunk
-        if (fused_) renderMixFused(left + off, right + off, n);
-        else renderMix(left + off, right + off, n);
+        if (stepping_ == Stepping::PerVoice) renderMix(left + off, right + off, n);
+        else renderMixFused(left + off, right + off, n);
     }
 }
 
@@ -551,7 +560,36 @@ int PolyEngine::maxVoices() const { return static_cast<int>(slots_.size()); }
 const Engine& PolyEngine::voice(int index) const {
     return *slots_[static_cast<size_t>(std::clamp(index, 0, maxVoices() - 1))].engine;
 }
-void PolyEngine::setFusedStepping(bool fused) { fused_ = fused; }
+void PolyEngine::setStepping(Stepping stepping) {
+    stepping_ = stepping;
+    laneResidual_ = 0.0;
+}
+double PolyEngine::laneCheckResidual() const { return laneResidual_; }
+Stepping PolyEngine::stepping() const { return stepping_; }
+
+bool PolyEngine::laneIsaAvailable(LaneIsa isa) { return lanes::available(isa); }
+LaneIsa PolyEngine::bestLaneIsa() { return lanes::best(); }
+
+bool PolyEngine::setLaneIsa(LaneIsa isa) {
+    const auto k = lanes::kernel(isa);
+    if (k == nullptr) return false;
+    kernel_ = k;
+    laneIsa_ = isa;
+    return true;
+}
+
+LaneIsa PolyEngine::laneIsa() const { return laneIsa_; }
+
+int PolyEngine::passBudgetFor(LaneIsa isa) {
+    return isa == LaneIsa::Avx512 || isa == LaneIsa::Avx2 ? kPassBudgetFma : kPassBudgetBase;
+}
+
+void PolyEngine::setPassBudget(int passes) {
+    passBudget_ = std::clamp(passes, 1, kMaxSubsteps);
+    shareSteps();
+}
+
+int PolyEngine::passBudget() const { return passBudget_; }
 bool PolyEngine::voiceSounding(int index) const {
     return index >= 0 && index < maxVoices() && sounding(slots_[static_cast<size_t>(index)]);
 }

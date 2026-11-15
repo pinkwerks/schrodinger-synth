@@ -11,8 +11,9 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 |---|---|
 | `core/include/qs/engine.h` | The engine's interface and contract (units, threading, potentials, mappings) |
 | `core/src/engine.cpp` | Crank-Nicolson solver, analysis, probe and scan read-outs, envelope |
-| `core/include/qs/poly.h`, `core/src/poly.cpp` | `PolyEngine`: up to 8 Engine voices with voice allocation, click-free stealing and a soft-clipped mix, their solver steps fused into one grid sweep under a shared CPU budget; mono mode is a plain Engine |
-| `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, no allocation on the audio path, CPU cost |
+| `core/include/qs/poly.h`, `core/src/poly.cpp` | `PolyEngine`: up to 8 Engine voices with voice allocation, click-free stealing and a soft-clipped mix, stepped side by side in SIMD lanes; mono mode is a plain Engine |
+| `core/src/lanes.h`, `core/src/lanes.cpp` | The lane kernels: one Crank-Nicolson step for up to 8 voices at once, as AVX-512, AVX2, SSE2 or portable code chosen at run time |
+| `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, the lanes against the scalar solver, no allocation on the audio path, CPU cost |
 | `python/reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
 | `python/choir.py`, `tools/choir_filter.cpp` | "Quantum choir": the engine sings a song's lyrics through a formant filter (`uv run --with cmudict python python/choir.py scores/o_holy_night.json out/choir/x.wav harmonic transpose=-12`) |
@@ -37,11 +38,22 @@ cmake -S . -B build-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DQS_BUILD_PLUGIN=O
 ninja -C build-core
 ```
 
+Both build the engine, the plugin and the tools for baseline x86-64 (no `-march`), so they
+run on any x86-64 CPU; `PolyEngine` picks its AVX-512 or AVX2 kernel at run time when the
+CPU has one. The exceptions are the SIMD benchmarks `qs_bench_lanes` (`-march=native`) and
+`qs_bench_lanes_avx2` (`-march=x86-64-v3`). On an x86-64 CPU without AVX2 and FMA, in an
+MSVC build (the AVX kernels need GCC or Clang) and on every other architecture, the lanes
+run 2-lane kernels and every poly Probe voice takes at most 2 solver steps per sample, a
+note played alone included, so high notes in poly mode go flat; mono is not capped
+(`core/include/qs/poly.h`, "CPU budget").
+
 ## Test
 
 ```bash
 build-core/core/qs_tests
 ```
+
+`build-core/core/qs_tests Poly` runs only the tests whose function name contains `Poly`.
 
 After changing the physics in `engine.cpp`, make the same change in `python/reference_cn.py`
 and regenerate its data with `uv run python python/reference_cn.py`.

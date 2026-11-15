@@ -1,12 +1,14 @@
 // Engine tests: reference parity with python/reference_cn.py, conservation, pitch,
 // band-limiting, real-time safety (no allocation) and cost.
-// Run: build/core/qs_tests   (exit code 0 = all passed)
+// Run: build/core/qs_tests [name]   (exit code 0 = all passed; with a name, only the tests whose
+// function name contains it, e.g. "Poly")
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <vector>
@@ -26,6 +28,14 @@ void* operator new(std::size_t n) {
 }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t n, std::align_val_t a) {  // over-aligned types count too
+    if (gArmed.load()) ++gAllocs;
+    const std::size_t al = static_cast<std::size_t>(a);
+    if (void* p = std::aligned_alloc(al, (n + al - 1) / al * al)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
 
 static int gFailures = 0;
 #define CHECK(cond, ...)                                     \
@@ -753,6 +763,65 @@ static void testLeakPacketChange() {
 
 // ---- PolyEngine
 
+// A control tick rebuilds the potential and the coefficients only when the modulation of
+// V or the absorber changed (engine.cpp, VMod): an LFO synced at twice the note on the
+// probe, the scan speed or the gain costs no rebuild. That is exact only if every target
+// that moves V or the absorber is in VMod, and none that does not is: on Probe, an LFO on
+// a target outside both leaves the solver state bit for bit that of the same note without
+// it, and an LFO on any other target changes it on at least one patch.
+static void testLfoRebuildSkip() {
+    std::printf("LFO targets: which ones move the solver state (the control tick's rebuild skip)\n");
+    auto render = [](qs::Params p, int target, std::vector<qs::cplx>& psi) {
+        if (target >= 0) {
+            p.lfoTarget = static_cast<qs::LfoTarget>(target);
+            p.lfoAmount = 0.5;
+            p.lfoSync = true;
+            p.lfoRatio = 2.0;
+        }
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+        e.noteOn(660.0, 1.0f);
+        std::vector<float> l(256), r(256);
+        for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+        psi.assign(e.psi(), e.psi() + e.gridSize());
+    };
+    const qs::LfoTarget neutral[] = {qs::LfoTarget::ProbePos, qs::LfoTarget::ScanSpeed, qs::LfoTarget::Gain};
+    std::vector<qs::cplx> base, mod;
+    bool moves[qs::kLfoTargetCount] = {};
+    bool ok = true;
+    for (const auto& c : ref::kCases) {
+        auto p = paramsFor(c);
+        p.mapping = qs::Mapping::Probe;
+        render(p, -1, base);
+        for (int t = 0; t < qs::kLfoTargetCount; ++t) {
+            render(p, t, mod);
+            const bool same = mod == base;
+            moves[t] = moves[t] || !same;
+            bool isNeutral = false;
+            for (auto n : neutral) isNeutral = isNeutral || static_cast<int>(n) == t;
+            if (isNeutral && !same) {
+                std::printf("  %s: an LFO on target %d moved the state\n", c.name, t);
+                ok = false;
+            }
+        }
+    }
+    int moving = 0;
+    for (int t = 0; t < qs::kLfoTargetCount; ++t) {
+        bool isNeutral = false;
+        for (auto n : neutral) isNeutral = isNeutral || static_cast<int>(n) == t;
+        if (!isNeutral) {
+            moving += moves[t] ? 1 : 0;
+            if (!moves[t]) std::printf("  target %d moved no patch's state\n", t);
+        }
+    }
+    std::printf("  targets that move the state on some patch: %d of %d (the other 3 leave it bit for bit)\n", moving,
+                qs::kLfoTargetCount - 3);
+    CHECK(ok, "an LFO on the probe, the scan speed or the gain changed the solver state");
+    CHECK(moving == qs::kLfoTargetCount - 3, "an LFO on a target that should move V, the absorber or the packet did not");
+}
+
 static double midiHz(int key) { return 440.0 * std::pow(2.0, (key - 69) / 12.0); }
 
 // Mono mode forwards every call to one Engine: both channels must match a plain Engine
@@ -1119,27 +1188,99 @@ static void testPolySnapshotSilent() {
     delete snap;
 }
 
-// The fused path (the default) against every voice rendered on its own by
-// Engine::process (setFusedStepping(false)), fed the same calls. Fused stepping keeps
-// each voice's arithmetic and its process() segments, so the expected difference is
-// exactly 0: anything above rounding would be a segmentation bug, not reordering.
+// The lanes compute the same solve as the scalar sweep with other roundings (qs/poly.h,
+// "Stepping"). Bounds for "within rounding": the output (float, |x| <= 1) and each
+// voice's state relative to its peak |psi|, over a whole run; and one lane step against
+// Engine's scalar step from the same input (Stepping::LanesChecked), relative to its peak.
+static constexpr double kLaneOut = 2.5e-7;
+static constexpr double kLaneState = 1e-8;
+static constexpr double kLaneStep = 1e-13;
+
+// Largest difference between two PolyEngines' voice states: per voice, max |psi_a - psi_b|
+// over the grid relative to the voice's peak |psi_b|, after turning psi_a by the global
+// phase that best matches psi_b. That phase belongs to the solver's gauge: a packet change
+// moves the gauge by the packet's mean energy, which carries rounding, and turns the state
+// by that energy times the simulated time; for a single packet change the read-out turns
+// the same amount back. Repeated packet changes (an LFO on a packet target, which changes
+// the packet at every control tick) feed the rounding back through the next mean energy
+// and the dispersion of Crank-Nicolson, and can amplify it until two roundings of the same
+// patch part by far more than kLaneState, the output too: so the whole-run bounds hold
+// only on the patches measured, and the checked lanes are the test that holds on every
+// patch. `raw` (optional) gets the difference without the turn. psi() fills one shared
+// buffer, so the first is copied before the second is read.
+static double stateDiff(const qs::PolyEngine& a, const qs::PolyEngine& b, double* raw = nullptr) {
+    double worst = 0, worstRaw = 0;
+    std::vector<qs::cplx> pa;
+    for (int i = 0; i < a.maxVoices(); ++i) {
+        const int n = a.voice(i).gridSize();
+        const qs::cplx* qa = a.voice(i).psi();
+        pa.assign(qa, qa + n);
+        const qs::cplx* pb = b.voice(i).psi();
+        qs::cplx dot = 0.0;
+        for (int j = 0; j < n; ++j) dot += std::conj(pa[j]) * pb[j];
+        const qs::cplx turn = std::abs(dot) > 0.0 ? dot / std::abs(dot) : qs::cplx(1.0);
+        double peak = 0, err = 0, errRaw = 0;
+        for (int j = 0; j < n; ++j) {
+            peak = std::max(peak, std::abs(pb[j]));
+            err = std::max(err, std::abs(pa[j] * turn - pb[j]));
+            errRaw = std::max(errRaw, std::abs(pa[j] - pb[j]));
+        }
+        if (peak > 0) {
+            worst = std::max(worst, err / peak);
+            worstRaw = std::max(worstRaw, errRaw / peak);
+        }
+    }
+    if (raw) *raw = worstRaw;
+    return worst;
+}
+
+// Same simulated time on every voice, and norm and energy within `tol` (relative).
+static bool sameClock(const qs::PolyEngine& a, const qs::PolyEngine& b, double tol) {
+    bool same = a.activeVoices() == b.activeVoices();
+    for (int i = 0; i < a.maxVoices(); ++i) {
+        const qs::Engine &x = a.voice(i), &y = b.voice(i);
+        same = same && x.simTime() == y.simTime() && std::abs(x.norm() - y.norm()) <= tol &&
+               std::abs(x.energy() - y.energy()) <= tol * (1.0 + std::abs(y.energy()));
+    }
+    return same;
+}
+
+// The ways of stepping the voices, fed the same calls: the lanes (the default) against the
+// scalar fused sweep, and that against per-voice stepping (Engine::process). Fused
+// stepping keeps each voice's arithmetic and its process() segments, so fused and
+// per-voice must agree exactly: anything above 0 would be a segmentation bug. The lanes
+// must agree with the fused sweep to rounding (kLaneOut, kLaneState) with the same
+// simulated time on every voice, so their segments and substeps are the same too. The
+// checked lanes must equal the fused sweep bit for bit, output and states, with every lane
+// step within kLaneStep of the scalar step: that holds on every patch, where the
+// whole-run state bound does not (see stateDiff), and tests both the kernel and
+// everything around it. All four patches run in Probe (the lanes), and the double well
+// and the barrier box also in Scan (which stays on the fused sweep).
 // Covers mixed substep counts (A2..A5), LFOs on a potential and a packet target, live
 // depth and packetPos moves, steals, a takeover of a releasing voice, a retrigger
 // released while still waiting for its fade, a polyphony drop, a trip through mono,
 // blocks of 1 sample and blocks larger than maxBlock, both mappings and the absorber.
-static void testPolyFused() {
-    std::printf("poly: fused stepping against per-voice stepping (same calls, sample by sample)\n");
-    struct Case { const char* name; int c; qs::Mapping mapping; double leak; bool sync; };
+static void testPolyStepping() {
+    std::printf("poly: lanes against the scalar fused sweep, and that against per-voice stepping (same calls)\n");
+    // stateBound: the lanes' state is held to kLaneState. The barrier-box Probe case is not:
+    // its packet changes at every control tick (LFO 2 on Momentum) amplify any rounding
+    // difference (see stateDiff): the lanes' state parts from the fused sweep's by 8.4e-7
+    // of its peak here, and a build of the scalar sweep that contracts to FMA parts from
+    // the default build by about as much (7.3e-7 at the same point; measured 2026-11-14).
+    // The checked lanes cover every case exactly.
+    struct Case { const char* name; int c; qs::Mapping mapping; double leak; bool sync; bool stateBound; };
     const Case cases[] = {
-        {"harmonic probe", 0, qs::Mapping::Probe, 0.0, false},
-        {"square probe, leak 0.2, synced LFO", 1, qs::Mapping::Probe, 0.2, true},
-        {"double scan", 2, qs::Mapping::Scan, 0.0, false},
-        {"barrier scan, leak 0.2", 3, qs::Mapping::Scan, 0.2, true},
+        {"harmonic probe", 0, qs::Mapping::Probe, 0.0, false, true},
+        {"square probe, leak 0.2, synced LFO", 1, qs::Mapping::Probe, 0.2, true, true},
+        {"double probe", 2, qs::Mapping::Probe, 0.0, false, true},
+        {"barrier probe, leak 0.2, synced LFO", 3, qs::Mapping::Probe, 0.2, true, false},
+        {"double scan", 2, qs::Mapping::Scan, 0.0, false, true},
+        {"barrier scan, leak 0.2, synced LFO", 3, qs::Mapping::Scan, 0.2, true, true},
     };
     const int blocks[] = {37, 256, 1000, 1, 300, 129};
     const int keys[8] = {45, 50, 55, 60, 64, 69, 74, 81};
     bool allExact = true;
-    double worstAll = 0;
+    double worstFused = 0, worstLane = 0, worstState = 0;
     for (const auto& c : cases) {
         auto p = paramsFor(ref::kCases[c.c]);
         p.mapping = c.mapping;
@@ -1153,17 +1294,20 @@ static void testPolyFused() {
         p.lfo2Amount = 0.2;
         p.lfo2Rate = 0.7;
         const double eRef = ref::kCases[c.c].eRef;
-        qs::PolyEngine fused(8, 256), serial(8, 256);
-        serial.setFusedStepping(false);
-        std::vector<float> l1(1000), r1(1000), l2(1000), r2(1000);
-        double worst = 0, energy = 0;
+        qs::PolyEngine lanes(8, 256), fused(8, 256), serial(8, 256), checked(8, 256);
+        fused.setStepping(qs::Stepping::Fused);
+        serial.setStepping(qs::Stepping::PerVoice);
+        checked.setStepping(qs::Stepping::LanesChecked);
+        std::vector<float> l0(1000), r0(1000), l1(1000), r1(1000), l2(1000), r2(1000), l3(1000), r3(1000);
+        double laneOut = 0, fusedOut = 0, checkedOut = 0, energy = 0, laneState = 0, laneRaw = 0, raw = 0;
+        bool checkedState = true;
         long samples = 0;
         int maxActive = 0;
         for (int b = 0; b < 520; ++b) {
-            auto both = [&](auto&& call) { call(fused); call(serial); };
+            auto all = [&](auto&& call) { call(lanes); call(fused); call(serial); call(checked); };
             switch (b) {
                 case 0:
-                    both([&](qs::PolyEngine& e) {
+                    all([&](qs::PolyEngine& e) {
                         e.prepare(48000.0, 256);
                         e.setPolyphony(8);
                         e.setParams(p);
@@ -1171,75 +1315,101 @@ static void testPolyFused() {
                         for (int k : keys) e.noteOn(k, midiHz(k), 0.9f);
                     });
                     break;
-                case 30: p.depth *= 0.8; both([&](qs::PolyEngine& e) { e.setParams(p); }); break;    // quench
-                case 45: p.packetPos += 1.0; both([&](qs::PolyEngine& e) { e.setParams(p); }); break;  // push
-                case 60: both([&](qs::PolyEngine& e) { e.noteOn(84, midiHz(84), 1.0f); }); break;  // steals 45
-                case 70: both([&](qs::PolyEngine& e) { e.noteOff(50); }); break;
-                case 75: both([&](qs::PolyEngine& e) { e.noteOn(52, midiHz(52), 0.8f); }); break;  // takes 50's voice
+                case 30: p.depth *= 0.8; all([&](qs::PolyEngine& e) { e.setParams(p); }); break;    // quench
+                case 45: p.packetPos += 1.0; all([&](qs::PolyEngine& e) { e.setParams(p); }); break;  // push
+                case 60: all([&](qs::PolyEngine& e) { e.noteOn(84, midiHz(84), 1.0f); }); break;  // steals 45
+                case 70: all([&](qs::PolyEngine& e) { e.noteOff(50); }); break;
+                case 75: all([&](qs::PolyEngine& e) { e.noteOn(52, midiHz(52), 0.8f); }); break;  // takes 50's voice
                 case 90:
-                    both([&](qs::PolyEngine& e) {
+                    all([&](qs::PolyEngine& e) {
                         e.noteOn(60, midiHz(60), 1.0f);  // retrigger,
                         e.noteOff(60);                   // released while waiting for its fade
                     });
                     break;
-                case 120: both([&](qs::PolyEngine& e) { e.setPolyphony(5); }); break;
-                case 140: both([&](qs::PolyEngine& e) { e.noteOn(47, midiHz(47), 1.0f); e.noteOn(57, midiHz(57), 0.6f); }); break;
-                case 200: both([&](qs::PolyEngine& e) { e.allNotesOff(); }); break;
-                case 230: both([&](qs::PolyEngine& e) { for (int k : {48, 55, 67}) e.noteOn(k, midiHz(k), 1.0f); }); break;
-                case 280: both([&](qs::PolyEngine& e) { e.setPolyphony(1); e.noteOn(62, midiHz(62), 1.0f); }); break;
-                case 300: both([&](qs::PolyEngine& e) { e.setPitch(midiHz(64)); }); break;
+                case 120: all([&](qs::PolyEngine& e) { e.setPolyphony(5); }); break;
+                case 140: all([&](qs::PolyEngine& e) { e.noteOn(47, midiHz(47), 1.0f); e.noteOn(57, midiHz(57), 0.6f); }); break;
+                case 200: all([&](qs::PolyEngine& e) { e.allNotesOff(); }); break;
+                case 230: all([&](qs::PolyEngine& e) { for (int k : {48, 55, 67}) e.noteOn(k, midiHz(k), 1.0f); }); break;
+                case 280: all([&](qs::PolyEngine& e) { e.setPolyphony(1); e.noteOn(62, midiHz(62), 1.0f); }); break;
+                case 300: all([&](qs::PolyEngine& e) { e.setPitch(midiHz(64)); }); break;
                 case 330:
-                    both([&](qs::PolyEngine& e) {
+                    all([&](qs::PolyEngine& e) {
                         e.setPolyphony(8);
                         for (int k : {45, 57, 64, 76}) e.noteOn(k, midiHz(k), 1.0f);
                     });
                     break;
-                case 380: p.lfoAmount = 0.6; p.depth /= 0.8; both([&](qs::PolyEngine& e) { e.setParams(p); }); break;
-                case 450: both([&](qs::PolyEngine& e) { e.allNotesOff(); }); break;
+                case 380: p.lfoAmount = 0.6; p.depth /= 0.8; all([&](qs::PolyEngine& e) { e.setParams(p); }); break;
+                case 450: all([&](qs::PolyEngine& e) { e.allNotesOff(); }); break;
             }
             const int n = blocks[b % 6];
+            lanes.process(l0.data(), r0.data(), n);
             fused.process(l1.data(), r1.data(), n);
             serial.process(l2.data(), r2.data(), n);
+            checked.process(l3.data(), r3.data(), n);
             for (int k = 0; k < n; ++k) {
-                worst = std::max({worst, double(std::abs(l1[k] - l2[k])), double(std::abs(r1[k] - r2[k]))});
+                laneOut = std::max({laneOut, double(std::abs(l0[k] - l1[k])), double(std::abs(r0[k] - r1[k]))});
+                fusedOut = std::max({fusedOut, double(std::abs(l1[k] - l2[k])), double(std::abs(r1[k] - r2[k]))});
+                checkedOut = std::max({checkedOut, double(std::abs(l3[k] - l1[k])), double(std::abs(r3[k] - r1[k]))});
                 energy += double(l2[k]) * l2[k] + double(r2[k]) * r2[k];
             }
             samples += n;
             maxActive = std::max(maxActive, serial.activeVoices());
+            if (b % 40 == 39) {  // reads the lanes mid-note
+                laneState = std::max(laneState, stateDiff(lanes, fused, &raw));
+                laneRaw = std::max(laneRaw, raw);
+                checkedState = checkedState && stateDiff(checked, fused, &raw) == 0.0 && raw == 0.0;
+            }
         }
-        bool sameState = fused.activeVoices() == serial.activeVoices();
+        laneState = std::max(laneState, stateDiff(lanes, fused, &raw));
+        laneRaw = std::max(laneRaw, raw);
+        checkedState = checkedState && stateDiff(checked, fused, &raw) == 0.0 && raw == 0.0 &&
+                       sameClock(checked, fused, 0.0);
+        const double residual = checked.laneCheckResidual();
+        const bool fusedSame = sameClock(fused, serial, 1e-9), laneSame = sameClock(lanes, fused, 1e-9);
         bool exactState = true;
-        for (int i = 0; i < 8; ++i) {
-            const qs::Engine &a = fused.voice(i), &b = serial.voice(i);
-            sameState = sameState && a.simTime() == b.simTime() && std::abs(a.norm() - b.norm()) < 1e-9 &&
-                        std::abs(a.energy() - b.energy()) < 1e-9 * (1.0 + std::abs(b.energy()));
-            exactState = exactState && a.norm() == b.norm() && a.energy() == b.energy();
-        }
+        for (int i = 0; i < 8; ++i)
+            exactState = exactState && fused.voice(i).norm() == serial.voice(i).norm() &&
+                         fused.voice(i).energy() == serial.voice(i).energy();
         const double rms = std::sqrt(energy / (2.0 * samples));
-        std::printf("  %-36s %.2f s, up to %d voices, RMS %.3f: max |fused - per-voice| = %.3g, same voice state: %s\n",
-                    c.name, samples / 48000.0, maxActive, rms, worst, sameState ? "yes" : "NO");
-        CHECK(worst < 1e-6 && sameState, "%s: fused stepping differs from per-voice stepping by %.3g", c.name, worst);
+        std::printf("  %-36s %.2f s, up to %d voices, RMS %.3f: fused - per-voice %.3g (states %s); "
+                    "lanes - fused %.3g, state %.2g (%.2g in the gauge; clock %s)%s; checked lanes - fused %.3g "
+                    "(states %s), one lane step within %.2g of the scalar step\n",
+                    c.name, samples / 48000.0, maxActive, rms, fusedOut, exactState ? "equal" : "DIFFER", laneOut, laneState,
+                    laneRaw, laneSame ? "same" : "DIFFERS", c.stateBound ? "" : " (state not bounded)", checkedOut,
+                    checkedState ? "equal" : "DIFFER", residual);
+        CHECK(fusedOut < 1e-6 && fusedSame, "%s: fused stepping differs from per-voice stepping by %.3g", c.name, fusedOut);
+        CHECK(laneOut < kLaneOut && (laneState < kLaneState || !c.stateBound) && laneSame,
+              "%s: lanes differ from the fused sweep by %.3g (output), %.3g (state)", c.name, laneOut, laneState);
+        CHECK(checkedOut == 0.0 && checkedState && residual < kLaneStep,
+              "%s: checked lanes differ from the fused sweep by %.3g (states %s), one lane step by %.3g", c.name,
+              checkedOut, checkedState ? "equal" : "differ", residual);
+        CHECK(c.mapping == qs::Mapping::Scan || residual > 0.0, "%s: no lane step was checked", c.name);
         CHECK(rms > 0.02 && maxActive == 8, "%s: too quiet or too few voices for the comparison to mean anything", c.name);
-        allExact = allExact && worst == 0.0 && exactState;
-        worstAll = std::max(worstAll, worst);
+        allExact = allExact && fusedOut == 0.0 && exactState;
+        worstFused = std::max(worstFused, fusedOut);
+        worstLane = std::max(worstLane, laneOut);
+        worstState = std::max(worstState, laneState);
     }
     // Two notes released while waiting for their fades, whose fades end in the same chunk
     // with the lower slot ending later: per-voice rendering numbers their releases in slot
-    // order, so the next steal ("the voice releasing longest") takes slot 1. The fused
-    // path must number them the same way, although slot 3 starts first.
+    // order, so the next steal ("the voice releasing longest") takes slot 1. The lanes and
+    // the fused sweep must number them the same way, although slot 3 starts first.
     {
         const auto p = paramsFor(ref::kCases[0]);
-        qs::PolyEngine fused, serial;
-        serial.setFusedStepping(false);
-        std::vector<float> l1(256), r1(256), l2(256), r2(256);
-        double worst = 0;
-        auto both = [&](auto&& call) { call(fused); call(serial); };
+        qs::PolyEngine lanes, fused, serial;
+        fused.setStepping(qs::Stepping::Fused);
+        serial.setStepping(qs::Stepping::PerVoice);
+        std::vector<float> l0(256), r0(256), l1(256), r1(256), l2(256), r2(256);
+        double worst = 0, lane = 0;
+        auto all = [&](auto&& call) { call(lanes); call(fused); call(serial); };
         auto run = [&](int n) {
+            lanes.process(l0.data(), r0.data(), n);
             fused.process(l1.data(), r1.data(), n);
             serial.process(l2.data(), r2.data(), n);
             worst = std::max({worst, maxDiff(l1, l2, n), maxDiff(r1, r2, n)});
+            lane = std::max({lane, maxDiff(l0, l1, n), maxDiff(r0, r1, n)});
         };
-        both([&](qs::PolyEngine& e) {
+        all([&](qs::PolyEngine& e) {
             e.prepare(48000.0, 256);
             e.setPolyphony(8);
             e.setParams(p);
@@ -1248,112 +1418,161 @@ static void testPolyFused() {
         });
         run(256);
         run(256);
-        both([&](qs::PolyEngine& e) { e.noteOn(keys[3], midiHz(keys[3]), 1.0f); });  // slot 3 starts its fade
+        all([&](qs::PolyEngine& e) { e.noteOn(keys[3], midiHz(keys[3]), 1.0f); });  // slot 3 starts its fade
         run(100);
-        both([&](qs::PolyEngine& e) { e.noteOn(keys[1], midiHz(keys[1]), 1.0f); e.noteOff(keys[3]); });
+        all([&](qs::PolyEngine& e) { e.noteOn(keys[1], midiHz(keys[1]), 1.0f); e.noteOff(keys[3]); });
         run(130);
-        both([&](qs::PolyEngine& e) { e.noteOff(keys[1]); });
+        all([&](qs::PolyEngine& e) { e.noteOff(keys[1]); });
         run(256);  // slot 3's fade ends at sample 10 of this chunk, slot 1's at 110
         run(256);  // both deferred noteOffs (100 and 130 samples) land here: both releasing
         const double before1 = serial.voice(1).simTime(), before3 = serial.voice(3).simTime();
-        both([&](qs::PolyEngine& e) { e.noteOn(90, midiHz(90), 1.0f); });  // takes the voice released first
+        all([&](qs::PolyEngine& e) { e.noteOn(90, midiHz(90), 1.0f); });  // takes the voice released first
         run(241);  // the steal's fade (240 samples) and one sample of the new note
         const bool slot1 = serial.voice(1).simTime() < before1 && serial.voice(3).simTime() > before3;
+        const bool laneSlot1 = lanes.voice(1).simTime() == serial.voice(1).simTime() &&
+                               lanes.voice(3).simTime() == serial.voice(3).simTime();
         for (int b = 0; b < 8; ++b) run(256);
-        std::printf("  two deferred releases ending in one chunk, then a steal: %s taken, max diff %.3g\n",
-                    slot1 ? "slot 1" : "NOT slot 1", worst);
+        std::printf("  two deferred releases ending in one chunk, then a steal: %s taken (lanes: %s), "
+                    "fused - per-voice %.3g, lanes - fused %.3g\n",
+                    slot1 ? "slot 1" : "NOT slot 1", laneSlot1 ? "the same" : "NOT the same", worst, lane);
         CHECK(slot1, "the steal did not take slot 1: the scenario does not test the release order");
+        CHECK(laneSlot1, "the lanes took another voice for the steal");
         CHECK(worst < 1e-6, "fused release order differs from per-voice rendering by %.3g", worst);
+        CHECK(lane < kLaneOut, "lane release order differs from the fused sweep by %.3g", lane);
         allExact = allExact && worst == 0.0;
-        worstAll = std::max(worstAll, worst);
+        worstFused = std::max(worstFused, worst);
+        worstLane = std::max(worstLane, lane);
     }
-    std::printf("  output and voice states bit-identical in every case: %s (largest output difference %.3g)\n",
-                allExact ? "yes" : "no", worstAll);
+    std::printf("  fused and per-voice bit-identical in every case: %s (largest difference %.3g); "
+                "lanes within %.3g of the fused output, %.2g of its states\n",
+                allExact ? "yes" : "no", worstFused, worstLane, worstState);
 }
 
-// The solver passes of one sample, priced as qs/poly.h "CPU budget" prices them: a pass
-// that steps g voices costs max(g, 2).
-static int polyStepCost(const qs::PolyEngine& pe) {
-    int cost = 0;
-    for (int pass = 1; pass <= qs::kMaxSubsteps; ++pass) {
-        int g = 0;
-        for (int i = 0; i < pe.maxVoices(); ++i) g += pe.voiceSounding(i) && pe.voice(i).substeps() >= pass;
-        if (g > 0) cost += std::max(g, 2);
+// A voice's state moves between its lane and the Engine's own arrays whenever something
+// other than the lane kernel needs it. One PolyEngine switches its stepping every 10
+// blocks (lanes, fused, per-voice, lanes, ...), reads voice states between blocks (psi,
+// energy, snapshot), and its held notes change mapping (Probe -> Scan -> Probe) and get
+// pushed by an LFO on PacketPos at every control tick. It must stay within rounding of a
+// PolyEngine stepping per voice throughout: a lost or stale hand-off would show at the
+// level of the signal (about 0.1), not 1e-7.
+static void testPolyHandOff() {
+    std::printf("poly: the state moves between the lanes and the scalar path (stepping switched every 10 blocks)\n");
+    auto p = paramsFor(ref::kCases[2]);
+    p.lfoTarget = qs::LfoTarget::PacketPos;
+    p.lfoAmount = 0.15;
+    p.lfoRate = 1.3;
+    const double eRef = ref::kCases[2].eRef;
+    qs::PolyEngine mixed, serial;
+    serial.setStepping(qs::Stepping::PerVoice);
+    auto* snap = new qs::Snapshot;
+    for (auto* e : {&mixed, &serial}) {
+        e->prepare(48000.0, 256);
+        e->setPolyphony(8);
+        e->setParams(p);
+        e->setReferenceEnergy(eRef);
+        for (int k : {45, 52, 57, 64, 69, 76}) e->noteOn(k, midiHz(k), 1.0f);  // lanes 6 and 7 stay free
     }
-    return cost;
+    const qs::Stepping modes[3] = {qs::Stepping::Lanes, qs::Stepping::Fused, qs::Stepping::PerVoice};
+    std::vector<float> l1(256), r1(256), l2(256), r2(256);
+    double worst = 0, sig = 0;
+    for (int b = 0; b < 300; ++b) {
+        if (b % 10 == 0) mixed.setStepping(modes[(b / 10) % 3]);
+        if (b == 100 || b == 160) {
+            p.mapping = b == 100 ? qs::Mapping::Scan : qs::Mapping::Probe;
+            mixed.setParams(p);
+            serial.setParams(p);
+        }
+        if (b == 200) { mixed.noteOn(81, midiHz(81), 1.0f); serial.noteOn(81, midiHz(81), 1.0f); }
+        if (b == 250) { mixed.allNotesOff(); serial.allNotesOff(); }
+        mixed.process(l1.data(), r1.data(), 256);
+        serial.process(l2.data(), r2.data(), 256);
+        worst = std::max({worst, maxDiff(l1, l2, 256), maxDiff(r1, r2, 256)});
+        for (int k = 0; k < 256; ++k) sig = std::max(sig, double(std::abs(l2[k])));
+        (void)mixed.voice(b % 8).energy();  // copies that voice's state out of its lane
+        if (b % 7 == 0) mixed.snapshot(*snap);
+    }
+    const double state = stateDiff(mixed, serial);
+    std::printf("  max |mixed - per-voice| %.3g (signal peak %.3f), state %.2g\n", worst, sig, state);
+    CHECK(worst < kLaneOut && state < kLaneState, "the hand-off between lanes and scalar path lost the state (%.3g, %.3g)",
+          worst, state);
+    CHECK(sig > 0.05, "too quiet for the comparison to mean anything");
+    delete snap;
 }
 
-// A held 8-note chord C5..E7 (Probe) wants about 3 times the budget: the voices share it,
-// the lowest note keeping its need, and the fused path still equals per-voice stepping
-// under the same caps. Once the other notes have been released and finished, the top
-// note, left alone, gets its full need back. Then mono: a note after a capped chord is a
-// plain Engine again, bit for bit.
+// The CPU budget caps every Probe voice at passBudget() steps per sample, whatever the
+// other voices do. Its default comes from the CPU's best lane kernel; with AVX2 or AVX-512
+// it is kMaxSubsteps and never binds, so a held chord C5..E7 keeps every voice's need.
+// Forced to 2, every voice takes min(need, 2), a held voice keeps its steps while the
+// other notes come and go, the lanes stay within rounding of per-voice stepping under the
+// same caps, and a mono note after the capped chord is a plain Engine, bit for bit.
 static void testPolyBudget() {
     std::printf("poly: CPU budget, held 8-note chord C5..E7 (probe)\n");
     const auto p = paramsFor(ref::kCases[0]);
     const int keys[8] = {72, 76, 79, 84, 88, 91, 96, 100};
-    qs::PolyEngine fused, serial;
-    serial.setFusedStepping(false);
-    for (auto* e : {&fused, &serial}) {
-        e->prepare(48000.0, 256);
-        e->setPolyphony(8);
-        e->setParams(p);
-        e->setReferenceEnergy(ref::kCases[0].eRef);
-        for (int k : keys) e->noteOn(k, midiHz(k), 1.0f);
-    }
     std::vector<float> l1(256), r1(256), l2(256), r2(256);
-    int worstCost = 0, needCost = 0, alone = 0, aloneNeed = 0;
-    bool lowestKept = false;
-    double worst = 0;
-    for (int b = 0; b < 160; ++b) {
-        if (b == 100)
-            for (int i = 0; i < 7; ++i) { fused.noteOff(keys[i]); serial.noteOff(keys[i]); }
-        fused.process(l1.data(), r1.data(), 256);
-        serial.process(l2.data(), r2.data(), 256);
-        worst = std::max({worst, maxDiff(l1, l2, 256), maxDiff(r1, r2, 256)});
-        worstCost = std::max({worstCost, polyStepCost(fused), polyStepCost(serial)});
-        if (b == 50) {
-            int need[8];
-            for (int i = 0; i < 8; ++i) need[i] = fused.voice(i).substepNeed();
-            int c = 0;
-            for (int pass = 1; pass <= qs::kMaxSubsteps; ++pass) {
-                int g = 0;
-                for (int i = 0; i < 8; ++i) g += need[i] >= pass;
-                if (g > 0) c += std::max(g, 2);
-            }
-            needCost = c;
-            lowestKept = fused.voice(0).substeps() == need[0];
-            std::printf("  held: need");
-            for (int i = 0; i < 8; ++i) std::printf(" %d", need[i]);
-            std::printf(" (cost %d), substeps", c);
-            for (int i = 0; i < 8; ++i) std::printf(" %d", fused.voice(i).substeps());
-            std::printf(" (cost %d, budget %d)\n", polyStepCost(fused), qs::kPolyStepBudget);
+    auto start = [&](qs::PolyEngine& e) {
+        e.prepare(48000.0, 256);
+        e.setPolyphony(8);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        for (int k : keys) e.noteOn(k, midiHz(k), 1.0f);
+    };
+    {
+        qs::PolyEngine pe;
+        start(pe);
+        for (int b = 0; b < 40; ++b) pe.process(l1.data(), r1.data(), 256);
+        const int budget = pe.passBudget();
+        bool kept = true;
+        std::printf("  default budget %d passes (best lane kernel %d): need", budget, static_cast<int>(qs::PolyEngine::bestLaneIsa()));
+        for (int i = 0; i < 8; ++i) std::printf(" %d", pe.voice(i).substepNeed());
+        std::printf(", substeps");
+        for (int i = 0; i < 8; ++i) {
+            std::printf(" %d", pe.voice(i).substeps());
+            kept = kept && pe.voice(i).substeps() == std::min(pe.voice(i).substepNeed(), budget);
         }
+        std::printf("\n");
+        CHECK(budget == qs::PolyEngine::passBudgetFor(qs::PolyEngine::bestLaneIsa()), "default budget %d", budget);
+        CHECK(kept, "a voice does not take min(need, budget) steps");
+        CHECK(pe.voice(7).substepNeed() == qs::kMaxSubsteps, "the top note does not want the most steps: the case means nothing");
     }
-    alone = fused.voice(7).substeps();
-    aloneNeed = fused.voice(7).substepNeed();
-    std::printf("  highest cost over the run %d; top note alone after the release: %d of %d steps; "
-                "max |fused - per-voice| %.3g\n", worstCost, alone, aloneNeed, worst);
-    CHECK(needCost > qs::kPolyStepBudget, "the chord fits the budget uncapped (cost %d): the test means nothing", needCost);
-    CHECK(worstCost <= qs::kPolyStepBudget, "the voices' solver passes cost %d, over the budget %d", worstCost, qs::kPolyStepBudget);
-    CHECK(lowestKept, "the lowest note did not keep its need");
-    CHECK(fused.activeVoices() == 1 && alone == aloneNeed && alone == qs::kMaxSubsteps,
-          "the note left alone did not get its steps back (%d of %d)", alone, aloneNeed);
-    CHECK(worst < 1e-6, "fused stepping differs from per-voice stepping under the budget by %.3g", worst);
+    {
+        qs::PolyEngine lanes, serial;
+        serial.setStepping(qs::Stepping::PerVoice);
+        for (auto* e : {&lanes, &serial}) {
+            start(*e);
+            e->setPassBudget(2);
+        }
+        double worst = 0;
+        bool capped = true, steady = true;
+        for (int b = 0; b < 160; ++b) {
+            if (b == 60)  // release the inner six notes; the outer two keep sounding
+                for (int i = 1; i < 7; ++i) { lanes.noteOff(keys[i]); serial.noteOff(keys[i]); }
+            if (b == 120) { lanes.noteOn(60, midiHz(60), 1.0f); serial.noteOn(60, midiHz(60), 1.0f); }
+            lanes.process(l1.data(), r1.data(), 256);
+            serial.process(l2.data(), r2.data(), 256);
+            worst = std::max({worst, maxDiff(l1, l2, 256), maxDiff(r1, r2, 256)});
+            if (b == 40)
+                for (int i = 0; i < 8; ++i)
+                    capped = capped && lanes.voice(i).substeps() == std::min(lanes.voice(i).substepNeed(), 2);
+            if (b >= 40) steady = steady && lanes.voice(0).substeps() == 2 && lanes.voice(7).substeps() == 2;
+        }
+        std::printf("  budget forced to 2: every voice min(need, 2): %s; C5 and E7 keep 2 steps while the others "
+                    "release and a new note starts: %s; max |lanes - per-voice| %.3g\n",
+                    capped ? "yes" : "NO", steady ? "yes" : "NO", worst);
+        CHECK(capped && steady, "the caps depend on other voices or exceed the budget");
+        CHECK(worst < kLaneOut, "lanes differ from per-voice stepping under the budget by %.3g", worst);
+    }
     // Mono over a capped chord: setPolyphony(1) while the chord holds, and a mono note at
     // once, which waits on voice 0's fade (240 samples) and starts there. From then on it
     // is a plain Engine started at that sample, uncapped.
     {
         qs::PolyEngine pe;
         qs::Engine e;
-        pe.prepare(48000.0, 256);
+        start(pe);
+        pe.setPassBudget(1);
         e.prepare(48000.0, 256);
-        pe.setPolyphony(8);
-        pe.setParams(p);
-        pe.setReferenceEnergy(ref::kCases[0].eRef);
         e.setParams(p);
         e.setReferenceEnergy(ref::kCases[0].eRef);
-        for (int k : keys) pe.noteOn(k, midiHz(k), 1.0f);
         for (int b = 0; b < 20; ++b) pe.process(l1.data(), r1.data(), 256);
         const int capped0 = pe.voice(0).substeps();
         pe.setPolyphony(1);
@@ -1370,63 +1589,388 @@ static void testPolyBudget() {
             e.process(l2.data(), r2.data(), 256);
             for (int k = 0; k < 256; ++k) mismatches += (l1[k] != l2[k]) + (r1[k] != r2[k]);
         }
-        std::printf("  mono note after a capped chord (voice 0 had %d steps): %d steps, %ld samples differ from an Engine\n",
+        std::printf("  mono note after a capped chord (voice 0 had %d step): %d steps, %ld samples differ from an Engine\n",
                     capped0, pe.voice(0).substeps(), mismatches);
-        CHECK(capped0 < qs::kMaxSubsteps, "voice 0 was not capped: the case means nothing");
+        CHECK(capped0 == 1, "voice 0 was not capped: the case means nothing");
         CHECK(mismatches == 0 && pe.voice(0).substeps() == e.substeps(), "the mono note after a capped chord differs from an Engine");
     }
 }
 
+// Hann-windowed DFT magnitude of x at f, as dftMag, with the phasors advanced by rotation
+// instead of a cos and a sin per sample.
+static double dftMagFast(const std::vector<float>& x, double f, double sr) {
+    const size_t n = x.size();
+    const double w = 2 * M_PI * f / sr, wh = 2 * M_PI / (n - 1);
+    const double stepC = std::cos(w), stepS = -std::sin(w), winC = std::cos(wh), winS = std::sin(wh);
+    double cr = 1, ci = 0, hr = 1, hi = 0, re = 0, im = 0;
+    for (size_t k = 0; k < n; ++k) {
+        const double v = x[k] * (0.5 - 0.5 * hr);
+        re += v * cr;
+        im += v * ci;
+        const double c = cr * stepC - ci * stepS;
+        ci = cr * stepS + ci * stepC;
+        cr = c;
+        const double h = hr * winC - hi * winS;
+        hi = hr * winS + hi * winC;
+        hr = h;
+    }
+    return std::hypot(re, im);
+}
+
+// Frequency of the strongest component of x within +-5% of `guess`: the DFT magnitude
+// scanned in 0.5 Hz steps, then refined by golden section to 0.001 Hz.
+static double peakHz(const std::vector<float>& x, double guess, double sr) {
+    double best = guess, top = -1;
+    for (double f = 0.95 * guess; f <= 1.05 * guess; f += 0.5) {
+        const double m = dftMagFast(x, f, sr);
+        if (m > top) { top = m; best = f; }
+    }
+    double a = best - 0.5, b = best + 0.5;
+    const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+    while (b - a > 1e-3) {
+        const double c = b - g * (b - a), d = a + g * (b - a);
+        if (dftMagFast(x, c, sr) > dftMagFast(x, d, sr)) b = d;
+        else a = c;
+    }
+    return 0.5 * (a + b);
+}
+
+// Pitch of every voice of a held chord C5..E7 in the lanes against the same note played
+// by a lone Engine at its full substep need (the uncapped scalar path). Harmonic well,
+// Probe; |psi|^2 at the probe point oscillates at the level spacing, which is the note, so
+// its peak frequency over 0.5 s (after 0.1 s) is the voice's pitch, read from each voice's
+// own state. The same measurement with the budget forced to 2 passes must find the top
+// notes flat, or it could not see a detuning at all.
+static void testPolyLanePitch() {
+    std::printf("poly: pitch of every voice of a chord C5..E7 in the lanes, against each note alone\n");
+    const auto p = paramsFor(ref::kCases[0]);
+    const double eRef = ref::kCases[0].eRef;
+    const int keys[8] = {72, 76, 79, 84, 88, 91, 96, 100};
+    const int skip = 4800, total = 24000;
+    auto probeIndex = [&](const qs::Engine& e) {
+        const double* x = e.x();
+        return static_cast<int>(std::lround((p.probePos - x[0]) / (x[1] - x[0])));
+    };
+    // |psi(x_probe)|^2 of every voice of a PolyEngine, sample by sample
+    auto chord = [&](int budget, std::vector<std::vector<float>>& out, int* steps) {
+        qs::PolyEngine pe;
+        pe.prepare(48000.0, 256);
+        pe.setPolyphony(8);
+        pe.setParams(p);
+        pe.setReferenceEnergy(eRef);
+        pe.setPassBudget(budget);
+        for (int k : keys) pe.noteOn(k, midiHz(k), 1.0f);
+        float l = 0, r = 0;
+        out.assign(8, std::vector<float>(total));
+        for (int k = 0; k < skip + total; ++k) {
+            pe.process(&l, &r, 1);
+            if (k < skip) continue;
+            for (int i = 0; i < 8; ++i) out[i][k - skip] = static_cast<float>(std::norm(pe.voice(i).psi()[probeIndex(pe.voice(i))]));
+        }
+        for (int i = 0; i < 8; ++i) steps[i] = pe.voice(i).substeps();
+    };
+    std::vector<std::vector<float>> lane, capped;
+    int laneSteps[8], cappedSteps[8];
+    chord(qs::kMaxSubsteps, lane, laneSteps);
+    chord(2, capped, cappedSteps);
+    double worst = 0, topCapped = 0;
+    std::printf("  %-5s %9s %6s %10s %10s %6s %10s\n", "note", "alone Hz", "steps", "lanes", "cents", "capped", "cents");
+    for (int i = 0; i < 8; ++i) {
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(eRef);
+        e.noteOn(midiHz(keys[i]), 1.0f);
+        std::vector<float> alone(total), l(1), r(1);
+        for (int k = 0; k < skip + total; ++k) {
+            e.process(l.data(), r.data(), 1);
+            if (k >= skip) alone[k - skip] = static_cast<float>(std::norm(e.psi()[probeIndex(e)]));
+        }
+        const double f0 = peakHz(alone, midiHz(keys[i]), 48000.0);
+        const double f1 = peakHz(lane[i], f0, 48000.0), f2 = peakHz(capped[i], f0, 48000.0);
+        const double c1 = 1200.0 * std::log2(f1 / f0), c2 = 1200.0 * std::log2(f2 / f0);
+        std::printf("  %-5d %9.2f %6d %10.3f %+10.4f %6d %+10.1f\n", keys[i], f0, e.substeps(), f1, c1, cappedSteps[i], c2);
+        CHECK(laneSteps[i] == e.substeps(), "voice %d takes %d steps in the lanes, %d alone", i, laneSteps[i], e.substeps());
+        worst = std::max(worst, std::abs(c1));
+        if (i == 7) topCapped = c2;
+    }
+    std::printf("  largest lane detuning %.4f cents; the top note capped at 2 passes: %+.1f cents\n", worst, topCapped);
+    CHECK(worst < 1.0, "a voice in the lanes is %.3f cents away from the note alone", worst);
+    CHECK(topCapped < -10.0, "the capped top note is not flat (%.1f cents): the measurement cannot see a detuning", topCapped);
+}
+
+// A voice that needs fewer passes than another sits out the later ones (its lane masked),
+// so a held note's own arithmetic never depends on the other keys (qs/poly.h, "Stepping").
+// One PolyEngine holds A4 (2 passes) while it also gets a C7 (6 passes: the A4 sits out 4
+// of them), then six more notes (all 8 lanes step: the unmasked kernel), releases and a
+// retrigger; another holds the same A4 alone. Same calls otherwise, uneven blocks, an LFO
+// on depth (coefficients rebuilt at every control tick). The A4's state, clock and steps
+// must be bit-identical at every checkpoint: on the best kernel at its default budget, and
+// on Sse2 at the full budget (masked 2-lane vectors) and at its own budget (C7 capped).
+static void testPolyLaneIndependence() {
+    std::printf("poly: a held note in the lanes is bit-identical whatever the other keys do\n");
+    auto p = paramsFor(ref::kCases[0]);
+    p.lfoTarget = qs::LfoTarget::Depth;
+    p.lfoAmount = 0.2;
+    p.lfoRate = 2.0;
+    const double eRef = ref::kCases[0].eRef;
+    struct Config { const char* name; qs::LaneIsa isa; int budget; };
+    const qs::LaneIsa best = qs::PolyEngine::bestLaneIsa();
+    const Config configs[] = {
+        {"best kernel, default budget", best, qs::PolyEngine::passBudgetFor(best)},
+        {"sse2, budget 6", qs::LaneIsa::Sse2, qs::kMaxSubsteps},
+        {"sse2, default budget", qs::LaneIsa::Sse2, qs::PolyEngine::passBudgetFor(qs::LaneIsa::Sse2)},
+    };
+    std::vector<float> l(256), r(256);
+    std::vector<qs::cplx> held;
+    for (const auto& c : configs) {
+        if (!qs::PolyEngine::laneIsaAvailable(c.isa)) continue;
+        qs::PolyEngine busy, alone;
+        for (auto* e : {&busy, &alone}) {
+            e->prepare(48000.0, 256);
+            e->setLaneIsa(c.isa);
+            e->setPassBudget(c.budget);
+            e->setPolyphony(8);
+            e->setParams(p);
+            e->setReferenceEnergy(eRef);
+            e->noteOn(69, midiHz(69), 1.0f);  // slot 0 in both
+        }
+        bool same = true;
+        int checks = 0, mostOther = 0, mostVoices = 0;
+        for (int b = 0; b < 240; ++b) {
+            if (b == 10) busy.noteOn(96, midiHz(96), 1.0f);
+            if (b == 40)
+                for (int k : {72, 79, 84, 88, 91, 100}) busy.noteOn(k, midiHz(k), 0.9f);
+            if (b == 90) busy.noteOff(96);
+            if (b == 110) busy.noteOn(88, midiHz(88), 1.0f);  // retrigger: that voice fades and restarts
+            if (b == 140)
+                for (int k : {72, 79, 84, 88, 91, 100}) busy.noteOff(k);
+            if (b == 200) busy.noteOn(100, midiHz(100), 1.0f);
+            const int n = b % 4 == 0 ? 1 : 256 - 5 * (b % 9);
+            busy.process(l.data(), r.data(), n);
+            alone.process(l.data(), r.data(), n);
+            mostVoices = std::max(mostVoices, busy.activeVoices());
+            for (int i = 1; i < busy.maxVoices(); ++i)
+                if (busy.voiceSounding(i)) mostOther = std::max(mostOther, busy.voice(i).substeps());
+            if (b % 12 == 11) {
+                const qs::Engine &x = busy.voice(0), &y = alone.voice(0);
+                const qs::cplx* qa = x.psi();
+                held.assign(qa, qa + x.gridSize());
+                const qs::cplx* qb = y.psi();
+                bool eq = x.simTime() == y.simTime() && x.substeps() == y.substeps() && x.norm() == y.norm();
+                for (int j = 0; j < x.gridSize(); ++j) eq = eq && held[static_cast<size_t>(j)] == qb[j];
+                same = same && eq;
+                ++checks;
+            }
+        }
+        std::printf("  %-28s A4 at %d steps, others up to %d steps and %d voices: %d checkpoints, bit-identical: %s\n",
+                    c.name, alone.voice(0).substeps(), mostOther, mostVoices, checks, same ? "yes" : "NO");
+        CHECK(same, "%s: the held note depends on the other keys", c.name);
+        CHECK(mostVoices == 8, "%s: the full-vector case (8 voices) was not reached", c.name);
+        CHECK(mostOther > alone.voice(0).substeps() || c.budget <= alone.voice(0).substeps(),
+              "%s: no other voice took more passes than the held one: masking was not exercised", c.name);
+    }
+}
+
+// The lanes are unitary. 8 voices A2..E7 (1 to 6 steps per sample) held for 2 s on the
+// harmonic well with the absorber on (leak 0.2): the harmonic packet never reaches it, but it
+// latches off the end-of-block renormalise, so the norm shows the kernel's own drift. Against
+// the scalar fused sweep over the same steps.
+static void testPolyLaneNorm() {
+    std::printf("poly: norm and energy drift in the lanes (8 voices, 2 s, renormalise off)\n");
+    auto p = paramsFor(ref::kCases[0]);
+    p.leak = 0.2;
+    p.release = 5.0;
+    const int keys[8] = {45, 52, 60, 67, 76, 84, 93, 100};
+    qs::PolyEngine lanes, fused;
+    fused.setStepping(qs::Stepping::Fused);
+    double e0[2][8];
+    std::vector<float> l(256), r(256);
+    qs::PolyEngine* engines[2] = {&lanes, &fused};
+    for (int w = 0; w < 2; ++w) {
+        qs::PolyEngine& e = *engines[w];
+        e.prepare(48000.0, 256);
+        e.setPolyphony(8);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        for (int k : keys) e.noteOn(k, midiHz(k), 1.0f);
+        e.process(l.data(), r.data(), 256);
+        for (int i = 0; i < 8; ++i) e0[w][i] = e.voice(i).energy();
+    }
+    double norm[2] = {0, 0}, drift[2] = {0, 0};
+    long steps = 0;
+    for (int b = 0; b < 2 * 48000 / 256; ++b) {
+        for (auto* e : engines) e->process(l.data(), r.data(), 256);
+        for (int i = 0; i < 8; ++i) steps += 256 * lanes.voice(i).substeps();
+    }
+    for (int w = 0; w < 2; ++w)
+        for (int i = 0; i < 8; ++i) {
+            norm[w] = std::max(norm[w], std::abs(engines[w]->voice(i).norm() - 1.0));
+            drift[w] = std::max(drift[w], relErr(engines[w]->voice(i).energy(), e0[w][i]));
+        }
+    std::printf("  %ld voice steps: |norm - 1| lanes %.2e, fused %.2e; energy drift lanes %.2e, fused %.2e\n", steps,
+                norm[0], norm[1], drift[0], drift[1]);
+    CHECK(norm[0] < 1e-9 && drift[0] < 1e-9, "the lanes drift: norm %.3g, energy %.3g", norm[0], drift[0]);
+}
+
+// Every lane kernel this build and CPU have, forced in turn on the same calls: a 6-voice
+// chord C5..E7 (2 to 6 steps, so later passes mask lanes out, and lanes 6 and 7 are never
+// used), square well with leak 0.2 and an LFO on depth (coefficients rebuilt at every
+// control tick), a steal and a release, 1 s. Each against the scalar fused sweep, and the
+// kernels of one rounding family against each other, bit for bit (core/src/lanes.h).
+static void testPolyDispatch() {
+    std::printf("poly: lane kernels forced in turn, against the scalar fused sweep\n");
+    auto p = paramsFor(ref::kCases[1]);
+    p.leak = 0.2;
+    p.lfoTarget = qs::LfoTarget::Depth;
+    p.lfoAmount = 0.3;
+    p.lfoRate = 2.0;
+    const double eRef = ref::kCases[1].eRef;
+    const int total = 48000 / 256;
+    auto render = [&](qs::PolyEngine& e, std::vector<float>& out) {
+        e.prepare(48000.0, 256);
+        e.setPolyphony(6);
+        e.setParams(p);
+        e.setReferenceEnergy(eRef);
+        for (int k : {72, 79, 84, 91, 96, 100}) e.noteOn(k, midiHz(k), 1.0f);
+        std::vector<float> l(256), r(256);
+        out.assign(2 * 256 * total, 0.0f);
+        for (int b = 0; b < total; ++b) {
+            if (b == 60) e.noteOn(88, midiHz(88), 1.0f);  // steals 72
+            if (b == 120) e.noteOff(96);
+            e.process(l.data(), r.data(), 256);
+            std::copy(l.begin(), l.end(), out.begin() + 512 * b);
+            std::copy(r.begin(), r.end(), out.begin() + 512 * b + 256);
+        }
+    };
+    qs::PolyEngine fused;
+    fused.setStepping(qs::Stepping::Fused);
+    std::vector<float> ref;
+    render(fused, ref);
+    const qs::LaneIsa isas[4] = {qs::LaneIsa::Portable, qs::LaneIsa::Sse2, qs::LaneIsa::Avx2, qs::LaneIsa::Avx512};
+    const char* names[4] = {"portable", "sse2", "avx2", "avx512"};
+    std::unique_ptr<qs::PolyEngine> engines[4];
+    std::vector<float> outs[4];
+    for (int k = 0; k < 4; ++k) {
+        engines[k] = std::make_unique<qs::PolyEngine>();
+        qs::PolyEngine& e = *engines[k];
+        const bool ok = e.setLaneIsa(isas[k]);
+        CHECK(ok == qs::PolyEngine::laneIsaAvailable(isas[k]), "%s: setLaneIsa and laneIsaAvailable disagree", names[k]);
+        if (!ok) {
+            std::printf("  %-8s not available here (the engine keeps %d)\n", names[k], static_cast<int>(e.laneIsa()));
+            CHECK(e.laneIsa() == qs::PolyEngine::bestLaneIsa(), "%s: a refused setLaneIsa changed the kernel", names[k]);
+            engines[k].reset();
+            continue;
+        }
+        CHECK(e.laneIsa() == isas[k], "%s: the engine reports another kernel", names[k]);
+        render(e, outs[k]);
+        double worst = 0, rms = 0;
+        for (size_t j = 0; j < ref.size(); ++j) {
+            worst = std::max(worst, double(std::abs(outs[k][j] - ref[j])));
+            rms += double(ref[j]) * ref[j];
+        }
+        const double state = stateDiff(e, fused);
+        qs::PolyEngine checked;  // the same kernel, every lane step checked against the scalar step
+        checked.setLaneIsa(isas[k]);
+        checked.setStepping(qs::Stepping::LanesChecked);
+        std::vector<float> outChecked;
+        render(checked, outChecked);
+        double raw = 0;
+        const bool exact = outChecked == ref && stateDiff(checked, fused, &raw) == 0.0 && raw == 0.0;
+        const double residual = checked.laneCheckResidual();
+        std::printf("  %-8s max |lanes - fused| %.3g (signal RMS %.3f), state %.2g; checked: one step within %.2g of "
+                    "the scalar step, %s\n",
+                    names[k], worst, std::sqrt(rms / ref.size()), state, residual,
+                    exact ? "bit-identical to the fused sweep" : "NOT bit-identical to the fused sweep");
+        CHECK(worst < kLaneOut && state < kLaneState, "%s kernel differs from the fused sweep", names[k]);
+        CHECK(exact && residual < kLaneStep && residual > 0.0, "%s kernel: checked lanes failed (residual %.3g)", names[k],
+              residual);
+    }
+    auto same = [&](int a, int b) {
+        if (!engines[a] || !engines[b]) return;
+        const bool out = outs[a] == outs[b];
+        const double state = stateDiff(*engines[a], *engines[b]);
+        std::printf("  %s and %s bit-identical: output %s, states %s\n", names[a], names[b], out ? "yes" : "NO",
+                    state == 0.0 ? "yes" : "NO");
+        CHECK(out && state == 0.0, "%s and %s differ (they share their roundings)", names[a], names[b]);
+    };
+    same(0, 1);
+    same(2, 3);
+    qs::PolyEngine dflt;
+    std::printf("  default kernel %d, budget %d passes\n", static_cast<int>(dflt.laneIsa()), dflt.passBudget());
+    CHECK(dflt.laneIsa() == qs::PolyEngine::bestLaneIsa() && dflt.stepping() == qs::Stepping::Lanes,
+          "a new PolyEngine does not start on the lanes with the best kernel");
+    CHECK(qs::PolyEngine::laneIsaAvailable(qs::LaneIsa::Portable), "no portable kernel");
+}
+
 // Nothing on the audio path allocates: notes, steals, retriggers, a release still
 // waiting for its fade, polyphony changes in both directions, mono, snapshots, and a high
-// chord over the CPU budget, whose voices share it.
-// PolyEngine's default is the fused path, so that is the path measured here.
+// chord. Run on the lanes with every available kernel, with the budget forced low enough to
+// bind, and on the fused and per-voice paths.
 static void testPolyRealtime() {
     std::printf("poly: allocations across noteOn/noteOff/process/steal/snapshot/setPolyphony\n");
-    auto p = paramsFor(ref::kCases[3]);
-    p.lfoAmount = 0.4;
-    p.lfoTarget = qs::LfoTarget::Shift;
-    qs::PolyEngine pe;
-    pe.prepare(48000.0, 256);
+    struct Config { const char* name; qs::LaneIsa isa; int budget; qs::Stepping stepping; };
+    const qs::LaneIsa best = qs::PolyEngine::bestLaneIsa();
+    const Config configs[] = {
+        {"lanes avx512", qs::LaneIsa::Avx512, 0, qs::Stepping::Lanes},
+        {"lanes avx2", qs::LaneIsa::Avx2, 0, qs::Stepping::Lanes},
+        {"lanes sse2", qs::LaneIsa::Sse2, 0, qs::Stepping::Lanes},
+        {"lanes portable", qs::LaneIsa::Portable, 0, qs::Stepping::Lanes},
+        {"lanes, budget 2", best, 2, qs::Stepping::Lanes},
+        {"lanes checked", best, 0, qs::Stepping::LanesChecked},
+        {"fused", best, 0, qs::Stepping::Fused},
+        {"per-voice", best, 0, qs::Stepping::PerVoice},
+    };
     auto* snap = new qs::Snapshot;
     std::vector<float> l(1000), r(1000);
-    bool capped = false;
-    gAllocs = 0;
-    gArmed = true;
-    pe.setParams(p);
-    pe.setReferenceEnergy(ref::kCases[3].eRef);
-    pe.setPolyphony(8);
-    for (int b = 0; b < 160; ++b) {
-        if (b < 10) pe.noteOn(40 + b, midiHz(40 + b), 0.8f);   // 10 notes: two steals
-        if (b == 12) {
-            pe.noteOn(44, midiHz(44), 1.0f);  // retrigger
-            pe.noteOff(44);                   // released while still waiting for its fade
+    for (const auto& c : configs) {
+        if (!qs::PolyEngine::laneIsaAvailable(c.isa)) continue;
+        auto p = paramsFor(ref::kCases[3]);
+        p.lfoAmount = 0.4;
+        p.lfoTarget = qs::LfoTarget::Shift;
+        qs::PolyEngine pe;
+        pe.prepare(48000.0, 256);
+        bool capped = false;
+        gAllocs = 0;
+        gArmed = true;
+        pe.setLaneIsa(c.isa);
+        pe.setStepping(c.stepping);
+        if (c.budget > 0) pe.setPassBudget(c.budget);
+        pe.setParams(p);
+        pe.setReferenceEnergy(ref::kCases[3].eRef);
+        pe.setPolyphony(8);
+        for (int b = 0; b < 160; ++b) {
+            if (b < 10) pe.noteOn(40 + b, midiHz(40 + b), 0.8f);   // 10 notes: two steals
+            if (b == 12) {
+                pe.noteOn(44, midiHz(44), 1.0f);  // retrigger
+                pe.noteOff(44);                   // released while still waiting for its fade
+            }
+            if (b == 20) { p.depth = 2.0; pe.setParams(p); }
+            if (b == 30) pe.setPolyphony(3);
+            if (b == 40) pe.allNotesOff();
+            if (b == 50) pe.setPolyphony(1);
+            if (b == 50) pe.noteOn(60, midiHz(60), 1.0f);          // mono, while the poly voices fade
+            if (b == 70) pe.setPitch(midiHz(62));
+            if (b == 90) pe.setPolyphony(8);
+            if (b == 92) pe.noteOn(70, midiHz(70), 1.0f);
+            if (b == 95)
+                for (int k : {84, 88, 91, 96, 100, 103, 106}) pe.noteOn(k, midiHz(k), 0.8f);
+            if (b == 120) pe.allNotesOff();
+            pe.process(l.data(), r.data(), b % 3 == 0 ? 1000 : 256);  // 1000 > maxBlock: chunked
+            pe.snapshot(*snap);
+            if (b == 110)
+                for (int i = 0; i < pe.maxVoices(); ++i)
+                    capped = capped || (pe.voiceSounding(i) && pe.voice(i).substeps() < pe.voice(i).substepNeed());
         }
-        if (b == 20) { p.depth = 2.0; pe.setParams(p); }
-        if (b == 30) pe.setPolyphony(3);
-        if (b == 40) pe.allNotesOff();
-        if (b == 50) pe.setPolyphony(1);
-        if (b == 50) pe.noteOn(60, midiHz(60), 1.0f);          // mono, while the poly voices fade
-        if (b == 70) pe.setPitch(midiHz(62));
-        if (b == 90) pe.setPolyphony(8);
-        if (b == 92) pe.noteOn(70, midiHz(70), 1.0f);
-        if (b == 95)
-            for (int k : {84, 88, 91, 96, 100, 103, 106}) pe.noteOn(k, midiHz(k), 0.8f);
-        if (b == 120) pe.allNotesOff();
-        pe.process(l.data(), r.data(), b % 3 == 0 ? 1000 : 256);  // 1000 > maxBlock: chunked
-        pe.snapshot(*snap);
-        if (b == 110)
-            for (int i = 0; i < pe.maxVoices(); ++i)
-                capped = capped || (pe.voiceSounding(i) && pe.voice(i).substeps() < pe.voice(i).substepNeed());
+        gArmed = false;
+        bool finite = true;
+        for (float v : l) finite = finite && std::isfinite(v);
+        std::printf("  %-16s allocations: %ld, output finite: %s, voices left sounding: %d, budget binding: %s\n", c.name,
+                    gAllocs.load(), finite ? "yes" : "NO", pe.activeVoices(), capped ? "yes" : "no");
+        CHECK(gAllocs.load() == 0, "%s: %ld allocations on the poly audio path", c.name, gAllocs.load());
+        CHECK(c.budget == 0 || capped, "%s: the high chord did not reach the budget: the caps were not exercised", c.name);
+        CHECK(finite && pe.activeVoices() == 0, "%s: poly sequence did not end silent and finite", c.name);
     }
-    gArmed = false;
-    bool finite = true;
-    for (float v : l) finite = finite && std::isfinite(v);
-    std::printf("  allocations: %ld, output finite: %s, voices left sounding: %d, CPU budget binding: %s\n", gAllocs.load(),
-                finite ? "yes" : "NO", pe.activeVoices(), capped ? "yes" : "NO");
-    CHECK(gAllocs.load() == 0, "%ld allocations on the poly audio path", gAllocs.load());
-    CHECK(capped, "the high chord did not reach the CPU budget: the sharing was not exercised");
-    CHECK(finite && pe.activeVoices() == 0, "poly sequence did not end silent and finite");
     delete snap;
 }
 
@@ -1485,67 +2029,97 @@ static void testPolyMixLevel() {
     }
 }
 
-// Cost of the poly engine, per-voice stepping (setFusedStepping(false), stage 1) against
-// fused stepping (the default), as a fraction of one core for 1 s of audio (best of 3
-// runs of 0.5 s; both paths timed back to back in each run). Harmonic preset; the
-// chords spread the voices evenly over A2..A4 and C5..E7, so their substep counts differ.
-// The upper-register rows (C5..E7, C7) want more than the CPU budget, so their substeps
-// are what the budget gives them (both paths get the same). The "leak" rows run the
-// absorbing kernel (leak 0.2; the harmonic packet never reaches the absorber, so only the
-// cost changes).
+// Cost of the poly engine by stepping path, as a fraction of one core for 1 s of audio
+// (best of 3 runs of 0.5 s; the paths timed back to back in each run). Harmonic preset,
+// every voice at its full substep need (the budget set to kMaxSubsteps on every path):
+// 8 voices at A2, at A4, spread evenly over C5..E7 and at C7, one voice at C7, and the
+// absorbing arithmetic at A4 (leak 0.2; the harmonic packet never reaches the absorber, so
+// only the cost changes). Then the chord C5..E7 with LFO 1 on depth, at 3 Hz and synced at
+// twice the note: every control tick rebuilds each voice's potential and coefficients in
+// scalar code, and a synced LFO ticks every 2 samples. Last, 8 Scan voices over C5..E7.
+// The lane columns force each kernel this CPU has; "fused" is the scalar fused sweep and
+// "per-voice" each voice's own Engine::process.
 static void testPolyTiming() {
-    std::printf("poly cost: %% of one core for 1 s of audio (harmonic, 48 kHz, blocks of 256; best of 3)\n");
-    std::printf("  %-5s %-12s %6s %8s %9s %9s %8s\n", "map", "notes", "voices", "substeps", "per-voice", "fused", "speedup");
-    const auto p0 = paramsFor(ref::kCases[0]);
+    double load = -1;
+    if (FILE* f = std::fopen("/proc/loadavg", "r")) {
+        if (std::fscanf(f, "%lf", &load) != 1) load = -1;
+        std::fclose(f);
+    }
+    std::printf("poly cost: %% of one core for 1 s of audio (harmonic, 48 kHz, blocks of 256; best of 3; "
+                "load average %.1f)\n", load);
+    struct Path { const char* name; qs::Stepping stepping; qs::LaneIsa isa; };
+    const qs::LaneIsa best = qs::PolyEngine::bestLaneIsa();
+    const Path paths[] = {
+        {"avx512", qs::Stepping::Lanes, qs::LaneIsa::Avx512}, {"avx2", qs::Stepping::Lanes, qs::LaneIsa::Avx2},
+        {"sse2", qs::Stepping::Lanes, qs::LaneIsa::Sse2},     {"portable", qs::Stepping::Lanes, qs::LaneIsa::Portable},
+        {"fused", qs::Stepping::Fused, best},                 {"per-voice", qs::Stepping::PerVoice, best},
+    };
+    constexpr int kPaths = 6;
+    std::printf("  %-18s %6s %8s", "notes", "voices", "substeps");
+    for (const auto& path : paths) std::printf(" %9s", path.name);
+    std::printf("\n");
+    // lfo: 0 none, 1 on depth at 3 Hz, 2 on depth synced at twice the note, 3 on the probe
+    // position and 4 on the packet position, both synced at twice the note
+    struct Row { const char* name; int voices; int key; bool spread; bool leak; int lfo; qs::Mapping mapping; };
+    const qs::Mapping probe = qs::Mapping::Probe, scan = qs::Mapping::Scan;
+    const Row rows[] = {
+        {"A2 (110 Hz)", 8, 45, false, false, 0, probe},  {"A4 (440 Hz)", 8, 69, false, false, 0, probe},
+        {"C5..E7", 8, 72, true, false, 0, probe},        {"C7 (2093 Hz)", 8, 96, false, false, 0, probe},
+        {"C7 (2093 Hz)", 1, 96, false, false, 0, probe}, {"A4, leak 0.2", 8, 69, false, true, 0, probe},
+        {"C5..E7, LFO 3 Hz", 8, 72, true, false, 1, probe}, {"C5..E7, LFO x2", 8, 72, true, false, 2, probe},
+        {"C5..E7, LFO x2", 4, 72, true, false, 2, probe},   {"C5, E7, LFO x2", 2, 72, true, false, 2, probe}, 
+        {"C5, LFO x2", 1, 72, false, false, 2, probe},      {"C5..E7, probe x2", 8, 72, true, false, 3, probe},
+        {"C5..E7, packet x2", 8, 72, true, false, 4, probe}, {"C5..E7, Scan", 8, 72, true, false, 0, scan},
+    };
     std::vector<float> l(256), r(256);
-    for (int variant = 0; variant < 3; ++variant) {
-        const auto mapping = variant == 1 ? qs::Mapping::Scan : qs::Mapping::Probe;
-        for (int notes = 0; notes < 5; ++notes) {
-            for (int voices : {1, 4, 8}) {
-                if ((notes == 2 || notes == 3) && voices == 1) continue;  // a one-note chord is the A2 or C5 row
-                if (variant == 2 && notes != 1) continue;  // leak: A4 only
-                if (variant == 1 && notes >= 3) continue;  // scan: its cost does not depend on the pitch
-                auto p = p0;
-                p.mapping = mapping;
-                p.leak = variant == 2 ? 0.2 : 0.0;
-                auto keyOf = [&](int i) {
-                    if (notes == 0) return 45;
-                    if (notes == 1) return 69;
-                    if (notes == 4) return 96;
-                    if (notes == 3) return 72 + static_cast<int>(std::lround(28.0 * i / (voices - 1)));
-                    return 45 + static_cast<int>(std::lround(24.0 * i / (voices - 1)));
-                };
-                double best[2] = {1e9, 1e9};
-                int subLo = 99, subHi = 0;
-                for (int rep = 0; rep < 3; ++rep) {
-                    for (int fusedPath = 0; fusedPath < 2; ++fusedPath) {
-                        qs::PolyEngine pe;
-                        pe.prepare(48000.0, 256);
-                        pe.setFusedStepping(fusedPath == 1);
-                        pe.setPolyphony(8);
-                        pe.setParams(p);
-                        pe.setReferenceEnergy(ref::kCases[0].eRef);
-                        // distinct keys, so repeated pitches get voices of their own
-                        for (int i = 0; i < voices; ++i) pe.noteOn(100 * i + keyOf(i), midiHz(keyOf(i)), 1.0f);
-                        pe.process(l.data(), r.data(), 256);  // past the first control tick
-                        const auto t0 = std::chrono::steady_clock::now();
-                        for (int b = 0; b < 24000 / 256; ++b) pe.process(l.data(), r.data(), 256);
-                        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                        best[fusedPath] = std::min(best[fusedPath], s * 48000.0 / (24000 / 256 * 256));
-                        for (int i = 0; i < voices; ++i) {
-                            subLo = std::min(subLo, pe.voice(i).substeps());
-                            subHi = std::max(subHi, pe.voice(i).substeps());
-                        }
-                    }
+    for (const auto& row : rows) {
+        auto p = paramsFor(ref::kCases[0]);
+        p.leak = row.leak ? 0.2 : 0.0;
+        p.mapping = row.mapping;
+        if (row.lfo > 0) {
+            p.lfoTarget = row.lfo == 3 ? qs::LfoTarget::ProbePos
+                          : row.lfo == 4 ? qs::LfoTarget::PacketPos : qs::LfoTarget::Depth;
+            p.lfoAmount = 0.3;
+            p.lfoRate = 3.0;
+            p.lfoSync = row.lfo >= 2;
+            p.lfoRatio = 2.0;
+        }
+        auto keyOf = [&](int i) { return row.spread ? 72 + static_cast<int>(std::lround(28.0 * i / (row.voices - 1))) : row.key; };
+        double t[kPaths];
+        for (double& x : t) x = 1e9;
+        int subLo = 99, subHi = 0;
+        for (int rep = 0; rep < 3; ++rep) {
+            for (int k = 0; k < kPaths; ++k) {
+                if (!qs::PolyEngine::laneIsaAvailable(paths[k].isa)) continue;
+                qs::PolyEngine pe;
+                pe.prepare(48000.0, 256);
+                pe.setStepping(paths[k].stepping);
+                pe.setLaneIsa(paths[k].isa);
+                pe.setPassBudget(qs::kMaxSubsteps);
+                pe.setPolyphony(8);
+                pe.setParams(p);
+                pe.setReferenceEnergy(ref::kCases[0].eRef);
+                // distinct keys, so repeated pitches get voices of their own
+                for (int i = 0; i < row.voices; ++i) pe.noteOn(100 * i + keyOf(i), midiHz(keyOf(i)), 1.0f);
+                pe.process(l.data(), r.data(), 256);  // past the first control tick
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int b = 0; b < 24000 / 256; ++b) pe.process(l.data(), r.data(), 256);
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                t[k] = std::min(t[k], s * 48000.0 / (24000 / 256 * 256));
+                for (int i = 0; i < row.voices; ++i) {
+                    subLo = std::min(subLo, pe.voice(i).substeps());
+                    subHi = std::max(subHi, pe.voice(i).substeps());
                 }
-                char sub[16];
-                std::snprintf(sub, sizeof sub, subLo == subHi ? "%d" : "%d..%d", subLo, subHi);
-                const char* label = notes == 0 ? "A2 (110 Hz)" : notes == 1 ? "A4 (440 Hz)" : notes == 2 ? "A2..A4"
-                                  : notes == 3 ? "C5..E7" : "C7 (2093 Hz)";
-                std::printf("  %-5s %-12s %6d %8s %8.1f%% %8.1f%% %7.2fx\n", variant == 0 ? "probe" : variant == 1 ? "scan" : "leak",
-                            label, voices, sub, 100.0 * best[0], 100.0 * best[1], best[0] / best[1]);
             }
         }
+        char sub[16];
+        std::snprintf(sub, sizeof sub, subLo == subHi ? "%d" : "%d..%d", subLo, subHi);
+        std::printf("  %-18s %6d %8s", row.name, row.voices, sub);
+        for (int k = 0; k < kPaths; ++k) {
+            if (t[k] < 1e9) std::printf(" %8.1f%%", 100.0 * t[k]);
+            else std::printf(" %9s", "n/a");
+        }
+        std::printf("\n");
     }
 }
 
@@ -1571,35 +2145,45 @@ static void testCost() {
     }
 }
 
-int main() {
-    testAnalysis();
-    testSolverParity();
-    testConservation();
-    testPitch();
-    testScanBandLimit();
-    testRealtimeSafety();
-    testLiveChanges();
-    testParametricResonance();
-    testEdgeCases();
-    testBoxWidth();
-    testExtraPhysics();
-    testVoice();
-    testLiveModulation();
-    testPacketGauge();
-    testLeakLatch();
-    testLeakPacketChange();
-    testPolyMonoIdentity();
-    testPolyVoices();
-    testPolySteal();
-    testPolyModeSwitch();
-    testPolySnapshotSilent();
-    testPolyFadingFreeFirst();
-    testPolyFused();
-    testPolyBudget();
-    testPolyRealtime();
-    testPolyMixLevel();
-    testPolyTiming();
-    testCost();
+int main(int argc, char** argv) {
+    const struct { const char* name; void (*run)(); } tests[] = {
+        {"testAnalysis", testAnalysis},
+        {"testSolverParity", testSolverParity},
+        {"testConservation", testConservation},
+        {"testPitch", testPitch},
+        {"testScanBandLimit", testScanBandLimit},
+        {"testRealtimeSafety", testRealtimeSafety},
+        {"testLiveChanges", testLiveChanges},
+        {"testParametricResonance", testParametricResonance},
+        {"testEdgeCases", testEdgeCases},
+        {"testBoxWidth", testBoxWidth},
+        {"testExtraPhysics", testExtraPhysics},
+        {"testVoice", testVoice},
+        {"testLiveModulation", testLiveModulation},
+        {"testPacketGauge", testPacketGauge},
+        {"testLeakLatch", testLeakLatch},
+        {"testLeakPacketChange", testLeakPacketChange},
+        {"testLfoRebuildSkip", testLfoRebuildSkip},
+        {"testPolyMonoIdentity", testPolyMonoIdentity},
+        {"testPolyVoices", testPolyVoices},
+        {"testPolySteal", testPolySteal},
+        {"testPolyModeSwitch", testPolyModeSwitch},
+        {"testPolySnapshotSilent", testPolySnapshotSilent},
+        {"testPolyFadingFreeFirst", testPolyFadingFreeFirst},
+        {"testPolyStepping", testPolyStepping},
+        {"testPolyHandOff", testPolyHandOff},
+        {"testPolyBudget", testPolyBudget},
+        {"testPolyLanePitch", testPolyLanePitch},
+        {"testPolyLaneIndependence", testPolyLaneIndependence},
+        {"testPolyLaneNorm", testPolyLaneNorm},
+        {"testPolyDispatch", testPolyDispatch},
+        {"testPolyRealtime", testPolyRealtime},
+        {"testPolyMixLevel", testPolyMixLevel},
+        {"testPolyTiming", testPolyTiming},
+        {"testCost", testCost},
+    };
+    for (const auto& t : tests)
+        if (argc < 2 || std::strstr(t.name, argv[1]) != nullptr) t.run();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;
 }

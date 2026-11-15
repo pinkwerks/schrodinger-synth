@@ -1,8 +1,9 @@
 // Polyphonic wrapper around qs::Engine: up to kMaxVoices engines on one grid size,
 // mixed into one stereo output.
 //
-// C++17 standard library only. The constructor and prepare() allocate (every voice's
-// Engine and the mixing scratch); every other method is real-time safe (no
+// C++17 standard library only, plus compiler intrinsics in core/src/lanes.cpp behind
+// run-time CPU checks. The constructor and prepare() allocate (every voice's Engine, the
+// mixing scratch and the SIMD lane bank); every other method is real-time safe (no
 // allocation, locks, I/O or exceptions) and is meant to be called from the audio
 // thread only, exactly as in engine.h.
 //
@@ -52,30 +53,93 @@
 // today's sound unchanged.
 //
 // Stepping (poly, and mono while a voice fades): the cost is the Crank-Nicolson step, a
-// serial sweep over the grid per voice that leaves the CPU waiting on its dependency
-// chain. process() therefore runs every sounding voice sample by sample and steps all
-// the voices that need a solver step at that sample in one fused loop over the grid
-// (Engine::stepTogether), so their chains overlap. A voice with fewer substeps drops out
-// of the later passes. The output equals rendering each voice on its own
-// (setFusedStepping(false), kept for the test "fused stepping against per-voice
-// stepping", which allows 1e-6): bit-identical in the default -O3 build; a build that
-// contracts to FMA may differ at rounding (not measured).
-// The ceiling is the multiplier throughput of scalar code, not the chain: fusing roughly
-// halves the cost of 4 or more Probe voices, and Scan, whose cost is its wavetable FFTs,
-// gains about 5%.
+// serial sweep over the grid per voice whose dependency chain, not its arithmetic, sets
+// its speed. process() therefore runs every sounding voice sample by sample and steps the
+// voices that need a solver step at that sample together, in one of three ways
+// (setStepping):
+//   Lanes     The default. Each voice owns one lane of a lane-major bank (grid point j of
+//             all 8 voices side by side; core/src/lanes.h), and one vector sweep steps
+//             them all: their chains run in the vector's lanes. On Avx512 one vector holds
+//             all 8 lanes, so 8 voices cost about what one does; Avx2 costs about a quarter
+//             more for 8 voices than for one, and Sse2 and Portable nearly three times
+//             as much (see "CPU budget"). The kernel solves the same system as Engine's own
+//             step, rearranged so that the chain from one grid point to the next is a
+//             single complex multiply-add (fused, on AVX2 and AVX-512), so it is equal up
+//             to rounding, not bit for bit. One lane step is within 2.9e-15 of Engine's
+//             scalar step from the same input, relative to the peak |psi|, on all four
+//             patches in Probe (the square well and the barrier box with the absorber) on
+//             the best kernel, and within 1.3e-14 on each of the four kernels on the square
+//             well with the absorber and high notes (Stepping::LanesChecked; the tests allow
+//             1e-13). With that step's result kept in the lane, the output and every state
+//             equal the fused sweep's bit for bit. Over a whole run
+//             the roundings add up differently: the test "lanes against the scalar fused
+//             sweep" (3.1 s of chords with steals, retriggers, two LFOs, the absorber, live
+//             packet changes and a trip through mono, each patch in Probe) measures the
+//             output within 6e-8 (one float step) and, on the harmonic, square and double
+//             well, every voice's state within 6e-11 of its peak |psi| up to a global phase,
+//             with the same simulated time; the tests allow 2.5e-7 and 1e-8. That phase is
+//             the solver's gauge: a packet change moves it by the packet's mean energy,
+//             which carries rounding, and for one packet change the read-out turns the
+//             state back by the same amount. Repeated packet changes (an LFO on a packet
+//             target changes the packet at every control tick) feed the rounding back
+//             through the next mean energy and amplify it: on the barrier box the lanes'
+//             state parts from the fused sweep's by 8.4e-7 in that test, and a build of the
+//             scalar sweep that contracts to FMA parts from the default build by about as
+//             much (7.3e-7 at the point where the lanes reach 8.4e-7), so no whole-run
+//             state bound holds there for any change of rounding. The norm drifts as in
+//             the scalar sweep: 3.5e-11 against 3.8e-11 over 2.3 million voice steps
+//             without the end-of-block renormalise. A note started in mono and every
+//             Scan voice (one solver advance per hop) stay on the scalar fused sweep, so
+//             mono is a plain Engine, bit for bit.
+//   Fused     The scalar sweep of Engine::stepTogether for every voice: the voices' loops
+//             interleaved, grid point j of each before j + 1, so their chains overlap; about
+//             half the cost of PerVoice from 4 Probe voices up. Bit-identical to PerVoice in
+//             the default -O3 build (a build that contracts to FMA may differ at rounding).
+//   PerVoice  Each voice rendered on its own by Engine::process.
+// A fourth, Stepping::LanesChecked, is the lanes with every step checked (a test hook).
+// A voice that needs fewer steps than another at that sample sits out the later passes:
+// its lane is masked (computed and not stored), so every voice takes exactly its own
+// substeps and a held note is bit for bit the same whatever the other keys do (the test
+// "a held note in the lanes"). Giving every lane the pass count of the dearest voice
+// instead (each with dt = tau / passes) would cost no less (an Avx512 pass computes all 8
+// lanes, and the narrower kernels skip only the vectors whose lanes have all finished),
+// and make the low notes more accurate, but a held note would change whenever a key that
+// needs more steps comes or goes. Rendered on the harmonic preset (Probe, 1 s), a held A4
+// forced from its 2 steps to 6 moves its |psi|^2 pitch by 1.7 cents and its levels (the
+// partials of Re psi) by -3.1 to +6.2 cents; C5 (2 steps) by 1.1 and -4.3 to +8.7 cents;
+// G5 (3 steps) by 2.3 and -3.6 to +7.3 cents (2026-11-14).
 //
-// CPU budget (poly): the solver passes of one sample may cost at most kPolyStepBudget,
-// where a fused pass that steps g voices costs max(g, 2). That is the measured price: one
-// fused pass costs 10.5% of a core for 1 voice, 11% for 2, then about 5% per voice (39%
-// for 8; Ryzen 9 9955HX3D, 2026-11-14). 12 is one voice at kMaxSubsteps (6 passes of 2,
-// 63% of a core), so a chord costs about what the dearest mono note does: every chord
-// shape measured at the budget, high voices over low ones included, takes 58% to 67%.
-// Before each chunk of process(), and after noteOn and setPolyphony, the sounding Probe
-// voices share it (Engine::setMaxSubsteps): caps come down one step at a time, first
-// where a cap is above its voice's need, then on voices fading out, then on the voice
-// with the most steps (on a tie, the larger need, then the later slot), so the highest
-// notes give way first and only notes that need fewer steps than the rest get keep their
-// need. A capped voice takes longer steps, and Crank-Nicolson pulls its levels toward the
+// The lane kernel is chosen at run time from what the CPU has (bestLaneIsa; setLaneIsa
+// forces another): Avx512 (one 8-lane vector per grid point), Avx2 (two of 4 lanes), Sse2
+// (four of 2, the x86-64 baseline) and Portable (2-lane generic vectors in plain C++: the
+// only kernel off x86-64, and the one a WebAssembly build would get; PolyEngine is not in
+// the web build). The library is a baseline x86-64 build: the AVX2 and AVX-512 kernels get
+// their instruction sets per function, so one binary runs on any x86-64 CPU. Avx512 and
+// Avx2 agree bit for bit, and so do Sse2 and Portable.
+//
+// CPU budget (poly): every sounding Probe voice may take at most passBudget() solver
+// steps per sample (Engine::setMaxSubsteps), whatever the other voices do. On Avx512, and
+// nearly on Avx2, a sample costs its number of passes times the price of one pass whatever
+// the number of voices in it (8 x C7 at 6 steps against one C7: 54% and 53% of a core on
+// AVX-512, 66% and 52% on AVX2). The 2-lane kernels price a pass by the vectors it uses
+// (Sse2: 151% and 56%), so their budget is sized for 8 voices. passBudgetFor sets the
+// budget from the CPU's best kernel, so that the dearest chord costs about what the
+// dearest mono note does (one Engine at kMaxSubsteps, 62% of a core):
+//   Avx512, Avx2     kPassBudgetFma = kMaxSubsteps, which never binds: every note from C7
+//                    up takes kMaxSubsteps, and 8 voices at 6 steps cost 54% (AVX-512) and
+//                    66% (AVX2), so every chord up to C8 at 48 kHz plays at its full need.
+//   Sse2, Portable   kPassBudgetBase = 2: 8 voices at 2 steps cost 50%; at 6 they would
+//                    cost about 150%. Sse2 is what an x86-64 CPU without AVX2 and FMA gets,
+//                    and every MSVC build (the AVX kernels need GCC or Clang); Portable is
+//                    what every other architecture gets, ARM included. Portable's budget
+//                    comes from its timings on x86-64: no other architecture was measured.
+// The cap holds for a note played alone too, so on Sse2 and Portable a lone C7 in poly
+// mode takes 2 steps: its |psi|^2 pitch is 8.5 cents below the same note at 6 steps (E7:
+// 14.8 cents; the test "pitch of every voice of a chord", whose capped voices take the
+// same steps alone or together), and its note pitch is -37 cents (the table below). A
+// budget shared between the sounding voices would give a lone note more steps, but then a
+// held note's steps, and so its pitch, would change whenever another key comes or goes.
+// A capped voice takes longer steps, and Crank-Nicolson pulls its levels toward the
 // packet's mean energy: the note goes flat, its outer partials most, as a single note
 // above kMaxSubsteps does but further. Harmonic preset, note pitch (the population-
 // weighted level spacing) / most-detuned partial below 0.45 sr, computed from the analysed
@@ -83,26 +147,46 @@
 //   A4 (wants 2)   2 steps  -2 / -22 cents     1 step  -7 / -85
 //   C7 (wants 8)   6 steps  -4 / -54           2 steps -37 / -417     1 step -129 / -1149
 //   E7 (wants 9)   6 steps  -7 / -85           2 steps -57 / -606     1 step -189 / -1484
-// At this budget 8 x A4 and the chord C5..E7 both get 2 2 2 2 1 1 1 1 steps (the top four
-// notes of the chord 1 to 2 semitones flat); 16 would give every voice of either 2 steps,
-// at about 80% of a core. Scan voices step once per hop and are not capped.
-// Mono is not capped either: voice 0 is a plain Engine, and for the kStealSeconds after a
-// switch to mono the chord fading out keeps its caps while voice 0 adds its own steps.
-// The price is the fused path's; per-voice stepping (setFusedStepping(false)) costs about
-// twice as much. A cap moves only between chunks, so a voice whose release or fade ends
-// inside a chunk hands its share on at the next one, and a note that starts at the end of
-// a fade keeps that voice's cap until then: over the budget, the output depends on where
-// the host's blocks fall.
+// Scan voices step once per hop and are not capped. Mono is not capped either: voice 0 is
+// a plain Engine, and for the kStealSeconds after a switch to mono the chord fading out
+// keeps its caps while voice 0 adds its own steps. A voice's cap depends only on the
+// budget, so the output does not depend on where the host's blocks fall.
+// The budget counts solver passes only. A control tick comes every 32 samples while an LFO
+// is slow, but every 2 samples for one synced at twice a note from about C4 up, and each
+// tick costs scalar code per voice on every kernel. An LFO on the probe, the scan speed or
+// the gain costs nothing there (the row "probe x2"). Any target that moves V or the
+// absorber makes the tick rebuild the voice's potential and its coefficients: about 14% of
+// a core per voice at that rate on the harmonic preset, the coefficient recurrence most of
+// it, and more on the square well and the barrier box, whose potential takes longer to
+// build. A packet target moves the state at every tick and re-gauges it, which needs new
+// coefficients too, and costs more still. With such an LFO 2 voices cost about 80% of a
+// core, and 4 voices already exceed one core on every kernel (the rows "LFO x2"); 8 voices
+// on a packet target cost about 2.8 to 2.9 cores on the AVX kernels and 3.6 on the 2-lane
+// ones.
 //
-// Measured 2026-11-14 by the test "poly cost" (Ryzen 9 9955HX3D, plain -O3, harmonic
-// preset, % of one core, per-voice stepping -> fused, best of 3 runs of the test):
-//   Probe A2, 8 voices (1 step each)             84% -> 39%
-//   Probe A2..A4 chord, 8 voices (1..2 steps)   105% -> 50%
-//   Probe A4, 8 voices (want 2, get 1..2)       125% -> 59%    uncapped 168% -> 79%
-//   Probe C5..E7 chord, 8 voices (want 2..6, get 1..2)  126% -> 59%    uncapped 368% -> 178%
-//   Probe C7, 8 voices (want 6, get 1..2)       125% -> 58%    uncapped 496% -> 235%
-//   Probe A4, 8 voices, absorber on (leak 0.2)  125% -> 65%
-//   Scan, 8 voices                             10.3% -> 9.7%
+// Measured 2026-11-14 by the test "poly cost" (Ryzen 9 9955HX3D, which has AVX-512; load
+// average 4.6 to 8.6 from other work; plain -O3, harmonic preset, every voice at its full
+// need, % of one core; each cell the lowest of 3 runs of the test, each the best of 3):
+//   notes              voices steps  avx512   avx2   sse2  portable   fused  per-voice
+//   A2 (110 Hz)           8      1    10.1   11.5   26.0    26.0     39.1     83.1
+//   A4 (440 Hz)           8      2    19.1   22.2   50.3    51.1     76.2    165.5
+//   C5..E7                8   2..6    55.2   64.6  140.3   140.8    171.9    363.9
+//   C7 (2093 Hz)          8      6    53.6   65.8  151.0   152.9    230.6    497.9
+//   C7 (2093 Hz)          1      6    52.9   52.2   55.6    56.0     62.2     61.9
+//   A4, leak 0.2          8      2    19.1   22.2   50.2    50.8     84.5    165.4
+//   C5..E7, LFO 3 Hz      8   2..6    61.6   71.3  146.0   145.1    173.9    367.6
+//   C5..E7, LFO x2        8   2..6   164.9  173.4  245.1   243.6    258.5    453.1
+//   C5..E7, LFO x2        4   2..6   108.7  105.3  120.6   120.1    130.3    220.8
+//   C5, E7, LFO x2        2   2..6    80.5   79.1   80.9    81.1     85.7    104.6
+//   C5, LFO x2            1      2    32.1   31.0   31.8    32.0     32.1     31.8
+//   C5..E7, probe x2      8   2..6    55.4   65.8  142.8   141.6    168.8    362.5
+//   C5..E7, packet x2     8   3..6   275.8  288.8  364.9   365.8    377.0    595.7
+//   C5..E7, Scan          8      1    10.4   10.4   10.4    10.4     10.4     10.8
+// The LFO rows put LFO 1 on depth (amount 0.3) at 3 Hz or synced at twice the note, the
+// rows "probe x2" and "packet x2" on the probe and the packet position, synced at twice the
+// note. The absorber costs the lanes nothing (its factor is folded into their
+// coefficients). Scan voices stay on the fused sweep, so the lane columns of the Scan row
+// are that sweep.
 #pragma once
 
 #include <cstdint>
@@ -116,8 +200,26 @@ namespace qs {
 constexpr int kMaxVoices = 8;
 constexpr real kMixDrive = 1.08;       // see "Mixing" above
 constexpr real kStealSeconds = 0.005;  // fade-out of a stolen or retriggered voice
-constexpr int kPolyStepBudget = 12;    // see "CPU budget" above
-static_assert(kPolyStepBudget >= kMaxVoices, "every voice needs at least one step per sample");
+
+// The instruction set of the lane kernel (see "Stepping" above).
+enum class LaneIsa : int { Portable = 0, Sse2 = 1, Avx2 = 2, Avx512 = 3 };
+// How process() steps the voices: Lanes (the default); Fused, every voice in the scalar
+// fused sweep (Engine::stepTogether); PerVoice, each voice by its own Engine::process.
+// Fused and PerVoice are the references the tests compare the lanes with. LanesChecked, a
+// test hook, runs the lanes and checks every lane step against Engine's scalar step from
+// the same input (so it is dearer than Lanes: each lane step also runs that scalar step
+// for each of its voices), then keeps the scalar result in the lane: laneCheckResidual()
+// is the kernel's error per step, and the output is the fused sweep's bit for bit while
+// everything around the kernel (the lane's hand-offs, read-out and renormalise) is right.
+enum class Stepping : int { Lanes = 0, Fused = 1, PerVoice = 2, LanesChecked = 3 };
+
+// Most solver passes per sample (see "CPU budget" above), by the CPU's best lane kernel.
+constexpr int kPassBudgetFma = kMaxSubsteps;  // Avx512, Avx2: never binds
+constexpr int kPassBudgetBase = 2;            // Sse2, Portable
+
+namespace lanes {
+struct Bank;
+}
 
 class PolyEngine {
 public:
@@ -153,9 +255,23 @@ public:
     int maxVoices() const;
     const Engine& voice(int index) const;  // 0 <= index < maxVoices()
     bool voiceSounding(int index) const;
-    // RT. true (the default): fused stepping; false: each voice rendered on its own by
-    // Engine::process, the reference the fused path is tested against.
-    void setFusedStepping(bool fused);
+    // RT. See Stepping; Lanes is the default.
+    void setStepping(Stepping stepping);
+    Stepping stepping() const;
+    // LanesChecked: the largest max |lane - scalar| / peak |psi| of one lane step since the
+    // last setStepping (0 when no lane step was checked).
+    double laneCheckResidual() const;
+    // The lane kernel: bestLaneIsa() unless a test forces another. setLaneIsa is RT and
+    // returns false, changing nothing, when this build or CPU lacks the kernel.
+    static bool laneIsaAvailable(LaneIsa isa);
+    static LaneIsa bestLaneIsa();
+    bool setLaneIsa(LaneIsa isa);
+    LaneIsa laneIsa() const;
+    // RT. The CPU budget in solver passes per sample (1..kMaxSubsteps); the constructor
+    // sets passBudgetFor(bestLaneIsa()), and setLaneIsa leaves it as it is.
+    static int passBudgetFor(LaneIsa isa);
+    void setPassBudget(int passes);
+    int passBudget() const;
 
 private:
     struct Pending {
@@ -186,7 +302,6 @@ private:
     void finishFade(Slot& s, bool deferOrder = false);
     void startNow(Slot& s, int key, real freqHz, float velocity, std::uint64_t order);
     void shareSteps();
-    static int stepCost(const int* steps, int count);
     void renderSlot(Slot& s, float* l, float* r, int n);
     void renderMix(float* left, float* right, int n);
     void renderMixFused(float* left, float* right, int n);
@@ -202,7 +317,12 @@ private:
     int lastStarted_ = 0;
     int restartAt_ = 0;  // renderSlot: sample where a waiting note started
     mutable std::uint64_t serial_ = 0;
-    bool fused_ = true;
+    Stepping stepping_ = Stepping::Lanes;
+    double laneResidual_ = 0.0;
+    std::unique_ptr<lanes::Bank> lanes_;           // allocated by the first prepare()
+    void (*kernel_)(const lanes::Bank&, unsigned) = nullptr;
+    LaneIsa laneIsa_ = LaneIsa::Portable;
+    int passBudget_ = kMaxSubsteps;
 };
 
 }  // namespace qs

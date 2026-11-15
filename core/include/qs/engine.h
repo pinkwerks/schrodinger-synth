@@ -143,7 +143,8 @@ struct Analysis {
 // bound, about 60% of a core at N = 512 in the browser and natively (10.5% per step,
 // measured 2026-11-14 by the test "cost" on a Ryzen 9 9955HX3D). A note that wants more
 // goes flat instead of the audio crackling (E7 on the harmonic well wants 9: -7 cents, its
-// outer partials up to -85). PolyEngine may cap a voice lower (qs/poly.h).
+// outer partials up to -85). PolyEngine caps a voice lower only where its lane kernel has
+// neither AVX2 nor AVX-512 (qs/poly.h, "CPU budget").
 constexpr int kMaxSubsteps = 6;
 
 // Read-only copy of the state for a GUI. The audio thread fills it via snapshot();
@@ -210,13 +211,15 @@ public:
 
 private:
     // process() split per sample, for PolyEngine (core/src/poly.cpp), which steps all
-    // its voices in one fused loop over the grid. One call process(l, r, n) is exactly:
+    // its voices together (in SIMD lanes, or in one fused loop over the grid). One call
+    // process(l, r, n) is exactly:
     //   if (!beginBlock()) { l = r = 0 for n samples; return; }
-    //   for each sample k:  s = preSample();  s solver steps (stepTogether);
+    //   for each sample k:  s = preSample();  s solver steps (stepTogether or the lanes);
     //                       if (!postSample(l[k], r[k])) { l = r = 0 after k; break; }
     //   endBlock();
-    // with the same arithmetic in the same order, so the output is bit-identical (in a build
-    // that does not contract to FMA, such as the default -O3 for x86-64).
+    // with the same arithmetic in the same order, so with stepTogether the output is
+    // bit-identical (in a build that does not contract to FMA, such as the default -O3 for
+    // x86-64); with the lanes it is equal to rounding (qs/poly.h, "Stepping").
     // All of these are RT.
     friend class PolyEngine;
     bool beginBlock();                    // false: idle, the block is silent (no endBlock)
@@ -232,6 +235,32 @@ private:
     // clamped to 1..kMaxSubsteps (the default, no cap). It applies at once: a lower cap
     // lowers substeps() and lengthens dt, as a note above kMaxSubsteps does.
     void setMaxSubsteps(int cap);
+
+    // SIMD lanes (core/src/lanes.h): PolyEngine gives each voice one lane of a lane-major
+    // bank, grid point j of the voice at array[j * stride] in each array below, and its
+    // lane kernel then steps up to 8 voices at once. While the lane steps a voice, the lane
+    // holds its state: everything else that reads or changes the whole state (packet
+    // changes, moments, snapshot, the scalar steps) first copies it back, and the probe
+    // read-out and the end-of-block renormalise use the lane directly. All RT.
+    struct Lane {
+        real* qr = nullptr;  // state, in the solver's gauge as QR/QI
+        real* qi = nullptr;
+        real* er = nullptr;  // coefficients in the kernel's form (lanes.h): e_j and c_j
+        real* ei = nullptr;
+        real* cr = nullptr;
+        real* ci = nullptr;
+        int stride = 0;
+    };
+    void attachLane(const Lane& lane);  // the state stays where it is until the first lane step
+    bool laneReady() const;             // this segment is a Probe note (its steps may run in the lane)
+    void lanePrepare();                 // before a lane step: coefficients for dt, state into the lane
+    void laneStepped();                 // after it: the lane holds the state, simTime() advanced by dt
+    // Test hook (Stepping::LanesChecked), in place of lanePrepare and laneStepped: before
+    // the lane step, QR/QI hold its input as well as the lane; after it, laneChecked runs
+    // the scalar step() on that input, returns max |lane - scalar| over the grid relative to
+    // the scalar result's peak |psi|, and puts the scalar result in the lane.
+    void laneCheckPrepare();
+    real laneChecked();
 
     struct Impl;
     Impl* impl_;

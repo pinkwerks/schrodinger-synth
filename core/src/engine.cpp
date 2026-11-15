@@ -205,6 +205,22 @@ struct Engine::Impl {
              lean = 0, probe = 0, scanF = 1, pos = 0, mom = 0, pwidthF = 1, gainF = 1;
     } mod;
     bool anyLfo = false;
+    // The modulation the potential and the absorber were last built from (rebuildPotential).
+    // A control tick rebuilds them only when this changes: an LFO on a target that leaves
+    // V and the absorber alone (the probe, the scan speed, the gain, the packet) rebuilds
+    // neither, nor the coefficients unless a packet change re-gauged the state. The result
+    // is the same bit for bit, since V and the absorber are functions of these, the knobs
+    // (setParams marks a change) and the note (noteOn rebuilds).
+    struct VMod {
+        real depthF, widthF, shift, tilt, massF, box, anh, field, lean, leakEff;
+        bool operator==(const VMod& o) const {
+            return depthF == o.depthF && widthF == o.widthF && shift == o.shift && tilt == o.tilt && massF == o.massF &&
+                   box == o.box && anh == o.anh && field == o.field && lean == o.lean && leakEff == o.leakEff;
+        }
+    } vBuilt{};
+    VMod vMod() const {
+        return {mod.depthF, mod.widthF, mod.shift, mod.tilt, mod.massF, mod.box, mod.anh, mod.field, mod.lean, leakEff};
+    }
     // Packet knobs act on the running state: the values already applied to it, so a
     // change (knob or LFO) becomes a push, a kick or a stretch of that size.
     real posApplied = 0, momApplied = 0, widthApplied = 1;
@@ -225,6 +241,33 @@ struct Engine::Impl {
     real scanPhase = 0.0;
 
     mutable std::uint64_t serial = 0;
+
+    // SIMD lane (Engine::attachLane). inLane: the lane holds the current state and QR/QI
+    // are stale. Otherwise QR/QI are current, and laneCopy says the lane holds the same
+    // values (so the next lane step need not copy them in). laneCoef: the lane holds the
+    // coefficients for the current dt and V.
+    Engine::Lane lane;
+    mutable bool inLane = false;
+    mutable bool laneCopy = false;
+    bool laneCoef = false;
+
+    // Makes QR/QI current: copies the state back from the lane if the lane holds it.
+    void fromLane() const {
+        if (!inLane) return;
+        const int st = lane.stride;
+        for (int j = 0; j < n; ++j) {
+            QR[j] = lane.qr[j * st];
+            QI[j] = lane.qi[j * st];
+        }
+        inLane = false;
+        laneCopy = true;
+    }
+
+    // Before changing the state in QR/QI: makes them current, and the lane's copy stale.
+    void ownState() {
+        fromLane();
+        laneCopy = false;
+    }
 
     explicit Impl(int gridPoints) : n(std::clamp(gridPoints, 16, kMaxGrid)) {
         auto sz = [&](std::vector<real>& a) { a.assign(n, 0.0); };
@@ -316,6 +359,7 @@ struct Engine::Impl {
         offE = -0.5 * invMdx2;
         coefDt = -1.0;  // force coefficient rebuild
         potentialDirty = false;
+        vBuilt = vMod();
         absorbing = leakEff > 0.0;
         leaked = leaked || absorbing;
     }
@@ -339,6 +383,7 @@ struct Engine::Impl {
     // comes back to what it was before the change (the resampling and the grid edge move
     // it slightly): 1, or for a note that has leaked, what the absorber left.
     void applyPacketChange(real dxShift, real stretch, real dk) {
+        ownState();
         const real s0 = leaked ? normNow() : 1.0;
         if (dxShift != 0.0 || stretch != 1.0) {
             real m = 0.0, w = 0.0;
@@ -416,6 +461,37 @@ struct Engine::Impl {
             prevCi = cpi[j];
         }
         coefDt = dt;
+        laneCoef = false;
+    }
+
+    // The coefficients in the lane kernel's form (lanes.h): e_j = (1 - gam_j - i ad_j) / m_j
+    // and c_j = (cpr_j, cpi_j), where 1 / m_j = (imr_j, imi_j).
+    void exportCoefficients() {
+        const int st = lane.stride;
+        for (int j = 0; j < n; ++j) {
+            const real keep = 1.0 - gam[j];
+            lane.er[j * st] = keep * imr[j] + ad[j] * imi[j];
+            lane.ei[j * st] = keep * imi[j] - ad[j] * imr[j];
+            lane.cr[j * st] = cpr[j];
+            lane.ci[j * st] = cpi[j];
+        }
+        laneCoef = true;
+    }
+
+    // Before a lane step: what step() checks first, then whatever the lane lacks.
+    void lanePrepare() {
+        if (coefDt != dt) rebuildCoefficients();
+        if (!laneCoef) exportCoefficients();
+        if (!inLane) {
+            if (!laneCopy) {
+                const int st = lane.stride;
+                for (int j = 0; j < n; ++j) {
+                    lane.qr[j * st] = QR[j];
+                    lane.qi[j * st] = QI[j];
+                }
+            }
+            inLane = true;
+        }
     }
 
     void ensureCoefficients() {
@@ -425,6 +501,7 @@ struct Engine::Impl {
 
     // <H_s> and <H_s^2> - <H_s>^2 for the current state, H_s = H - eShift
     void moments(real& mean, real& spread) const {
+        fromLane();
         real m1 = 0.0, m2 = 0.0, nrm = 0.0;
         for (int j = 0; j < n; ++j) {
             const real dj = invMdx2 + v[j] - eShift;
@@ -443,6 +520,8 @@ struct Engine::Impl {
         const Params& q = noteP;
         real x0 = 0.0, sigma = 1.0;
         packetPlacement(q, xMin, xMax, dx, x0, sigma);
+        inLane = false;  // a new state, in QR/QI
+        laneCopy = false;
         real nrm = 0.0, peak = 0.0;
         for (int j = 0; j < n; ++j) {
             const real d = x[j] - x0;
@@ -487,6 +566,7 @@ struct Engine::Impl {
 
     // ---------------------------------------------------------------- solver
     void step() {
+        ownState();
         if (coefDt != dt) rebuildCoefficients();
         // forward sweep with the CN right-hand side computed on the fly
         const real bI = 0.5 * dt * offE;
@@ -520,9 +600,16 @@ struct Engine::Impl {
         t += dt;
     }
 
+    // The norm and the renormalise read the state where it is (QR/QI or the lane), with the
+    // same arithmetic either way.
     real normNow() const {
         real s = 0.0;
-        for (int j = 0; j < n; ++j) s += QR[j] * QR[j] + QI[j] * QI[j];
+        if (inLane) {
+            const int st = lane.stride;
+            for (int j = 0; j < n; ++j) s += lane.qr[j * st] * lane.qr[j * st] + lane.qi[j * st] * lane.qi[j * st];
+        } else {
+            for (int j = 0; j < n; ++j) s += QR[j] * QR[j] + QI[j] * QI[j];
+        }
         return s * dx;
     }
 
@@ -530,12 +617,19 @@ struct Engine::Impl {
         const real s = normNow();
         if (s > 0.0 && std::abs(s - 1.0) > 1e-12) {
             const real k = 1.0 / std::sqrt(s);
-            for (int j = 0; j < n; ++j) { QR[j] *= k; QI[j] *= k; }
+            if (inLane) {
+                const int st = lane.stride;
+                for (int j = 0; j < n; ++j) { lane.qr[j * st] *= k; lane.qi[j * st] *= k; }
+            } else {
+                for (int j = 0; j < n; ++j) { QR[j] *= k; QI[j] *= k; }
+                laneCopy = false;
+            }
         }
     }
 
     // ---------------------------------------------------------------- scan
     void buildTable(std::vector<real>& outR, std::vector<real>& outI) {
+        fromLane();
         const real c = std::cos(eShift * t), s = -std::sin(eShift * t);  // exp(-i eShift t)
         const real span = scanHi - scanLo;
         for (int k = 0; k < kTable; ++k) {
@@ -591,7 +685,7 @@ struct Engine::Impl {
         const bool l1 = p.lfoAmount > 0.0, l2 = p.lfo2Amount > 0.0;
         const real scanBefore = scanSpeedEff;
         computeMod();
-        if (l1 || l2) potentialDirty = true;
+        if ((l1 || l2) && !(vMod() == vBuilt)) potentialDirty = true;
         applyPacketKnobs();
         if (p.mapping == Mapping::Scan && scanSpeedEff != scanBefore) updatePitch();
         real fastest = 0.0;
@@ -618,6 +712,7 @@ struct Engine::Impl {
             std::fill(right, right + numSamples, 0.0f);
             return;
         }
+        ownState();  // this path steps QR/QI (after PolyEngine's lanes stepped the voice)
         const bool probe = p.mapping == Mapping::Probe;
         int i0 = 0;
         real f = 0.0;
@@ -756,8 +851,17 @@ struct Engine::Impl {
         if (run.probe) {
             const int i0 = run.i0;
             const real f = run.f;
-            const real ar = QR[i0] * (1 - f) + QR[i0 + 1] * f;
-            const real ai = QI[i0] * (1 - f) + QI[i0 + 1] * f;
+            // the state where it is: QR/QI, or the lane (the same values, so the same output)
+            const real* sr = QR;
+            const real* si = QI;
+            int st = 1;
+            if (inLane) {
+                sr = lane.qr;
+                si = lane.qi;
+                st = lane.stride;
+            }
+            const real ar = sr[i0 * st] * (1 - f) + sr[(i0 + 1) * st] * f;
+            const real ai = si[i0 * st] * (1 - f) + si[(i0 + 1) * st] * f;
             // pitch changed mid-block, or a packet change re-gauged the state
             if (run.rotTau != tau || run.rotShift != eShift) {
                 run.rotC = std::cos(eShift * t); run.rotS = -std::sin(eShift * t);
@@ -1012,6 +1116,7 @@ void Engine::process(float* left, float* right, int numSamples) { impl_->process
 
 void Engine::snapshot(Snapshot& out) const {
     const Impl& m = *impl_;
+    m.fromLane();
     out.n = m.n;
     out.xMin = m.xMin;
     out.xMax = m.xMax;
@@ -1053,6 +1158,7 @@ bool Engine::active() const { return impl_->stage != Impl::Stage::Idle; }
 const cplx* Engine::psi() const {
     // assembled on demand into a thread-local buffer (test hook; not for the audio path)
     static thread_local std::vector<cplx> buf;
+    impl_->fromLane();
     buf.resize(impl_->n);
     for (int j = 0; j < impl_->n; ++j) buf[j] = cplx(impl_->QR[j], impl_->QI[j]);
     return buf.data();
@@ -1071,6 +1177,42 @@ void Engine::setMaxSubsteps(int cap) {
     if (m.stage != Impl::Stage::Idle) m.updatePitch();  // the next step rebuilds the coefficients for the new dt
 }
 
+void Engine::attachLane(const Lane& lane) {
+    Impl& m = *impl_;
+    m.fromLane();  // a previous lane's state back in QR/QI
+    m.lane = lane;
+    m.laneCopy = false;
+    m.laneCoef = false;
+}
+
+bool Engine::laneReady() const { return impl_->run.probe && impl_->lane.stride > 0; }
+void Engine::lanePrepare() { impl_->lanePrepare(); }
+void Engine::laneStepped() { impl_->t += impl_->dt; }
+
+void Engine::laneCheckPrepare() {
+    Impl& m = *impl_;
+    m.fromLane();  // QR/QI current, and the lane holds the same values
+    m.lanePrepare();
+}
+
+real Engine::laneChecked() {
+    Impl& m = *impl_;
+    // The lane holds the kernel's result, QR/QI the step's input.
+    m.inLane = false;
+    m.laneCopy = false;
+    m.step();  // the scalar step from the same input; advances t
+    const int st = m.lane.stride;
+    real peak = 0.0, err = 0.0;
+    for (int j = 0; j < m.n; ++j) {
+        peak = std::max(peak, std::hypot(m.QR[j], m.QI[j]));
+        err = std::max(err, std::hypot(m.lane.qr[j * st] - m.QR[j], m.lane.qi[j * st] - m.QI[j]));
+        m.lane.qr[j * st] = m.QR[j];
+        m.lane.qi[j * st] = m.QI[j];
+    }
+    m.inLane = true;  // as after a lane step: the read-out and the renormalise use the lane
+    return peak > 0.0 ? err / peak : err;
+}
+
 int Engine::substepNeed() const {
     const Impl& m = *impl_;
     return m.stage == Impl::Stage::Idle || m.p.mapping != Mapping::Probe ? 0 : m.substepsWanted;
@@ -1086,6 +1228,7 @@ void Engine::stepTogether(Engine* const* voices, int count) {
     count = std::clamp(count, 0, 64);
     for (int i = 0; i < count; ++i) {
         v[i] = voices[i]->impl_;
+        v[i]->ownState();  // the state in QR/QI, if the voice was last stepped in a lane
         if (v[i]->coefDt != v[i]->dt) v[i]->rebuildCoefficients();  // as step() does
     }
     // Even groups of at most kFuseGroup (8 voices: 4 + 4, 7: 3 + 4, 5: 2 + 3), each
