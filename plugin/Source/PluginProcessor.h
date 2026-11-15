@@ -50,6 +50,8 @@ public:
     // (or, headless, from the thread that owns the processor).
     static const juce::StringArray& presetNames();
     void applyPreset(int index);
+    // Random but playable settings (see the ranges in the .cpp).
+    void randomize();
 
     // Blocks until the reference energy published to the audio thread was computed
     // from the current analysis-relevant parameters. Not for the audio thread.

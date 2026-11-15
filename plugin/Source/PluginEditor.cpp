@@ -291,6 +291,12 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
         b->onClick = [this, i] { processor_.applyPreset(i); };
         addAndMakeVisible(b);
     }
+    {
+        auto* b = presetButtons_.add(new juce::TextButton(juce::String::fromUTF8("\xf0\x9f\x8e\xb2 Random")));
+        b->setTooltip("Random but playable settings for every parameter");
+        b->onClick = [this] { processor_.randomize(); };
+        addAndMakeVisible(b);
+    }
 
     keyboard_.setAvailableRange(21, 108);
     keyboard_.setLowestVisibleKey(36);
@@ -445,9 +451,10 @@ void SchrodingerAudioProcessorEditor::resized() {
     row2.removeFromTop(4);
 
     auto presets = row2.reduced(4, 4);
-    const int bh = presets.getHeight() / 2, bw = presets.getWidth() / 2;
+    const int cols = 3, rows = (presetButtons_.size() + cols - 1) / cols;
+    const int bh = presets.getHeight() / std::max(1, rows), bw = presets.getWidth() / cols;
     for (int i = 0; i < presetButtons_.size(); ++i) {
-        const juce::Rectangle<int> cell(presets.getX() + (i % 2) * bw, presets.getY() + (i / 2) * bh, bw, bh);
+        const juce::Rectangle<int> cell(presets.getX() + (i % cols) * bw, presets.getY() + (i / cols) * bh, bw, bh);
         presetButtons_[i]->setBounds(cell.reduced(3, 2));
     }
 }

@@ -17,7 +17,7 @@
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <out.wav> [preset name or 0..3]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <out.wav> [preset name, 0..3, or random]\n", argv[0]);
         return 2;
     }
 
@@ -32,7 +32,10 @@ int main(int argc, char* argv[]) {
 
     const auto& names = SchrodingerAudioProcessor::presetNames();
     int preset = 0;
-    if (argc >= 3) {
+    bool randomize = false;
+    if (argc >= 3 && juce::String(argv[2]) == "random") {
+        randomize = true;
+    } else if (argc >= 3) {
         const juce::String arg(argv[2]);
         preset = names.indexOf(arg, true);
         if (preset < 0 && arg.containsOnly("0123456789")) preset = arg.getIntValue();
@@ -48,12 +51,15 @@ int main(int argc, char* argv[]) {
     proc->setPlayConfigDetails(0, 2, kRate, kBlock);
     proc->prepareToPlay(kRate, kBlock);
 
-    proc->applyPreset(preset);
+    if (randomize)
+        proc->randomize();
+    else
+        proc->applyPreset(preset);
     if (!proc->waitForAnalysis(30000)) {
         std::fprintf(stderr, "reference-energy analysis did not finish\n");
         return 1;
     }
-    std::printf("preset %s, eRef %.6f\n", names[preset].toRawUTF8(), proc->referenceEnergy());
+    std::printf("preset %s, eRef %.6f\n", randomize ? "random" : names[preset].toRawUTF8(), proc->referenceEnergy());
 
     juce::AudioBuffer<float> result(2, kTotal);
     juce::AudioBuffer<float> block(2, kBlock);

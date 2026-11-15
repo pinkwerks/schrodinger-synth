@@ -252,6 +252,38 @@ const juce::StringArray& SchrodingerAudioProcessor::presetNames() {
     return names;
 }
 
+void SchrodingerAudioProcessor::randomize() {
+    namespace id = qsp::id;
+    auto& rng = juce::Random::getSystemRandom();
+    auto uni = [&](float lo, float hi) { return lo + (hi - lo) * rng.nextFloat(); };
+    auto logUni = [&](float lo, float hi) { return lo * std::pow(hi / lo, rng.nextFloat()); };
+    auto pick = [&](int n) { return static_cast<float>(rng.nextInt(n)); };
+    std::map<std::string, float> v{
+        // free over the useful part of their ranges
+        {id::potential, pick(4)}, {id::mapping, pick(2)}, {id::output, pick(3)},
+        {id::mass, logUni(0.1f, 3.0f)}, {id::depth, logUni(0.5f, 30.0f)}, {id::width, uni(0.5f, 12.0f)},
+        {id::boxWidth, uni(8.0f, 30.0f)}, {id::anharmonic, rng.nextFloat() < 0.5f ? 0.0f : logUni(0.001f, 0.05f)},
+        {id::field, rng.nextFloat() < 0.5f ? 0.0f : uni(-0.5f, 0.5f)}, {id::lean, uni(-1.0f, 1.0f)},
+        {id::packetPos, uni(-6.0f, 6.0f)}, {id::momentum, uni(-3.0f, 3.0f)}, {id::packetWidth, uni(0.3f, 2.0f)},
+        {id::probePos, uni(-4.0f, 4.0f)}, {id::scanSpeed, logUni(0.5f, 20.0f)},
+        {id::lfoTarget, pick(qs::kLfoTargetCount)}, {id::lfoAmount, uni(0.0f, 0.6f)},
+        {id::lfoRate, logUni(0.05f, 8.0f)}, {id::lfoSync, pick(2)}, {id::lfoRatio, pick(qsp::kNumLfoRatios)},
+        {id::lfo2Target, pick(qs::kLfoTargetCount)}, {id::lfo2Amount, uni(0.0f, 0.6f)},
+        {id::lfo2Rate, logUni(0.05f, 8.0f)}, {id::lfo2Sync, pick(2)}, {id::lfo2Ratio, pick(qsp::kNumLfoRatios)},
+        // kept musical: never silent at once, never a 5 s attack
+        {id::leak, rng.nextFloat() < 0.7f ? 0.0f : uni(0.0f, 0.3f)}, {id::gain, uni(0.4f, 0.8f)},
+        {id::attack, logUni(0.002f, 0.3f)}, {id::decay, logUni(0.05f, 2.0f)}, {id::sustain, uni(0.5f, 1.0f)},
+        {id::release, logUni(0.05f, 2.0f)},
+    };
+    for (const auto& [pid, value] : v) {
+        if (auto* p = apvts.getParameter(pid)) {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(value));  // choices take their index
+            p->endChangeGesture();
+        }
+    }
+}
+
 void SchrodingerAudioProcessor::applyPreset(int index) {
     namespace id = qsp::id;
     const qs::Params d;
