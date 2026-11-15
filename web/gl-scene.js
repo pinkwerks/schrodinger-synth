@@ -123,7 +123,6 @@ export function moonShare(N, L) { return Math.max(0, (N[0] * L[0] + N[1] * L[1] 
 export const TREES = 6144;        // the forest's trees at most, all models (TREE_POOL each, a model chosen at random)
 export const TREE_POOL = 1024;
 export const PLANT_DZ = 0.5;      // true lengths of travel between the signal's plantings (2 sites and their twins at most) at Tree density 1
-export const TREE_FOG = [12, 16];  // world Z over which the background trees go into the fog
 const HISTORY_BLEND = 0.3;        // weight of the newest snapshot in each history row (about 3 rows', 3 frames', memory)
 const Z_FAR = 200;
 const CLIP_NEAR = 0.05, CLIP_FAR = 400;
@@ -787,6 +786,16 @@ export function levelOf(rms) {
 export function treeHeight(lvl, variation, lo, hi) {
   return inRange(lvl, lo, hi, true) * (0.85 + 0.3 * variation);
 }
+// How much of a tree shows, before the near-camera fade (PINE_VS vClear): seen through over
+// the last fifth before its far limit cap (true lengths; past it the tree is gone) and as it
+// shrinks to a pixel and a half on screen (px: its height there; under it, culled), so no
+// limit ever removes a tree that still shows.
+export const TREE_FADE_FROM = 0.8;
+export function treeShow(Zt, cap, px) {
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  if (!(Zt <= cap) || !(px >= 1.5)) return 0;
+  return (1 - ss(TREE_FADE_FROM * cap, cap, Zt)) * ss(1.5, 9, px);
+}
 // How much of a tree shows at a point dist from the eye (PINE_VS vClear; any one length
 // unit): seen through within NEAR_FADE_IN of fadeAt, whole from fadeAt on (Fade trees near
 // the camera; 0: never faded), so a trunk passing by the lens does not fill the screen. The
@@ -1203,8 +1212,9 @@ void main() {
   float lv = clamp(aTree.z - 1.0, 0.0, 1.0); lv = lv * lv * (3.0 - 2.0 * lv);   // treeHeight: smoothstep, then log
   float H = exp(mix(log(uTree.x), log(uTree.y), lv)) * (0.85 + 0.3 * aTree.w) * uLook2.y;
   // its size is its own, never the camera's (how near the eye it passes only fades it: vClear below)
-  // kept out to Tree distance, and drawn only while more than a pixel and a half tall
-  // (smaller, they have faded into the fog already: see vFog)
+  // kept out to Tree distance (uTree.w: the nearest of Tree distance, the land's final reach
+  // and the fog's full extent), and drawn only while more than a pixel and a half tall; by
+  // either limit it has already faded to nothing (treeShow, in vClear below), so none pops
   if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05)) { vClear = 1.0; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float X = aTree.x * uLook2.y;
   int slot = (int(uSeatRow.z) + gl_InstanceID) % ${TREE_POOL};   // its pool slot: what it is keeps with it
@@ -1231,6 +1241,8 @@ void main() {
   // seen through right by the eye (the sleigh), by its true distance from it alone (nearFade),
   // dithered, needles, snow and sheen alike
   vClear = uTreeFade.y > 0.0 ? smoothstep(uTreeFade.x, uTreeFade.y, length(tilt(p)) / uLook2.y) : 1.0;
+  // and seen through as it nears its far limit or shrinks to a pixel or two (treeShow)
+  vClear *= (1.0 - smoothstep(${TREE_FADE_FROM.toFixed(2)} * uTree.w, uTree.w, trueZ(Z))) * smoothstep(1.5, 9.0, H * uCam.x / max(Z, 0.05));
   vec3 N = normalize(vec3(mn.x * cl + mn.y * sl, -mn.x * sl + mn.y * cl, mn.z));
   float snow = smoothstep(0.45, 0.8, N.y + 0.3 * (fract(shade * 13.7 + aPos.y * 3.1) - 0.5)) * (aPart > 0.5 ? 0.4 : 1.0);
   vec3 needles = aPart > 0.5 ? vec3(0.16, 0.11, 0.07) * (0.8 + 0.4 * shade) : PINE * (0.7 + 0.6 * shade);   // bare wood or needles
@@ -1242,7 +1254,7 @@ void main() {
   // into the fog with distance, and before the tree is a few pixels tall, where its
   // edges would only alias
   // into the night fog as the ground does, and wholly by Tree distance, so no edge where they end
-  vFog = max(max(fogAt(max(Z, 0.0)), smoothstep(0.7 * uTree.w, uTree.w, trueZ(Z))), 1.0 - smoothstep(1.5, 9.0, H * uCam.x / max(Z, 0.05)));
+  vFog = fogAt(max(Z, 0.0));
 }
 `;
 
@@ -1951,18 +1963,20 @@ export class GLScene {
   // Plants a tree: at world X, at ground depth w (its Z less the ground's travel, uMove),
   // level (0..1: quiet to loud, how tall it is between the quietest and the Tallest trees)
   // with its variation, leaning lean radians towards +X, background for the forest no
-  // signal planted, turned yaw radians about its trunk. Replaces the oldest when the
-  // pool is full. Returns its slot.
+  // signal planted, turned yaw radians about its trunk. With its model's pool full it is not
+  // planted (-1): the oldest are retired only once past their far limit (pruneForest), where
+  // they have faded out, never while they still show.
   plantTree(X, w, level, variation, lean, background = false, yaw = 0) {
     // its model at random (a hash of how many have been planted: variety, not a signal)
     const gl = this.gl, d = this.treeData, k = this.forest[Math.min(this.forest.length - 1, Math.floor(hash01(this.treeSeq++ * 7 + 3) * this.forest.length))];
+    if (k.count >= TREE_POOL) { this.treesSkipped = (this.treesSkipped || 0) + 1; return -1; }
     const slot = k.head;
     d[0] = X; d[1] = w; d[2] = 1 + level; d[3] = variation; d[4] = lean; d[5] = background ? 1 : 0; d[6] = yaw;
     gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, slot * 32, d);
     k.cpu.set(d, slot * 8);
     k.head = (slot + 1) % TREE_POOL;
-    if (k.count < TREE_POOL) { k.count++; this.treeCount++; } else k.tail = (k.tail + 1) % TREE_POOL;   // full: the oldest goes
+    k.count++; this.treeCount++;
     return slot;
   }
 

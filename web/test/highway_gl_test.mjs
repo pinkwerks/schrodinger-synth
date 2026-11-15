@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -1308,6 +1308,28 @@ console.log('\n-- the snow always reads as falling');
   const most = Math.max(...worst.map((x) => x[2]));
   check(most < 0.05, `the visible flakes moving up the screen: at most ${(100 * most).toFixed(1)}% (eye 0.4, 1.8, 20 m; travel 1x and 3x): snow reads as falling`);
   check(snowDown(1, 0.5, 0.5, 1.5) === 1 && snowDown(0.3, -0.5, 0.3, 4.5) === 0, 'a flake above the eye always shows; one close below it, carried up the screen faster than it falls, does not');
+}
+
+console.log('\n-- no tree pops out');
+{
+  // every limit that removes a tree sits where it has already faded to nothing
+  const cap = 30;
+  let smooth = true, prev = treeShow(0, cap, 200);
+  for (let z = 0; z <= cap + 1; z += 0.01) { const a = treeShow(z, cap, 200); smooth &&= Math.abs(a - prev) < 0.01; prev = a; }
+  let small = true; prev = treeShow(5, cap, 0);
+  for (let px = 0; px <= 20; px += 0.01) { const a = treeShow(5, cap, px); small &&= Math.abs(a - prev) < 0.01; prev = a; }
+  check(treeShow(cap, cap, 200) === 0 && treeShow(TREE_FADE_FROM * cap, cap, 200) === 1 && treeShow(5, cap, 1.5) === 0 && smooth && small,
+    'a tree fades out over the last fifth before its far limit and as it shrinks to a pixel and a half: at either cull it is already invisible, and no frame changes it by more than a hair');
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const vs = src.slice(src.indexOf('const PINE_VS'), src.indexOf('const PINE_FS'));
+  check(/trueZ\(Z\) > uTree\.w \|\| H \* uCam\.x < 1\.5 \* max\(Z, 0\.05\)/.test(vs) && /vClear \*= \(1\.0 - smoothstep\(\$\{TREE_FADE_FROM\.toFixed\(2\)\} \* uTree\.w, uTree\.w, trueZ\(Z\)\)\) \* smoothstep\(1\.5, 9\.0, H \* uCam\.x \/ max\(Z, 0\.05\)\)/.test(vs) && /vFog = fogAt\(max\(Z, 0\.0\)\);/.test(vs),
+    'the pine shader culls exactly where its fade ends (and fogs only as the land does: no silhouette in fog colour)');
+  // a full pool plants no more: it never takes a tree that still shows
+  const gl = { bindBuffer() {}, bufferSubData() {} };
+  const k = { cpu: new Float32Array(TREE_POOL * 8), head: 5, tail: 5, count: TREE_POOL, buf: null };
+  const me = { gl, treeData: new Float32Array(8), forest: [k], treeSeq: 0, treeCount: TREE_POOL };
+  const slot = GLScene.prototype.plantTree.call(me, 1, 2, 0.5, 0.5, 0);
+  check(slot === -1 && k.tail === 5 && k.count === TREE_POOL && me.treesSkipped === 1, 'a model\'s pool full: the new tree is not planted, no live tree is taken');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);
