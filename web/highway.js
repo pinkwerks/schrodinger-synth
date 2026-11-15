@@ -26,8 +26,10 @@
 //   presents are thrown (Throw speed min..max); output loudness -> tree height (Shortest..
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
-//   speed); the sounding notes' energy levels (the engine's, as it plays them) -> lines down
-//   the lanes at their exact pitch (Energy levels on the road); the pointer's height -> the
+//   speed); the sounding notes' energy levels (the engine's, as it plays them) -> light trails'
+//   pitch (their place in the lane) and brightness, and the paint they leave on the road;
+//   each partial's drift against the note's harmonics -> its trail's height (Trail height
+//   min..max, a wave as fast as it is inharmonic); the pointer's height -> the
 //   crane (Low..High eye height and tilt); the pointer's side and pitch bend -> the roll.
 //   Random, not a signal: the presents' models, papers and sizes (Present size min..max),
 //   the trees' models.
@@ -49,7 +51,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, tiltPoint, DRIFT_W, markEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, trailPhaseStep, trailHeight, tiltPoint, DRIFT_W, markEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D } from './scene-settings.js';
@@ -378,9 +380,23 @@ export class NoteHighway {
     this.partials = new Float64Array(2 * 64);
     this.scanW = new Float64Array(12);
     this.specRow = new Uint8Array(SPEC_W);
+    // the partials sounding this frame, and the light trails' slots
+    this.partialList = new Float64Array(5 * 256);
+    this.partialInfo = new Float64Array(2 * 64);
+    this.trailKey = new Float64Array(TRAIL_SLOTS).fill(-1);
+    this.trailGen = new Float64Array(TRAIL_SLOTS);
+    this.trailPhase = new Float64Array(TRAIL_SLOTS);
+    this.trailSeen = new Uint8Array(TRAIL_SLOTS);
+    this.trailSlotOf = new Int32Array(256);
+    this.trailGens = 0;
+    this.trailIdx = -Infinity;
+    this.trailSpan = new Float64Array(2);
+    this.trailRow = new Float32Array(4 * (TRAIL_SLOTS + 1));
+    this.trailLit = -Infinity;
     this.synthParams = START;   // the page's starting preset, until setEnvelope brings the live parameters
     this.specIdx = -Infinity;      // the last spectrum row written
     this.specSeen = -Infinity;     // distance travelled at the last non-silent spectrum
+    this.specEver = false;
     this.specSpan = new Float64Array(2);
     // the forest: when to plant next, the level, and scratch for the sites
     this.plantNext = 0;
@@ -432,7 +448,7 @@ export class NoteHighway {
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
       defZ0: 0.6, defZ1: 1 + approachDepth(this.travel * MARK_TRAVEL * 1.04, 0, this.travel),
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
-      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
+      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
     };
     // the pointer, for the camera's tilt (CSS px; NaN until it moves)
     this.pointerX = NaN; this.pointerY = NaN;
@@ -464,10 +480,11 @@ export class NoteHighway {
     this.noteBox = new Float64Array(4);
     this.glLast = 0;
     this.glDirty = true;
+    this.glLastFps = 0;
     this.glStats = { draws: 0, cpuMs: 0, cpuSum: 0, cpuMax: 0, skipped: 0 };
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lostGL(); });
     canvas.addEventListener('webglcontextrestored', () => this.restoredGL());
-    if (this.startScene()) this.settings = mountSceneSettings(() => { this.glDirty = true; }, { renderer: 'gl' });
+    if (this.startScene()) this.settings = mountSceneSettings(() => { this.glDirty = true; }, { renderer: 'gl', debug: this.debugHooks() });
   }
 
   startScene() {
@@ -483,6 +500,35 @@ export class NoteHighway {
     this.glDirty = true;
     if (this.background && this.background.setRenderer) this.background.setRenderer('gl');
     return true;
+  }
+
+  // The Debug panel's hooks: the parts left out (live), the view, Freeze time and the stats.
+  // None of it is remembered or put in the link; ?gloff= ticks its boxes on load.
+  debugHooks() {
+    this.debug = this.debug || { freeze: false };
+    const sc = () => this.scene;
+    let lastT = 0, frameMs = 0;
+    return {
+      switches: SWITCHES,
+      views: DEBUG_VIEWS,
+      off: (name) => !!(sc() && sc().off.has(name)),
+      setOff: (name, on) => { const s = sc(); if (!s) return; if (on) s.off.add(name); else s.off.delete(name); this.glDirty = true; },
+      setView: (i) => { const s = sc(); if (s) s.view = i; this.glDirty = true; },
+      setFreeze: (on) => { this.debug.freeze = on; },
+      stats: () => {
+        const s = sc(), t = typeof performance !== 'undefined' ? performance.now() : 0;
+        frameMs = lastT ? (t - lastT) : 0; lastT = t;
+        const st = s ? s.stats : null, ms = this.glStats;
+        return {
+          gpu: st && Number.isFinite(st.gpuMs) ? st.gpuMs : null,
+          cpu: ms ? ms.cpuMs : null,
+          trees: s ? s.treeCount : 0,
+          presents: s ? s.gifts.reduce((n, k) => n + k.count, 0) : 0,
+          flakes: Math.round(this.glView.snowCount || 0),
+          fps: this.glLastFps || 0,
+        };
+      },
+    };
   }
 
   // Debug: ?gloff=a,b,... in the page's address leaves those parts out of the WebGL scene
@@ -948,36 +994,99 @@ export class NoteHighway {
 
   // The spectrum rows the clock passed since the last frame. Returns whether the
   // spectrum showed anything in the last TRAVEL seconds.
-  updateSpectrum(now) {
-    // the energy levels of the notes sounding, a row per 1 / ROWS_PER_Z of distance in the
-    // ring (Energy levels on the road; off: no work at all)
-    const v = this.glView, d = this.dist;
+  updateSpectrum(now, dt = 0) {
+    // the energy levels of the notes sounding: painted on the snow down their lanes (Energy
+    // levels on the road) and drawn into the air as light trails (Light trails), a row per
+    // 1 / ROWS_PER_Z of distance in each ring; both off: no work at all
+    const v = this.glView, d = this.dist, set = this.settings;
+    const paint = set.spectrum > 0, trails = !!set.trails;
     v.specOn = false;
-    if (now === null || !(this.settings.spectrum > 0)) return false;
-    const span = specAdvance(this.specIdx, d, ROWS_PER_Z, SPEC_ROWS, this.specSpan);
-    if (span[0] <= span[1]) {
-      const row = this.specRow, p = this.synthParams || {}, mapping = p.mapping | 0, output = p.output | 0;
-      row.fill(0);
-      let sw = null;
-      if (mapping === 1) {
-        const ring = this.background && this.background.ring;
-        if (ring && ring.filled > 0) sw = scanWeights(ring.height, ring.phase, ring.slot(0) * ring.points, ring.points, this.scanW);
-      }
-      let any = false;
-      for (let i = 0; i < this.soundCount; ++i) {
-        const f = noteHz(this.soundNotes[2 * i]), loud = this.soundNotes[2 * i + 1];
-        const k = levelPartials(mapping, output, f, this.levelsRef, this.levelsE, this.levelsP, this.levelsN, this.partials, sw);
-        for (let j = 0; j < k; ++j) { lightPartial(row, this.partials[2 * j], this.partials[2 * j + 1] * loud); any = true; }
-      }
-      if (any) this.specSeen = d;
-      // silent for longer than the ring holds: its rows are all dark already
-      if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1]);
-      this.specIdx = span[1];
+    v.trailsOn = trails;
+    if (now === null || !(paint || trails)) return false;
+    // this frame's partials, once: [note, its identity, ratio to the note, Hz, brightness]
+    const p = this.synthParams || {}, mapping = p.mapping | 0, output = p.output | 0;
+    let sw = null;
+    if (mapping === 1) {
+      const ring = this.background && this.background.ring;
+      if (ring && ring.filled > 0) sw = scanWeights(ring.height, ring.phase, ring.slot(0) * ring.points, ring.points, this.scanW);
     }
-    v.specPos = specPos(d, 0, ROWS_PER_Z, SPEC_ROWS);
-    v.specOn = d - this.specSeen < SPEC_ROWS / ROWS_PER_Z;
-    return v.specOn && span[0] <= span[1];
+    const list = this.partialList;
+    let n = 0;
+    for (let i = 0; i < this.soundCount; ++i) {
+      const note = this.soundNotes[2 * i], f = noteHz(note), loud = this.soundNotes[2 * i + 1];
+      const k = levelPartials(mapping, output, f, this.levelsRef, this.levelsE, this.levelsP, this.levelsN, this.partials, sw, this.partialInfo);
+      for (let j = 0; j < k && n < list.length / 5; ++j, ++n) {
+        list[5 * n] = note; list[5 * n + 1] = this.partialInfo[2 * j]; list[5 * n + 2] = this.partialInfo[2 * j + 1];
+        list[5 * n + 3] = this.partials[2 * j]; list[5 * n + 4] = this.partials[2 * j + 1] * loud;
+      }
+    }
+    let changed = false;
+    if (paint) {
+      const span = specAdvance(this.specIdx, d, ROWS_PER_Z, SPEC_ROWS, this.specSpan);
+      if (span[0] <= span[1]) {
+        const row = this.specRow;
+        row.fill(0);
+        for (let i = 0; i < n; ++i) lightPartial(row, list[5 * i + 3], list[5 * i + 4]);
+        if (n > 0) { this.specSeen = d; this.specEver = true; }
+        // silent for longer than the ring holds: its rows are all dark already
+        if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1]);
+        this.specIdx = span[1];
+        changed = true;
+      }
+      v.specPos = specPos(d, 0, ROWS_PER_Z, SPEC_ROWS);
+      // on whenever anything has been painted (the paint already on the road never switches off with what sounds now)
+      v.specOn = !!this.specEver;
+    }
+    if (trails) changed = this.updateTrails(list, n, d, dt) || changed;
+    return changed;
   }
+
+  // The light trails: each partial keeps its slot while it sounds (a new one, its phase from
+  // 0, at its note-on); its phase turns at its drift against the harmonics (trailPhaseStep);
+  // each row of distance it deposits its world X (its exact pitch in its lane, where the lanes
+  // are now), its height above the snow (trailHeight) and its brightness. Nothing deposited
+  // changes after.
+  updateTrails(list, n, d, dt) {
+    const v = this.glView, set = this.settings, L = this.layout, key = this.trailKey, gen = this.trailGen, ph = this.trailPhase, seen = this.trailSeen;
+    const lo = Math.min(set.trailMinM, set.trailMaxM) / EYE_M, hi = Math.max(set.trailMinM, set.trailMaxM) / EYE_M;
+    seen.fill(0);
+    const slotOf = this.trailSlotOf;
+    for (let i = 0; i < n; ++i) {
+      const id = list[5 * i] * 4096 + list[5 * i + 1];
+      let k = key.indexOf(id);
+      const on = k < 0;
+      if (on) { k = key.indexOf(-1); if (k < 0) { slotOf[i] = -1; continue; } key[k] = id; gen[k] = ++this.trailGens; ph[k] = 0; }   // its note-on: from phase 0
+      seen[k] = 1;
+      slotOf[i] = k;
+      if (!on) ph[k] += trailPhaseStep(noteHz(list[5 * i]), list[5 * i + 2], set.trailWave, dt);
+    }
+    for (let k = 0; k < key.length; ++k) if (!seen[k]) key[k] = -1;   // its partial is gone: free (its trail ends)
+    const span = specAdvance(this.trailIdx, d, ROWS_PER_Z, TRAIL_ROWS, this.trailSpan);
+    v.trailPos = (((d * ROWS_PER_Z) % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS;
+    v.trailGain = 1;
+    if (span[0] > span[1]) return false;
+    this.trailIdx = span[1];
+    if (n > 0) this.trailLit = d;
+    // silent for longer than the ring holds: its rows are all dark already (a row left
+    // unwritten would show what was deposited there a lap ago)
+    else if (!(d - this.trailLit < TRAIL_ROWS / ROWS_PER_Z || this.trailLit > d)) return false;
+    const row = this.trailRow, ce = 1 / v.look[5];
+    row.fill(0);
+    row[0] = ce;   // the near edge's depth (the eye's height) when this row is laid
+    for (let i = 0; i < n; ++i) {
+      const k = slotOf[i];
+      if (k < 0 || !L) continue;
+      const pitch = 69 + 12 * Math.log2(list[5 * i + 3] / 440), kn = Math.round(pitch), ki = kn - L.lo;
+      if (ki < 0 || kn > L.hi) continue;   // no lane for it
+      const within = pitch - kn + 0.5;
+      const X = (v.roadX0 + v.roadW * (L.left[ki] + within * L.width[ki])) * ce;
+      const o = 4 * (1 + k);
+      row[o] = X; row[o + 1] = trailHeight(ph[k], lo, hi); row[o + 2] = Math.min(1, list[5 * i + 4]); row[o + 3] = gen[k];
+    }
+    this.scene.writeTrails(row, span[0], span[1]);
+    return true;
+  }
+
 
 
 
@@ -987,6 +1096,7 @@ export class NoteHighway {
   // recede and nothing else moves. Then the time a note's mark stays on the
   // road (horizonT) is the time the ground took to travel the marks' depth.
   travelOn(now, dt, still, player) {
+    if (this.debug && this.debug.freeze) { this.lastAudio = now; this.glView.scroll = this.dist; return; }   // Freeze time: the ground stands
     const set = this.settings;
     const song = player && player.playing && player.song ? player.song : null;
     const qpm = song && set.tempo ? tempoAt(song.tempos, player.position()) : null;
@@ -1291,7 +1401,7 @@ export class NoteHighway {
     this.snowfall(ring, dt);
     // a typical momentum for the throws: the largest |<p>| lately, easing down over 20 s
     if (ring && ring.packetOk) this.pRef = Math.max(Math.abs(ring.meanP), 1 + (this.pRef - 1) * Math.exp(-dt / 20));
-    const spectrum = this.updateSpectrum(now);
+    const spectrum = this.updateSpectrum(now, dt);
     this.plantTrees(t, ring, still);
     const tilting = this.updateTilt(dt, still);
     // (under reduced motion the notes only move when the audio clock does)
@@ -1326,7 +1436,11 @@ export class NoteHighway {
     v.wire = !!set.wire;
     v.snowTime = t;
     v.audioNow = now;
+    if (this.debug && this.debug.freeze && this.frozenLast) this.flyEpoch += t - this.frozenLast;   // Freeze time: the presents' and snow's clock stands too
+    this.frozenLast = t;
     v.flyNow = t - this.flyEpoch;
+    v.snowTime = v.flyNow;
+    if (this.glLast) this.glLastFps += (1 / Math.max(1e-3, t - this.glLast) - this.glLastFps) * 0.1;   // frames drawn a second (smoothed)
     this.glLast = t;
     sc.render(v, t, dt);
     this.drawnNow = now;

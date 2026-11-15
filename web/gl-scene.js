@@ -43,7 +43,7 @@ import { TREE_MODELS, WOOD, triangleEdges } from './tree-models.js';
 export { POINTS };
 
 export const SPEC_RATE = 60;      // spectrum rows per second at 1x (ROWS_PER_Z times BASE_SPEED)
-export const SPEC_ROWS = 256;     // 6.4 units of distance of spectrum: past where it fades out
+export const SPEC_ROWS = 1024;    // the energy levels' paint: 25.6 units (46 m) of distance, fading out over its last quarter
 // The notes' marks texture is in the world, around the eye (true lengths): across, X =
 // MARK_A sinh(MARK_B s) for s from -1 to 1 (fine by the road, coarse far out, wide enough for
 // marks made with the crane at its highest); along, depth from MARK_Z0 to MARK_Z1 evenly in
@@ -286,10 +286,13 @@ export function midiFreq(n) { return 440 * Math.pow(2, (n - 69) / 12); }
 export const SPEC_W = 1024;      // the ring's texels across: 8 to a semitone, so a partial shows at its exact pitch
 export const LEVEL_PAIRS = 24, SCAN_HARMONICS = 12;
 // mapping: 0 Probe, 1 Scan; output: 0 Re / Im, 1 Prob, 2 Mono (params.js CHOICES).
-export function levelPartials(mapping, output, f, eRef, energy, population, n, out, scanWeights = null) {
+// info (optional): per partial its identity (a level n, a pair n * 64 + m, or a harmonic h)
+// and its frequency over the note's, [id, ratio].
+export function levelPartials(mapping, output, f, eRef, energy, population, n, out, scanWeights = null, info = null) {
   let k = 0;
+  const note = (id, r) => { if (info) { info[2 * k] = id; info[2 * k + 1] = r; } };
   if (mapping === 1) {
-    for (let h = 1; h <= SCAN_HARMONICS && 2 * k + 1 < out.length; ++h) { out[2 * k] = h * f; out[2 * k + 1] = scanWeights ? scanWeights[h - 1] : 1 / h; k++; }
+    for (let h = 1; h <= SCAN_HARMONICS && 2 * k + 1 < out.length; ++h) { note(h, h); out[2 * k] = h * f; out[2 * k + 1] = scanWeights ? scanWeights[h - 1] : 1 / h; k++; }
     return k;
   }
   if (!(eRef > 0) || !energy || n <= 0) return 0;
@@ -300,6 +303,7 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
     for (let i = 0; i < n && 2 * k + 1 < out.length; ++i) {
       const w = population[i] / pmax;
       if (w < 1e-3) continue;
+      note(i, Math.abs(energy[i]) / eRef);
       out[2 * k] = (f * Math.abs(energy[i])) / eRef; out[2 * k + 1] = w; k++;
     }
     return k;
@@ -309,12 +313,24 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
   for (let i = 0; i < n; ++i) for (let j = i + 1; j < n; ++j) {
     const w = (population[i] * population[j]) / (pmax * pmax);
     if (w < 1e-3) continue;
-    if (k < max) { out[2 * k] = (f * Math.abs(energy[i] - energy[j])) / eRef; out[2 * k + 1] = w; k++; continue; }
+    const r = Math.abs(energy[i] - energy[j]) / eRef;
+    if (k < max) { note(i * 64 + j, r); out[2 * k] = f * r; out[2 * k + 1] = w; k++; continue; }
     let lo = 0; for (let q = 1; q < k; ++q) if (out[2 * q + 1] < out[2 * lo + 1]) lo = q;
-    if (w > out[2 * lo + 1]) { out[2 * lo] = (f * Math.abs(energy[i] - energy[j])) / eRef; out[2 * lo + 1] = w; }
+    if (w > out[2 * lo + 1]) { out[2 * lo] = f * r; out[2 * lo + 1] = w; if (info) { info[2 * lo] = i * 64 + j; info[2 * lo + 1] = r; } }
   }
   return k;
 }
+// The light trails: each partial's trail is drawn into the air as it sounds, its height a wave
+// of its drift against the note's harmonics. A partial at r times the note's frequency f
+// strays from the nearest harmonic by d = r - round(r), so it beats against the harmonic
+// grid at f d Hz: its phase turns at that rate times speed (Trail wave speed, slowing it to
+// be seen), and its height swings between min and max with it. A harmonic partial draws a
+// level trail; the more inharmonic, the faster its wave.
+export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512;   // partials at once; rows (12.8 units of distance)
+export function harmonicDrift(r) { return Number.isFinite(r) ? r - Math.round(r) : 0; }
+export function trailPhaseStep(f, r, speed, dt) { return 2 * Math.PI * f * harmonicDrift(r) * speed * Math.max(0, dt); }
+export function trailHeight(phase, min, max) { return min + (max - min) * (0.5 + 0.5 * Math.sin(phase)); }
+
 // Lights a partial at frequency hz (Hz) with weight w (0..1) in a ring row (SPEC_W bytes
 // over MIDI 0..128): a thin line at its exact pitch, its brightest seen.
 export function lightPartial(row, hz, w) {
@@ -1006,6 +1022,13 @@ void main() {
   if (psi.x > 0.01) alb = mix(alb, phaseColour(atan(psi.z, psi.y), psi.x), smoothstep(0.02, 0.3, psi.x) * 0.6 * ON_RIDGE);
   vPos = vec3(X, h - 1.0, Z);
   vLit = moonlit(alb, N, Z) + moonSheen(vPos, N, 18.0, vec3(0.04), 0.9, length(vec2(Xt, Zt)));   // snow: broad, faint, brighter grazing
+  // the Debug panel's views of the ground
+  int dv = DEBUG_VIEW;
+  if (dv == 1) vLit = moonlit(vec3(0.75), N, Z);                                        // lighting only: flat albedo
+  else if (dv == 2) vLit = alb * 0.6;                                                   // albedo only: no lighting
+  else if (dv == 3) vLit = N * 0.5 + 0.5;                                               // normals
+  else if (dv == 4) vLit = phaseColour(atan(psi.z, psi.y), max(psi.x, 0.25)) * 0.6;   // the phase colour only
+  else if (dv == 5) vLit = vec3(smoothstep(0.15, 0.85, psi.w));                          // the V surface only
   vec4 cp = project(vPos);
   gl_Position = cp;
   vFogC = fogColour(vec2((cp.x / cp.w + 1.0) * 0.5 * uView.x, (1.0 - cp.y / cp.w) * 0.5 * uView.y));
@@ -1043,17 +1066,27 @@ void main() {
   // derivatives first, outside any branch
   vec2 duv = markUv(X / uLook2.y, Z / uLook2.y);
   vec2 gx = dFdx(duv), gy = dFdy(duv);
+  float rowFw = fwidth(max(0.0, Z - 1.0) * uSpec.z), laneFw = fwidth(u) * ${(SPEC_W * 0.6).toFixed(1)};   // the paint's rows and texels a pixel covers
   vec3 col = vLit * (1.0 + 0.25 * vFresh);
   vec3 emis = vHalo;
   // the spectrum, faintly in the snow of each key's lane, flowing away from the keys
   float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * smoothstep(uRoad2.x, 1.0, Z);
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
+    // Spray paint: each row was painted once, at the keys, and only recedes with the ground
+    // since (fading over the ring's last quarter and into the fog, never with what sounds now)
     float back = max(0.0, Z - 1.0) * uSpec.z;   // rows back: the distance travelled since this row was at the keys
-    if (back < uSpec.y - 3.0) {
+    float fade = 1.0 - smoothstep(0.75, 0.97, back / uSpec.y);
+    if (fade > 0.0) {
       vec4 lane = texture(uLaneTex, vec2(u, 0.5));
       float note = floor(lane.r * 255.0 + 0.5), within = lane.b;   // its key, and where across its lane
-      float e = texture(uSpecTex, vec2((note + within) / 128.0, (uSpec.x - back) / uSpec.y)).r;   // the levels sounding at this exact pitch
-      float fade = 1.0 - smoothstep(3.9, 5.4, Z - 1.0);
+      float row = uSpec.x - back, x = (note + within) / 128.0;
+      float e = texture(uSpecTex, vec2(x, row / uSpec.y)).r;   // the levels painted at this exact pitch
+      // speckled like spray on snow: a static grain per painted row and texel (it rides with
+      // the paint), smoothed away where a pixel covers many of them
+      float rowAt = floor(mod(row, uSpec.y)), texel = floor(x * ${SPEC_W.toFixed(1)});
+      float speck = hash12(vec2(texel, rowAt)) * 0.7 + hash12(vec2(texel * 0.37 + 3.1, rowAt * 1.7)) * 0.3;
+      float fine = 1.0 - smoothstep(0.6, 2.0, max(rowFw, laneFw));
+      e *= mix(1.0, 0.35 + 1.1 * speck, fine);
       emis += mix(vec3(0.02, 0.10, 0.24), vec3(0.20, 0.48, 0.85), e) * e * 0.34 * fade * band * uSpec.w;
     }
   }
@@ -1333,6 +1366,64 @@ out vec4 o;
 void main() { o = vec4(vSeat, 0.0, 0.0, 1.0); }
 `;
 
+// The light trails: a glowing ribbon per partial, each segment between two deposits (rows of
+// the trail texture: texel 0 the eye's height then, texel 1 + k the partial in slot k: world X,
+// height above the snow, brightness, its trail's tag), facing the camera, a few pixels wide.
+const TRAIL_VS = COMMON + FOG + HEIGHT + LIGHT + `
+layout(location = 0) in vec2 aCorner;   // along (0 the newer deposit, 1 the older), across (-1..1)
+uniform sampler2D uTrails;
+uniform vec4 uTrail;   // the newest row's ring position (fractional), rows, rows per unit of distance, the glow's strength
+out float vAcross;
+out float vGlow;
+out float vFog;
+float trailGround(float Xt, float Zt) {
+  // the snow under the lanes: the band's level (the band pass's), the marks, less the camera's rise
+  float lvl = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Zt) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : 0.0;
+  vec2 uv = markUv(Xt, Zt);
+  vec4 d = inside(uv) ? textureLod(uDeform, uv, 0.0) : vec4(0.0);
+  return (lvl * uRidgeB.y * uLook.x - uLook2.w + max(d.r, d.b * 0.7) * uRoad.w) * ON_DISPLACE;
+}
+void main() {
+  int k = gl_InstanceID % ${TRAIL_SLOTS}, j = gl_InstanceID / ${TRAIL_SLOTS};
+  int rows = int(uTrail.y), newest = int(floor(uTrail.x));
+  int rA = ((newest - j) % rows + rows) % rows, rB = ((newest - j - 1) % rows + rows) % rows;
+  vec4 a = texelFetch(uTrails, ivec2(1 + k, rA), 0), b = texelFetch(uTrails, ivec2(1 + k, rB), 0);
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  vAcross = 0.0; vGlow = 0.0; vFog = 1.0;
+  if (a.z <= 0.0 || b.z <= 0.0 || a.w != b.w || ON_TRAILS < 0.5) return;
+  float cA = texelFetch(uTrails, ivec2(0, rA), 0).x, cB = texelFetch(uTrails, ivec2(0, rB), 0).x;
+  float fr = uTrail.x - floor(uTrail.x);
+  float zA = cA + (float(j) + fr) / uTrail.z, zB = cB + (float(j) + 1.0 + fr) / uTrail.z;   // true depths now
+  float s = uLook2.y;
+  vec4 pA = project(vec3(a.x * s, (trailGround(a.x, zA) + a.y) * s - 1.0, zA * s));
+  vec4 pB = project(vec3(b.x * s, (trailGround(b.x, zB) + b.y) * s - 1.0, zB * s));
+  if (pA.w <= 0.02 || pB.w <= 0.02) return;
+  float along = aCorner.x;
+  vec4 p = mix(pA, pB, along);
+  vec2 sA = pA.xy / pA.w * uView.xy, sB = pB.xy / pB.w * uView.xy;
+  vec2 dir = sB - sA;
+  dir = length(dir) > 1e-4 ? normalize(dir) : vec2(1.0, 0.0);
+  float z = mix(zA, zB, along), w = clamp(0.035 * uCam.x / max(z * s, 0.05), 1.5, 9.0);   // a few cm wide, in px
+  p.xy += vec2(-dir.y, dir.x) * aCorner.y * w / uView.xy * p.w * 2.0;
+  gl_Position = p;
+  vAcross = aCorner.y;
+  float back = float(j) + along;
+  vGlow = mix(a.z, b.z, along) * uTrail.w * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back));
+  vFog = fogAt(z * s);
+}
+`;
+const TRAIL_FS = `#version 300 es
+precision highp float;
+in float vAcross;
+in float vGlow;
+in float vFog;
+out vec4 o;
+void main() {
+  float g = exp(-3.0 * vAcross * vAcross) * vGlow * (1.0 - vFog);
+  o = vec4(vec3(0.45, 0.75, 1.0) * g + vec3(0.6, 0.8, 1.0) * g * g * 0.5, 1.0);
+}
+`;
+
 const PINE_FS = `#version 300 es
 precision mediump float;
 in vec3 vCol;
@@ -1602,11 +1693,15 @@ function compile(gl, type, src) {
   return s;
 }
 
-// Debug switches (GLScene options.off): parts of the scene left out, as shader constants
-// the compiler folds away, so they cost nothing when unused.
-export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'detail', 'displace', 'ridge', 'deform', 'light', 'snow', 'stars', 'fog', 'pines'];
+// Debug switches (GLScene options.off, the Debug panel, ?gloff=): parts of the scene left
+// out, read by the shaders as uniforms (setOn), so they change live. (15 at most: the
+// fourth uniform's last place is the debug view.)
+export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'ridge', 'deform', 'light', 'snow', 'stars', 'fog', 'pines'];
+// The Debug panel's views of the ground (0: the scene as it is).
+export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase colour only', 'V surface only'];
 function switches(off) {
-  return SWITCHES.map((n) => `const float ON_${n.toUpperCase()} = ${off.has(n) ? '0.0' : '1.0'};`).join('\n');
+  // uniforms, so the Debug panel can turn parts off live (uOnD.w: the debug view, DEBUG_VIEWS)
+  return 'uniform vec4 uOnA, uOnB, uOnC, uOnD;\n' + SWITCHES.map((n, i) => `#define ON_${n.toUpperCase()} uOn${'ABCD'[i >> 2]}.${'xyzw'[i & 3]}`).join('\n') + '\n#define DEBUG_VIEW int(uOnD.w + 0.5)';
 }
 
 function program(gl, vs, fs, uniforms, off = new Set()) {
@@ -1622,7 +1717,7 @@ function program(gl, vs, fs, uniforms, off = new Set()) {
   gl.deleteShader(f);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(`link: ${gl.getProgramInfoLog(p)}`);
   const u = {};
-  for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
+  for (const name of [...uniforms, 'uOnA', 'uOnB', 'uOnC', 'uOnD']) u[name] = gl.getUniformLocation(p, name);
   return { p, u };
 }
 
@@ -1644,6 +1739,7 @@ export class GLScene {
   constructor(gl, { off = new Set() } = {}) {
     this.gl = gl;
     this.off = off;
+    this.view = 0;   // the Debug panel's view of the ground (DEBUG_VIEWS)
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
     const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
@@ -1775,6 +1871,17 @@ export class GLScene {
       this.seatProg = program(gl, SEAT_VS, SEAT_FS, [...U_VIEW, ...U_HEIGHT, 'uSeatRow', 'uTree'], off);
     }
     this.travelEpoch = 0;
+    // the light trails: deposits in a float ring, a ribbon segment between neighbours
+    this.trailTex = texture(gl, TRAIL_SLOTS + 1, TRAIL_ROWS, gl.RGBA32F, { filter: gl.NEAREST, wrapT: gl.REPEAT });
+    this.trailEver = false;
+    this.trailProg = program(gl, TRAIL_VS, TRAIL_FS, [...U_VIEW, ...U_HEIGHT, 'uTrails', 'uTrail'], off);
+    this.trailVao = gl.createVertexArray();
+    gl.bindVertexArray(this.trailVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
     // the band's level per mesh row (R16F, filtered between rows)
     this.bandReady = false;
     if (this.seatOk) {
@@ -1944,6 +2051,16 @@ export class GLScene {
 
   // Spectrum rows from ring index `from` to `to` (inclusive, at most SPEC_ROWS), all
   // holding these 128 levels.
+  // The trail ring's rows from..to, each the row of deposits given ((TRAIL_SLOTS + 1) x 4 floats).
+  writeTrails(row, from, to) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.trailTex);
+    for (let k = Math.max(from, to - TRAIL_ROWS + 1); k <= to; ++k) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, TRAIL_SLOTS + 1, 1, gl.RGBA, gl.FLOAT, row);
+    }
+    this.trailEver = true;
+  }
+
   // The ring's rows from..to, each the row of SPEC_W bytes given (lightPartial).
   writeSpectrum(row, from, to) {
     const gl = this.gl;
@@ -2008,6 +2125,16 @@ export class GLScene {
       if (h > best) best = h;
     }
     return best * moundH;
+  }
+
+  // The Debug panel's switches and view for program P (this.off: the parts left out; this.view).
+  setOn(P) {
+    const gl = this.gl, u = P.u, v = (n) => (this.off.has(n) ? 0 : 1);
+    const S = SWITCHES;
+    if (u.uOnA) gl.uniform4f(u.uOnA, v(S[0]), v(S[1]), v(S[2]), v(S[3]));
+    if (u.uOnB) gl.uniform4f(u.uOnB, v(S[4]), v(S[5]), v(S[6]), v(S[7]));
+    if (u.uOnC) gl.uniform4f(u.uOnC, v(S[8]), v(S[9]), v(S[10]), v(S[11]));
+    if (u.uOnD) gl.uniform4f(u.uOnD, v(S[12]), v(S[13]), v(S[14]), this.view | 0);
   }
 
   // The ground's travel as the shaders see it (uMove): planting depths are relative to it.
@@ -2136,7 +2263,7 @@ export class GLScene {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.bandFbo);
       gl.viewport(0, 0, rows, 1);
       gl.disable(gl.DEPTH_TEST);
-      gl.useProgram(B.p);
+      gl.useProgram(B.p); this.setOn(B);
       this.bandReady = false;
       this.setHeight(B.u, v, zMin, moonX, moonRx, moonRy);
       gl.bindVertexArray(this.emptyVao);
@@ -2147,7 +2274,7 @@ export class GLScene {
       this.bandReady = true;
     }
     const G = this.ground, gu = G.u;
-    gl.useProgram(G.p);
+    gl.useProgram(G.p); this.setOn(G);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
     gl.uniform4f(gu.uRoad2, v.roadZ0, 0, 0, 0);
     gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z / v.look[5], v.specOn ? v.specGain : 0);
@@ -2178,7 +2305,7 @@ export class GLScene {
       let set = false;
       for (const k of this.gifts) {
         if (k.count === 0) continue;
-        if (!set) { gl.useProgram(P.p); this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy); gl.uniform4f(P.u.uGift, 0, v.flyNow, 1, v.presentScale); set = true; }
+        if (!set) { gl.useProgram(P.p); this.setOn(P); this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy); gl.uniform4f(P.u.uGift, 0, v.flyNow, 1, v.presentScale); set = true; }
         gl.uniform4f(P.u.uModel, k.model.pivot, k.model.ribbon, PRESENT_MODELS.indexOf(k.model) === CANDY ? 1 : 0, 0);
         gl.bindVertexArray(k.vao);
         gl.uniform4f(P.u.uWire, 0, 0, 0, 0);
@@ -2202,7 +2329,7 @@ export class GLScene {
       gl.viewport(0, 0, TREE_POOL, this.forest.length);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
-      gl.useProgram(P.p);
+      gl.useProgram(P.p); this.setOn(P);
       this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy);
       gl.uniform4f(P.u.uTree, v.treeMin, v.treeMax, v.treeVariety, v.treeDist);
       this.forest.forEach((k, row) => {
@@ -2220,7 +2347,7 @@ export class GLScene {
     }
     if (this.treeCount > 0 && v.treesOn && !(this.skip & SKIP_PINES) && !this.off.has('pines')) {
       const T = this.pine;
-      gl.useProgram(T.p);
+      gl.useProgram(T.p); this.setOn(T);
       this.setHeight(T.u, v, zMin, moonX, moonRx, moonRy);
       gl.uniform4f(T.u.uTree, v.treeMin, v.treeMax, v.treeVariety, v.treeDist);
       if (this.seatOk) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.seatTex); gl.uniform1i(T.u.uSeat, 5); }
@@ -2243,7 +2370,7 @@ export class GLScene {
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(false);
     const S = this.sky;
-    gl.useProgram(S.p);
+    gl.useProgram(S.p); this.setOn(S);
     gl.uniform4f(S.u.uView, v.cw, v.ch, v.vx, v.hy);
     gl.uniform4f(S.u.uCam, v.f, 1 / zMin, 1 / Z_FAR, ROWS - 1);
     gl.uniform4f(S.u.uTilt, v.pitch, v.roll, v.yaw, v.look[5]);
@@ -2255,12 +2382,28 @@ export class GLScene {
     gl.bindVertexArray(this.emptyVao);
     if (!(this.skip & SKIP_SKY)) gl.drawArrays(gl.TRIANGLES, 0, 3);
 
+    // the light trails, glowing in the air (added on, behind trees and hills, over the sky)
+    if (v.trailsOn && this.trailEver && !this.off.has('trails')) {
+      gl.depthFunc(gl.LESS);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      const T = this.trailProg;
+      gl.useProgram(T.p); this.setOn(T);
+      this.setHeight(T.u, v, zMin, moonX, moonRx, moonRy);
+      gl.uniform4f(T.u.uTrail, v.trailPos, TRAIL_ROWS, ROWS_PER_Z, v.trailGain);
+      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, this.trailTex); gl.uniform1i(T.u.uTrails, 7);
+      gl.bindVertexArray(this.trailVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, TRAIL_SLOTS * (TRAIL_ROWS - 1));
+      gl.disable(gl.BLEND);
+      gl.depthFunc(gl.LEQUAL);
+    }
+
     if (v.snow && !(this.skip & SKIP_SNOW) && !this.off.has('snow')) {
       gl.depthFunc(gl.LESS);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       const F = this.snow;
-      gl.useProgram(F.p);
+      gl.useProgram(F.p); this.setOn(F);
       gl.uniform4f(F.u.uView, v.cw, v.ch, v.vx, v.hy);
       gl.uniform4f(F.u.uCam, v.f, 1 / zMin, 1 / Z_FAR, ROWS - 1);
       gl.uniform4f(F.u.uTilt, v.pitch, v.roll, v.yaw, v.look[5]);
@@ -2306,7 +2449,7 @@ export class GLScene {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     const P = this.probeProg;
-    gl.useProgram(P.p);
+    gl.useProgram(P.p); this.setOn(P);
     this.setHeight(P.u, v, nearestZ(v.f, v.ch - v.hy, v.pitch), v.cw * 0.25, v.cw * 0.32, 60);
     gl.uniform4f(P.u.uProbe, before ? 1 : 0, 0, 0, 0);
     gl.bindVertexArray(this.probeVao);

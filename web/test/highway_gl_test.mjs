@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, markUv, markWorld, markEnds, MARK_Z1, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_W, DEF_H,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, harmonicDrift, trailPhaseStep, trailHeight, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -867,6 +867,90 @@ console.log('\n-- the handheld drift: slow and smooth');
   const pitch = 2 * 0.24 + 2 * HANDHELD_AMP[0];
   const z = nearestZ(806, 994, pitch), p = tiltPoint([0, -1, z], pitch, 0, 2 * HANDHELD_AMP[2]);
   check(p[2] > 0 && (806 * -p[1]) / p[2] >= 994, 'the ground still reaches the bottom edge at full sway and full handheld');
+}
+
+console.log('\n-- spray paint and light trails');
+{
+  // a partial's identity and its ratio to the note, per output mode
+  const E = new Float64Array([0.5, 1.5, 2.6, 3.5]), P = new Float64Array([0.6, 0.3, 0.08, 0.02]), out = new Float64Array(128), info = new Float64Array(128);
+  let k = levelPartials(0, 0, 220, 0.5, E, P, 4, out, null, info);
+  check(k === 4 && info[0] === 0 && near(info[1], 1) && info[4] === 2 && near(info[5], 5.2), 'Probe: each level\'s identity is its index, its ratio |E_n| / eRef');
+  k = levelPartials(0, 1, 220, 0.5, E, P, 4, out, null, info);
+  let okPair = true; for (let i = 0; i < k; ++i) { const a = Math.floor(info[2 * i] / 64), b = info[2 * i] % 64; okPair &&= a < b && near(info[2 * i + 1], Math.abs(E[a] - E[b]) / 0.5) && near(out[2 * i], 220 * info[2 * i + 1]); }
+  check(k === 6 && okPair, 'Prob: each pair\'s identity names both levels, its ratio their difference');
+  k = levelPartials(1, 0, 110, 0, null, null, 0, out, null, info);
+  check(info[0] === 1 && info[1] === 1 && info[22] === 12 && info[23] === 12, 'Scan: harmonic h, ratio h');
+  // the height signal: the drift from the nearest harmonic
+  check(harmonicDrift(3) === 0 && near(harmonicDrift(2.25), 0.25) && near(harmonicDrift(2.75), -0.25) && harmonicDrift(NaN) === 0, 'harmonic drift: r - round(r), 0 on a harmonic');
+  check(trailPhaseStep(220, 3, 1 / 40, 1) === 0 && near(trailPhaseStep(220, 2.25, 1 / 40, 1), 2 * Math.PI * 220 * 0.25 / 40) && trailPhaseStep(220, 2.25, 1 / 40, -1) === 0, 'its phase turns at f d times the wave speed (a harmonic: still)');
+  check(near(trailHeight(0, 0.1, 0.7), 0.4) && near(trailHeight(Math.PI / 2, 0.1, 0.7), 0.7) && near(trailHeight(-Math.PI / 2, 0.1, 0.7), 0.1), 'height: base 0.4 m at phase 0, swinging 0.3 m to Trail height min and max');
+  check(GL_SWITCHES.includes('trails') && GL_SWITCHES.length <= 15 && DEBUG_VIEWS[0] === 'scene' && DEBUG_VIEWS.length === 6, 'the debug checks: trails among the ?gloff switches (16 slots, the last the view), six views');
+  const ds = defaultSettings();
+  check(ds.trails === true && near(ds.trailMinM, 0.1) && near(ds.trailMaxM, 0.7) && near(ds.trailWave, 1 / 40) && LINK_NAMES.trails && LINK_NAMES.trailWave, 'Light trails on by default, 0.1..0.7 m, wave speed 1/40, all in the link');
+
+  // the highway's deposits, on a stand-in scene that keeps the rings as textures would
+  const L = keyLayout(36, 96);   // C4 and its partials up to 5.2 times (about A6)
+  const paint = new Map(), trail = new Map();
+  const hw = Object.create(NoteHighway.prototype);
+  Object.assign(hw, {
+    glView: { look: new Float64Array([0, 0, 0, 0, 0, 1 / 1.2]), roadX0: -0.5, roadW: 1 },
+    dist: 0, layout: L, settings: { ...ds, spectrum: 1 }, synthParams: { mapping: 0, output: 0 },
+    soundNotes: new Float64Array(256), soundCount: 0, partials: new Float64Array(128),
+    levelsRef: 0.5, levelsE: new Float64Array([0.5, 1.5, 2.6]), levelsP: new Float64Array([0.6, 0.3, 0.2]), levelsN: 3,
+    specIdx: -Infinity, specSpan: new Float64Array(2), specRow: new Uint8Array(SPEC_W), specSeen: -Infinity, specEver: false,
+    partialList: new Float64Array(5 * 256), partialInfo: new Float64Array(128),
+    trailKey: new Float64Array(TRAIL_SLOTS).fill(-1), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS),
+    trailSeen: new Uint8Array(TRAIL_SLOTS), trailSlotOf: new Int32Array(256), trailGens: 0, trailIdx: -Infinity, trailSpan: new Float64Array(2),
+    trailRow: new Float32Array(4 * (TRAIL_SLOTS + 1)), trailLit: -Infinity,
+    scene: {
+      writeSpectrum(row, from, to) { for (let i = Math.max(from, to - SPEC_ROWS + 1); i <= to; ++i) paint.set(((i % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, Uint8Array.from(row)); },
+      writeTrails(row, from, to) { for (let i = Math.max(from, to - TRAIL_ROWS + 1); i <= to; ++i) trail.set(((i % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, Float32Array.from(row)); },
+    },
+  });
+  const dt = 1 / 60, step = BASE_SPEED * dt;
+  let env = 1;
+  const frame = () => { hw.dist += step; hw.soundCount = env > 0.01 ? 1 : 0; hw.soundNotes[0] = 60; hw.soundNotes[1] = env; hw.updateSpectrum(0, dt); };
+  for (let i = 0; i < 60; ++i) frame();   // a second of C4 at full level
+  const before = Math.floor(hw.dist * ROWS_PER_Z) - 5;   // a row laid while it sounded
+  const paintBefore = Uint8Array.from(paint.get(before % SPEC_ROWS)), trailBefore = Float32Array.from(trail.get(before % TRAIL_ROWS));
+  let lit = 0; for (const x of paintBefore) lit = Math.max(lit, x);
+  // note-off: the release fades the level to nothing within half a second
+  for (let i = 0; i < 60; ++i) { env = Math.max(0, env - 1 / 30); frame(); }
+  const paintAfter = paint.get(before % SPEC_ROWS), trailAfter = trail.get(before % TRAIL_ROWS);
+  check(lit > 100 && paintAfter.every((x, i) => x === paintBefore[i]), 'spray paint: after a note-off, a row laid before it is exactly as bright a second later');
+  check(hw.glView.specOn === true, 'and the paint stays on with nothing sounding');
+  check(trailBefore[6] > 0.9 && trailAfter.every((x, i) => x === trailBefore[i]), 'light trails: so is a trail\'s row, brightness and height');
+  // where the trails were laid: the note's three partials at their pitches (C4, its 3rd and 5.2th
+  // multiples), the harmonic ones level, the inharmonic one waving at f d times the speed
+  const rows = [...trail.keys()].sort((a, b) => a - b);
+  const slots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (trailBefore[4 * (1 + k) + 2] > 0) slots.push(k);
+  check(slots.length === 3, `three partials, three trails (${slots.length})`);
+  const xOf = (f) => { const p = 69 + 12 * Math.log2(f / 440), kn = Math.round(p), i = kn - L.lo; return (hw.glView.roadX0 + hw.glView.roadW * (L.left[i] + (p - kn + 0.5) * L.width[i])) * 1.2; };
+  const Xs = slots.map((k) => trailBefore[4 * (1 + k)]).sort((a, b) => a - b), f0 = midiFreq(60);
+  check(near(Xs[0], xOf(f0), 1e-5) && near(Xs[1], xOf(3 * f0), 1e-5) && Xs[2] > Xs[1], 'each trail at its partial\'s exact pitch across the lanes (world X: the near edge\'s, times the eye\'s height)');
+  const heights = (k) => rows.map((r) => trail.get(r)).filter((row) => row[4 * (1 + k) + 2] > 0).map((row) => row[4 * (1 + k) + 1]);
+  const byX = (X) => slots.find((k) => near(trailBefore[4 * (1 + k)], X, 1e-5));
+  const hHarm = heights(byX(Xs[0])), hInh = heights(byX(Xs[2]));
+  check(hHarm.every((h) => near(h, 0.4 / 1.8, 1e-6)), 'a harmonic partial: a level trail at the base height');
+  check(Math.max(...hInh) - Math.min(...hInh) > 0.2 / 1.8, `an inharmonic one (5.2: drift 0.2) waves (spread ${(1.8 * (Math.max(...hInh) - Math.min(...hInh))).toFixed(2)} m)`);
+  // a new note-on: its trails start again from phase 0 under a new tag
+  const tags = new Set(slots.map((k) => trailBefore[4 * (1 + k) + 3]));
+  env = 1; frame();
+  const fresh = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS);
+  const freshSlots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (fresh[4 * (1 + k) + 2] > 0) freshSlots.push(k);
+  check(freshSlots.length === 3 && freshSlots.every((k) => !tags.has(fresh[4 * (1 + k) + 3]) && near(fresh[4 * (1 + k) + 1], 0.4 / 1.8, 1e-6)), 'a new note-on: new trails (new tags), their phase from 0');
+  // silent for longer than the ring: no more writes at all
+  env = 0;
+  const ringZ = Math.max(TRAIL_ROWS, SPEC_ROWS) / ROWS_PER_Z;   // the longer ring, the paint
+  for (let t = 0; t * step < ringZ + 1; ++t) frame();
+  let wrote = false;
+  const save = hw.scene.writeTrails; hw.scene.writeTrails = () => { wrote = true; };
+  const saveP = hw.scene.writeSpectrum; hw.scene.writeSpectrum = () => { wrote = true; };
+  for (let i = 0; i < 30; ++i) frame();
+  check(!wrote && [...trail.values()].every((row) => row.every((x, i) => i < 4 || (i % 4 !== 2) || x === 0)), 'silent past the rings\' length: every trail row dark, nothing more written to either');
+  hw.scene.writeTrails = save; hw.scene.writeSpectrum = saveP;
+  hw.settings = { ...hw.settings, trails: false, spectrum: 0 };
+  check(hw.updateSpectrum(0, dt) === false && hw.glView.trailsOn === false && hw.glView.specOn === false, 'both off: no work');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);
