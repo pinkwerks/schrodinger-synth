@@ -513,11 +513,11 @@ const highway = new NoteHighway($('highway'), piano, { renderer: renderer2d ? '2
 {
   const btn = $('rendererToggle');
   const usingGL = !!highway.scene;
-  btn.textContent = usingGL ? '◆ WebGL' : '▭ 2D';
-  btn.setAttribute('aria-pressed', String(usingGL));
+  // the label names what a click switches to
+  btn.textContent = usingGL ? '▭ Use 2D' : renderer2d ? '◆ Use WebGL' : '▭ 2D only';
   btn.title = usingGL
-    ? 'Drawing the full WebGL scene. Click for the plain 2D road (lighter on the graphics chip); the page reloads'
-    : renderer2d ? 'Drawing the plain 2D road. Click for the full WebGL scene; the page reloads'
+    ? 'Now drawing the full WebGL scene. Click to switch to the plain 2D road (lighter on the graphics chip); the page reloads'
+    : renderer2d ? 'Now drawing the plain 2D road. Click to switch to the full WebGL scene; the page reloads'
       : 'WebGL is not available here, so the plain 2D road is drawn';
   btn.disabled = !usingGL && !renderer2d;
   btn.addEventListener('click', () => {
