@@ -1075,7 +1075,7 @@ export class NoteHighway {
         for (let i = 0; i < n; ++i) lightPartial(row, list[S * i + 3], list[S * i + 4] * list[S * i + 5]);   // the paint: as loud as it sounds
         if (n > 0) { this.specSeen = d; this.specEver = true; }
         // silent for longer than the ring holds: its rows are all dark already
-        if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1]);
+        if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1], 1 / v.look[5]);   // painted where the lanes lie in the world now
         this.specIdx = span[1];
         changed = true;
       }

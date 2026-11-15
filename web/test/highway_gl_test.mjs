@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, RIBBON_FLOOR, hillHeight, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, hillHeight, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -1296,6 +1296,28 @@ console.log('\n-- the ribbons: each note\'s strongest, spread about the middle')
   check(sets[3] === '1,2' && hw.ribbonPicks.size === 1, 'a note-on chooses for itself; a finished note\'s choice is forgotten');
   const ds = defaultSettings();
   check(ds.ribbonsPerNote === 6 && ds.ribbonSpreadM === 1.5 && LINK_NAMES.ribbonsPerNote === 'sRibbons' && LINK_NAMES.ribbonSpreadM, 'six ribbons a note by default, 1.5 m of spread, in the link (sRibbons)');
+}
+
+console.log('\n-- the paint on the road stays where it was painted');
+{
+  // rows painted while the crane swept (the eye's height at each row's painting), then time frozen
+  const rows = SPEC_ROWS, rate = ROWS_PER_Z, cOfRow = new Float64Array(rows);
+  for (let r = 0; r < rows; ++r) cOfRow[r] = 0.22 + 10.9 * (0.5 + 0.5 * Math.sin(r * 0.05));
+  const cOf = (r) => cOfRow[r], roadX0 = -0.62, roadW = 1.24, rowPos = 700.3;
+  // the lookup takes nothing of the eye now: the same ground point reads the same paint at any crane height
+  const pts = [[0.1, 3], [-0.4, 9.5], [1.2, 17]];
+  const first = pts.map(([x, z]) => paintAt(x, z, rowPos, rows, rate, cOf, roadX0, roadW).slice());
+  let same = true;
+  for (const eyeM of [0.4, 1.8, 20]) pts.forEach(([x, z], i) => { const p = paintAt(x, z, rowPos, rows, rate, cOf, roadX0, roadW); same &&= p[0] === first[i][0] && p[1] === first[i][1]; });
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const fs = src.slice(src.indexOf('const GROUND_FS'), src.indexOf('const PINE_VS'));
+  const hwSrc = readFileSync(new URL('../highway.js', import.meta.url), 'utf8');
+  check(same && /float Xt = vPos\.x \/ uLook2\.y, Zt = vPos\.z \/ uLook2\.y;/.test(fs) && /\(Xt \/ max\(cRow, 1e-3\) - uRoad\.x\) \/ uRoad\.y/.test(fs) && !/ROWS_PER_Z \/ v\.look\[5\]/.test(src) && /writeSpectrum\(row, span\[0\], span\[1\], 1 \/ v\.look\[5\]\)/.test(hwSrc),
+    'the paint is looked up by true ground position and the lanes\' place when each row was painted: sweeping the crane with time frozen moves nothing');
+  // a row painted with the eye at 1.8 m: a partial on its key's line in the world as it is painted
+  const cAt18 = () => 1, uKey = 0.4375;   // a key's lane middle, as a fraction of the keyboard
+  const onLine = paintAt(roadX0 + roadW * uKey, PAINT_Z0, 512, rows, rate, cAt18, roadX0, roadW);
+  check(near(onLine[1], uKey, 1e-12) && near(onLine[0], 512, 1e-12), 'a row painted with the eye at 1.8 m sits on its key\'s line as it is painted (and recedes from there with the ground)');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);

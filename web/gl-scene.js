@@ -45,6 +45,7 @@ export { POINTS };
 
 export const SPEC_RATE = 60;      // spectrum rows per second at 1x (ROWS_PER_Z times BASE_SPEED)
 export const SPEC_ROWS = 1024;    // the energy levels' paint: 25.6 units (46 m) of distance, fading out over its last quarter
+export const PAINT_Z0 = 0.2;      // the paint is laid this far ahead of the eye (true lengths), under the keys at any eye height
 export const LANE_W = 2048;       // lane lookup texels over the keyboard's width
 // The ground's world grid (true lengths: the standard eye, 1.8 m, is 1): columns uniform
 // (xs) out to xb either side, then each wider by xr out to reach; rows from the eye each
@@ -66,6 +67,16 @@ export const SCROLL_PERIOD = 26 * 315;   // world Z the shaders' travel runs bef
 // The drifts' rates along the ground, each a whole number of turns over SCROLL_PERIOD, so the
 // drifts are the same after the travel starts over.
 export const DRIFT_W = [1.3, 1.9, 5.0, 0.6].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
+// Where the paint at true point (Xt, Zt) was painted: its row (the ring's position, rowPos
+// the newest) and its place across the lanes then (u, 0..1 over roadX0..roadX0 + roadW),
+// from the eye's height cOf(row) when that row was painted: GROUND_FS's lookup, so a crane
+// move never slides the paint. rate: rows per unit of distance.
+export function paintAt(Xt, Zt, rowPos, rows, rate, cOf, roadX0, roadW, out = [0, 0]) {
+  const back = (Zt - PAINT_Z0) * rate, row = rowPos - back;
+  const c = cOf((((Math.floor(row + 0.5)) % rows) + rows) % rows);
+  out[0] = row; out[1] = (Xt / Math.max(c, 1e-3) - roadX0) / roadW;
+  return out;
+}
 // The near hills' height (true lengths) at ground point Xt, w (true lengths: w the ground's
 // own depth, travelling with it) ax from the band's middle: the shader's (HEIGHT groundAt),
 // so a present's flight meets the same snow. amount: Near hills.
@@ -1175,31 +1186,38 @@ in vec3 vFogC;
 in float vFog;
 uniform vec4 uRoad;
 uniform vec4 uRoad2;   // nearest Z of the keys' band (a little under the keys), 0, 0, 0
-uniform vec4 uSpec;    // ring position of the newest row, ring rows, rows per unit of distance, spectrum brightness (0 off)
+uniform vec4 uSpec;    // ring position of the newest row, ring rows, rows per unit of distance (true), spectrum brightness (0 off)
 uniform vec4 uMove;
+uniform vec4 uLook2;   // (.y: the view over true lengths)
 uniform sampler2D uLaneTex;
 uniform sampler2D uSpecTex;
+uniform sampler2D uSpecC;   // each painted row's eye height then (true lengths; 0: never painted): the lanes' world place when it was painted
 uniform vec4 uWire;    // 1: drawing the mesh's edges (the Wireframe setting), in one colour
 out vec4 o;
 void main() {
   if (uWire.x > 0.0) { o = vec4(mix(vec3(0.15, 1.0, 0.55), vec3(0.05, 0.3, 0.2), vFog), 1.0); return; }
-  float X = vPos.x, Z = vPos.z;
-  float u = (X - uRoad.x) / uRoad.y;
+  // the paint is in the world: this point's true place (the view is the true world over the eye)
+  float Xt = vPos.x / uLook2.y, Zt = vPos.z / uLook2.y;
+  // the row painted here: laid at PAINT_Z0 ahead of the eye, gone back with the ground since
+  float back = (Zt - ${PAINT_Z0.toFixed(3)}) * uSpec.z, row = uSpec.x - back;
+  // and where the lanes lay in the world when it was painted (the eye's height then): this
+  // point's place across them then, so the paint never moves with the camera after
+  float cRow = texelFetch(uSpecC, ivec2(int(mod(floor(row + 0.5), uSpec.y)), 0), 0).r;
+  float u = (Xt / max(cRow, 1e-3) - uRoad.x) / uRoad.y;
   // derivatives first, outside any branch
-  float rowFw = fwidth(max(0.0, Z - 1.0) * uSpec.z), laneFw = fwidth(u) * ${(SPEC_W * 0.6).toFixed(1)};   // the paint's rows and texels a pixel covers
+  float rowFw = fwidth(back), laneFw = fwidth(u) * ${(SPEC_W * 0.6).toFixed(1)};   // the paint's rows and texels a pixel covers
   vec3 col = vLit;
   vec3 emis = vec3(0.0);
-  // the spectrum, faintly in the snow of each key's lane, flowing away from the keys
-  float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * smoothstep(uRoad2.x, 1.0, Z);
+  // the spectrum, faintly in the snow of each key's lane as it was, flowing away
+  float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * step(0.0, back) * step(1e-3, cRow);
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
-    // Spray paint: each row was painted once, at the keys, and only recedes with the ground
-    // since (fading over the ring's last quarter and into the fog, never with what sounds now)
-    float back = max(0.0, Z - 1.0) * uSpec.z;   // rows back: the distance travelled since this row was at the keys
+    // Spray paint: each row was painted once and only recedes with the ground since (fading
+    // over the ring's last quarter and into the fog, never with what sounds now)
     float fade = 1.0 - smoothstep(0.75, 0.97, back / uSpec.y);
     if (fade > 0.0) {
       vec4 lane = texture(uLaneTex, vec2(u, 0.5));
       float note = floor(lane.r * 255.0 + 0.5), within = lane.b;   // its key, and where across its lane
-      float row = uSpec.x - back, x = (note + within) / 128.0;
+      float x = (note + within) / 128.0;
       float e = texture(uSpecTex, vec2(x, row / uSpec.y)).r;   // the levels painted at this exact pitch
       // speckled like spray on snow: a static grain per painted row and texel (it rides with
       // the paint), smoothed away where a pixel covers many of them
@@ -1848,7 +1866,7 @@ export class GLScene {
     this.view = 0;   // the Debug panel's view of the ground (DEBUG_VIEWS)
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
     const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
-    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
+    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uSpecC', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB'], off);
@@ -2018,7 +2036,9 @@ export class GLScene {
     this.laneTex = texture(gl, LANE_W, 1, gl.RGBA8, { filter: gl.NEAREST });
     this.laneBytes = new Uint8Array(LANE_W * 4);
     this.specTex = texture(gl, SPEC_W, SPEC_ROWS, gl.R8, { wrapT: gl.REPEAT });
-    this.groundUnits = [[2, this.laneTex, this.ground.u.uLaneTex], [3, this.specTex, this.ground.u.uSpecTex]];
+    this.specCTex = texture(gl, SPEC_ROWS, 1, gl.R32F, { filter: gl.NEAREST });
+    this.specC = new Float32Array(SPEC_ROWS);
+    this.groundUnits = [[2, this.laneTex, this.ground.u.uLaneTex], [3, this.specTex, this.ground.u.uSpecTex], [4, this.specCTex, this.ground.u.uSpecC]];
 
     // GPU time per frame, when the timer extension is offered
     this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -2110,14 +2130,20 @@ export class GLScene {
     this.trailEver = true;
   }
 
-  // The ring's rows from..to, each the row of SPEC_W bytes given (lightPartial).
-  writeSpectrum(row, from, to) {
+  // The ring's rows from..to, each the row of SPEC_W bytes given (lightPartial), painted with
+  // the eye at c (true lengths): where the lanes lay in the world then (uSpecC).
+  writeSpectrum(row, from, to, c = 1) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.specTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let k = Math.max(from, to - SPEC_ROWS + 1); k <= to; ++k) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, SPEC_W, 1, gl.RED, gl.UNSIGNED_BYTE, row);
+      const r = ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, SPEC_W, 1, gl.RED, gl.UNSIGNED_BYTE, row);
+      this.specC[r] = c;
     }
+    gl.bindTexture(gl.TEXTURE_2D, this.specCTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPEC_ROWS, 1, gl.RED, gl.FLOAT, this.specC);
   }
 
   // Plants a tree: at world X, at ground depth w (its Z less the ground's travel, uMove),
@@ -2248,7 +2274,7 @@ export class GLScene {
     gl.useProgram(G.p); this.setOn(G);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
     gl.uniform4f(gu.uRoad2, v.roadZ0, 0, 0, 0);
-    gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z / v.look[5], v.specOn ? v.specGain : 0);
+    gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z, v.specOn ? v.specGain : 0);
     for (const [i, tex, loc] of this.groundUnits) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, tex);
