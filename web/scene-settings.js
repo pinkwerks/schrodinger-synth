@@ -22,13 +22,16 @@ export const RANGES = {
   bgTrees: [1, 0, 2],    // the background forest's density, times the default
   terrain: [1, 0, 2],    // the wavefunction terrain's height, times the default
   spectrum: [0, 0, 2],   // the sounding notes' energy levels sprayed on the road, times their brightness (0: off, the default)
-  trailMinM: [0.1, 0, 3],   // the light trails' lowest, metres above the snow
-  trailMaxM: [0.7, 0, 5],   // ... and highest
+  sleighDropM: [0.5, 0, 3],     // how far below the eye the light ribbons leave the sleigh, metres (never under 0.1 m above the snow)
+  spiralMinM: [0.1, 0, 2],      // a ribbon's spiral radius for the least populated partial, metres
+  spiralMaxM: [0.8, 0, 3],      // ... for the most
+  spiralSpeed: [1.5, 0.1, 10],  // how fast the ribbons spiral: radians a second for the note's own frequency, times each partial's ratio (a log slider)
   ribbonMinCm: [1, 0.2, 20],   // a light ribbon's width at the softest velocity, centimetres
   ribbonMaxCm: [6, 0.5, 40],   // ... at the hardest
 };
-// the Advanced section: the constants that shape the look, each clamped to a range that
-// keeps the scene whole (the ground covers the screen, the lanes meet the keys)
+// the constants that shape the look, each clamped to a range that keeps the scene whole (the
+// ground covers the screen, the lanes meet the keys); the panel shows them with RANGES, by
+// subject (SECTIONS)
 export const ADVANCED = {
   psiM: [0.5, 0, 0.9],            // |psi|^2 terrain height at its peak, metres
   vSurface: [0, 0, 1],            // how far the potential V turns the snow to ice and rock up its walls (0: plain snow)
@@ -58,14 +61,13 @@ export const ADVANCED = {
   moonSide: [-8, -180, 180],      // degrees to the side (negative: left; 180 behind)
   terrainM: [81, 15, 90],         // how far out the wavefunction's history reaches, metres (the ring holds 92)
   sheen: [1, 0, 2],               // the moon's sheen on the snow, the trees and the presents, times the usual
-  trailWave: [0.025, 0.002, 0.25],  // how fast a trail waves: times its partial's drift against the harmonics (a log slider)
   treeDensity: [1, 0.25, 2],      // how thick the forests grow, times the default (trees still keep apart)
   treeVariety: [1, 0, 2],         // how much the pines differ: width, taper, a few degrees off upright
   treesBehindM: [7, 2, 15],       // metres behind the viewer trees are planted, to come into view from the edges
 };
 export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'trails'];
-const LOG = new Set(['trailWave', 'speedKmh', 'treeMax', 'treeMinM', 'presentMinM', 'presentMaxM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', trailMinM: ' m', trailMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
+const LOG = new Set(['spiralSpeed', 'speedKmh', 'treeMax', 'treeMinM', 'presentMinM', 'presentMaxM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', spiralMinM: ' m', spiralMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
 
 export function defaultSettings() {
   const s = {};
@@ -135,7 +137,7 @@ export const LINK_NAMES = {
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
   highAboveM: 'sHigh', psiM: 'sPsi', vSurface: 'sV', phaseTint: 'sPhase', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
   fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUp: 'sUp', lookDown: 'sDown', rollAmt: 'sRoll',
-  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', trailMinM: 'sTrailMin', trailMaxM: 'sTrailMax', trailWave: 'sTrailWave', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
+  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', sleighDropM: 'sDrop', spiralMinM: 'sSpiralMin', spiralMaxM: 'sSpiralMax', spiralSpeed: 'sSpiral', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
 };
 const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
 
@@ -196,12 +198,13 @@ const HELP = {
   mountainM: 'How high the far mountains stand on the horizon, in metres two and a half kilometres away',
   treeDistM: 'How far back the forest goes before the night swallows it',
   sheen: 'How much the moon gleams on the snow, the pines and the presents\' paper and ribbons',
-  trails: 'Each sounding energy level draws a trail of light into the air as you pass, waving as fast as it strays from the note\'s harmonics',
+  trails: 'Each sounding note streams light ribbons from under the sleigh along its key\'s line, one per energy level, spiralling around each other',
   ribbonMinCm: 'How wide the softest note\'s light ribbons are',
   ribbonMaxCm: 'How wide the hardest note\'s light ribbons are',
-  trailMinM: 'How low a light trail dips above the snow',
-  trailMaxM: 'How high a light trail rises above the snow',
-  trailWave: 'How fast the light trails wave: their partials\' beat against the harmonics, slowed by this',
+  sleighDropM: 'How far below your eye the light ribbons stream out from under the sleigh',
+  spiralMinM: 'How far from its note\'s axis the faintest partial\'s ribbon spirals',
+  spiralMaxM: 'How far from its note\'s axis the strongest partial\'s ribbon spirals',
+  spiralSpeed: 'How fast the ribbons spiral: each partial turns this fast times its ratio to the note, so harmonics braid evenly and inharmonic partials never line up',
   treeDensity: 'How thick the forests grow, the signal\'s and the background\'s; however thick, no two pines stand on top of each other',
   treeVariety: 'How much each pine differs from the next: its width, its taper, and a few degrees off upright',
   treesBehindM: 'How far behind you the trees are planted, so they are standing long before they come into view',
@@ -246,7 +249,7 @@ const HELP = {
   giftsFly: 'Presents are thrown in from behind you, tumbling, and rest wherever they land (otherwise they just appear on the road)',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
-const LABEL = { ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', trailMinM: 'Trail height min', trailMaxM: 'Trail height max', trailWave: 'Trail wave speed', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
+const LABEL = { ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', sleighDropM: 'Sleigh drop', spiralMinM: 'Spiral radius min', spiralMaxM: 'Spiral radius max', spiralSpeed: 'Spiral speed', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUp: 'Low tilt', lookDown: 'High tilt',
   rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
@@ -262,17 +265,38 @@ const CSS = `
 #sceneSettingsPanel label { display: flex; align-items: center; justify-content: space-between; gap: 10px; white-space: nowrap; }
 #sceneSettingsPanel input[type="range"] { width: 120px; }
 #sceneSettingsPanel .val { font-family: ui-monospace, monospace; font-size: 12px; width: 4.6em; text-align: right; color: var(--muted, #a7b8a4); }
-#sceneSettingsPanel .row { display: flex; gap: 6px; align-items: center; }
+#sceneSettingsPanel .ss-row { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
 #sceneSettingsPanel button { align-self: flex-end; }
 #sceneSettingsPanel details { display: flex; flex-direction: column; gap: 6px; }
 #sceneSettingsPanel details > label { margin-top: 6px; }
 #sceneSettingsPanel summary { cursor: pointer; color: var(--gold, #f2c35b); }
+#sceneSettingsPanel { overflow-x: hidden; }
+#sceneSettingsPanel details.section { border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 4px; }
+#sceneSettingsPanel details.section > summary { font-weight: 600; }
+#sceneSettingsPanel button.small { font-size: 11px; padding: 1px 6px; opacity: 0.85; }
 #sceneSettingsPanel pre.stats { margin: 4px 0 0; font-size: 11px; color: var(--muted, #a7b8a4); white-space: pre-wrap; }
 `;
 
 // The button and its panel, after #sceneToggle (or at the end of the header). Returns the
 // live settings object (updated in place), or the stored settings without a panel when
 // there is no page to put it in.
+// The panel's sections by subject, each setting in exactly one, the most used first; the
+// first two open at first, then each remembers being open or closed (SECTIONS_KEY).
+export const SECTIONS = [
+  { name: 'Travel', help: 'How fast the sleigh carries you through the night, and whether a song\'s tempo sets it', keys: ['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh'] },
+  { name: 'Camera', help: 'Where the pointer takes the eye: low and looking up at the bottom, high and looking down at the top; rolling to the sides', keys: ['lowEyeM', 'lookUp', 'highAboveM', 'lookDown', 'rollAmt', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon'] },
+  { name: 'Ribbons (notes)', help: 'The light ribbons each note streams from under the sleigh, one per energy level', keys: ['trails', 'ribbonMinCm', 'ribbonMaxCm', 'sleighDropM', 'spiralMinM', 'spiralMaxM', 'spiralSpeed', 'spectrum'] },
+  { name: 'Presents', help: 'The present each note leaves when it ends', keys: ['gifts', 'giftsFly', 'presentMinM', 'presentMaxM', 'throwMinMs', 'throwMaxMs'] },
+  { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM'] },
+  { name: 'Land', help: 'The snow\'s shape: the wavefunction\'s history as hills, the road\'s band, drifts and mountains', keys: ['terrain', 'psiM', 'terrainM', 'bandFlat', 'detail', 'mountains', 'mountainM', 'phaseTint', 'vSurface'] },
+  { name: 'Snow and sky', help: 'The falling snow, the fog and the moon', keys: ['snow', 'snowMin', 'snowMax', 'fogM', 'moonHeight', 'moonSide', 'sheen'] },
+];
+export const SECTIONS_KEY = 'qs.scene.sections';
+// Whether section i is open: as remembered, else the first two.
+export function sectionOpen(remembered, name, i) {
+  return remembered && typeof remembered[name] === 'boolean' ? remembered[name] : i < 2;
+}
+
 // The settings the 2D road uses (its panel shows only these).
 export const SETTINGS_2D = new Set(['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh', 'snow']);
 export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug = null } = {}) {
@@ -319,7 +343,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     const name = document.createElement('span');
     name.textContent = LABEL[k];
     const row = document.createElement('span');
-    row.className = 'row';
+    row.className = 'ss-row';   // (not .row: the page's own .row is a bordered, wrapping box)
     const input = document.createElement('input');
     const log = LOG.has(k);
     input.type = 'range';
@@ -338,9 +362,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     parent.appendChild(label);
     inputs[k] = { input, val };
   };
-  for (const [k, [, lo, hi]] of Object.entries(RANGES)) if (shows(k)) slider(k, lo, hi, panel);
-  for (const k of SWITCHES) {
-    if (!shows(k)) continue;
+  const toggle = (k, parent) => {
     const label = document.createElement('label');
     label.title = HELP[k];
     const name = document.createElement('span');
@@ -349,26 +371,44 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     input.type = 'checkbox';
     input.addEventListener('change', () => { settings[k] = input.checked; changed(input); });
     label.append(name, input);
-    panel.appendChild(label);
+    parent.appendChild(label);
     inputs[k] = { input };
-  }
-  {
-    // the constants that shape the look, folded away
-    const adv = document.createElement('details');
+  };
+  // the sections, each folding, remembered open or closed
+  const remembered = (() => { try { return JSON.parse(storage && storage.getItem(SECTIONS_KEY)) || {}; } catch { return {}; } })();
+  const remember = (name, on) => { remembered[name] = on; try { if (storage) storage.setItem(SECTIONS_KEY, JSON.stringify(remembered)); } catch { /* private mode */ } };
+  const section = (name, help, i) => {
+    const sec = document.createElement('details');
+    sec.className = 'section';
+    sec.open = sectionOpen(remembered, name, i);
     const sum = document.createElement('summary');
-    sum.textContent = 'Advanced';
-    sum.title = 'The numbers that shape the land, the fog and the camera';
-    adv.appendChild(sum);
-    for (const [k, [, lo, hi]] of Object.entries(ADVANCED)) if (shows(k)) slider(k, lo, hi, adv);
-    if (adv.children.length > 1) panel.appendChild(adv);
-  }
+    sum.textContent = name;
+    sum.title = help;
+    sec.appendChild(sum);
+    sec.addEventListener('toggle', () => { remember(name, sec.open); place(); });
+    panel.appendChild(sec);
+    return sec;
+  };
+  const defaults = defaultSettings();
+  SECTIONS.forEach(({ name, help, keys }, i) => {
+    const ks = keys.filter(shows);
+    if (!ks.length) return;
+    const sec = section(name, help, i);
+    for (const k of ks) {
+      if (SWITCHES.includes(k)) toggle(k, sec);
+      else { const [, lo, hi] = RANGES[k] || ADVANCED[k]; slider(k, lo, hi, sec); }
+    }
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'small';
+    back.textContent = '↺ ' + name;
+    back.title = `Back to the usual ${name.toLowerCase()} settings`;
+    back.addEventListener('click', () => { for (const k of ks) settings[k] = defaults[k]; show(); changed(back); });
+    sec.appendChild(back);
+  });
   if (renderer !== '2d') {
     // Debug: for isolating what goes wrong. Live, not remembered, not in the link; ?gloff= ticks it.
-    const dbg = document.createElement('details');
-    const sum = document.createElement('summary');
-    sum.textContent = 'Debug';
-    sum.title = 'Turn parts of the scene off, or look at one thing alone, to see where a problem comes from (none of this is remembered)';
-    dbg.appendChild(sum);
+    const dbg = section('Debug', 'Turn parts of the scene off, or look at one thing alone, to see where a problem comes from (none of these settings are remembered)', SECTIONS.length);
     const box = (text, title, checked, onToggle) => {
       const label = document.createElement('label');
       label.title = title;
@@ -405,12 +445,11 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
         stats.textContent = `GPU ${st.gpu === null ? 'n/a' : st.gpu.toFixed(2) + ' ms'}   CPU ${st.cpu === null ? 'n/a' : st.cpu.toFixed(2) + ' ms'}\n${st.fps.toFixed(0)} frames/s   ${st.trees} trees   ${st.presents} presents   ${st.flakes} flakes`;
       }, 500);
     }
-    panel.appendChild(dbg);
   }
   const reset = document.createElement('button');
   reset.type = 'button';
-  reset.textContent = '↺ Reset';
-  reset.title = 'Back to the usual scene';
+  reset.textContent = '↺ Reset all';
+  reset.title = 'Back to the usual scene: every section';
   reset.addEventListener('click', () => { const wire = settings.wire; Object.assign(settings, defaultSettings(), { wire }); show(); changed(reset); });
   panel.appendChild(reset);
 
@@ -436,6 +475,13 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     panel.style.top = `${top}px`;
     panel.style.left = `${Math.min(Math.max(b.right - w, 8), vw - w - 8)}px`;
     panel.style.maxHeight = `${Math.max(80, vh - top - 8)}px`;
+    // scrolling: room for the scrollbar too, so nothing scrolls sideways
+    const bar = panel.offsetWidth - panel.clientWidth - 2;   // (less the border)
+    if (bar > 0 && panel.scrollWidth > panel.clientWidth) {
+      const w2 = Math.min(w + bar, vw - 16);
+      panel.style.width = `${w2}px`;
+      panel.style.left = `${Math.min(Math.max(b.right - w2, 8), vw - w2 - 8)}px`;
+    }
   }
   function open(on) {
     panel.hidden = !on;

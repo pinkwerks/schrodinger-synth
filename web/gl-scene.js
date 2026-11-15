@@ -19,10 +19,10 @@
 //     vertex's patch so the distance does not alias.
 //   - Light ribbons: each partial of every sounding note (its energy levels, as the engine
 //     plays them: levelPartials) deposits, a row per 1 / ROWS_PER_Z of distance in a texture
-//     ring, its world X at its exact pitch across the lanes, its height above the snow (a
-//     wave of its drift against the harmonics), brightness, width and tint; nothing deposited
-//     changes after, and the ribbons are drawn between consecutive deposits, receding with
-//     the ground.
+//     ring, just ahead of the eye: its place in a braid around its note's axis (on its key's
+//     line, Sleigh drop below the eye; spiralOffset), brightness, width and tint; nothing
+//     deposited changes after, and the ribbons are drawn between consecutive deposits,
+//     streaming away from under the sleigh with the ground.
 //   - Energy levels on the road (off by default): the same partials sprayed into the snow of
 //     each lane, a ring of rows 8 texels to a semitone read through a lane lookup texture
 //     built from keyLayout(), static once laid.
@@ -176,6 +176,21 @@ export function pitchCeil(hy, f, cw, vx, roll, bottom) {
 // wide between screen y top and bottom (with a tenth to spare for pitch).
 export function rollLimit(cw, top, bottom) { return Math.atan((0.9 * Math.max(0, bottom - top)) / Math.max(1, cw)); }
 
+// The pointer's roll from its side u (0 at the window's left edge, 1 at its right, eased):
+// one smooth range, R at the left to -R at the right (smoothstep: no zones, no kink at the
+// centre, level in the middle). R is the end: the Roll amount brought inside rollLimit.
+export function rollFromSide(u, R) {
+  u = Math.min(1, Math.max(0, u));
+  return R * (1 - 2 * u * u * (3 - 2 * u));
+}
+// The roll with extra (the bend and the handheld drift, at most extraMax either way) on top
+// of the pointer's p, inside limit: the extra scaled down into the room p leaves, so the
+// pointer's part is never clamped.
+export function rollWithin(p, extra, extraMax, limit) {
+  const room = Math.max(0, limit - Math.abs(p));
+  return p + (extraMax > room && extraMax > 0 ? extra * (room / extraMax) : extra);
+}
+
 // The crane, between two ends: c (0 with the pointer at the window's bottom, 1 at its top,
 // eased), through s = smoothstep(c), gives the eye's height (from low to high, evenly in
 // log, so the low end has room) and the pitch it asks for (from lowTilt up to highTilt
@@ -303,16 +318,26 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
   }
   return k;
 }
-// The light trails: each partial's trail is drawn into the air as it sounds, its height a wave
-// of its drift against the note's harmonics. A partial at r times the note's frequency f
-// strays from the nearest harmonic by d = r - round(r), so it beats against the harmonic
-// grid at f d Hz: its phase turns at that rate times speed (Trail wave speed, slowing it to
-// be seen), and its height swings between min and max with it. A harmonic partial draws a
-// level trail; the more inharmonic, the faster its wave.
+// The light ribbons stream from under the sleigh (the eye): each sounding note's partials
+// braid around an axis on its key's line, Sleigh drop below the eye. Each partial is a
+// phasor: its offset around the axis, across (sideways) and up, is (Re, Im) of
+// R exp(i theta), R from its population (Spiral radius min..max), theta turning at Spiral
+// speed times its ratio r to the note's frequency, from a start set by its index so a note's
+// partials begin spread around. Harmonic partials turn at whole multiples, so the braid
+// repeats; inharmonic ones never line up.
 export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // partials at once; rows (12.8 units of distance)
-export function harmonicDrift(r) { return Number.isFinite(r) ? r - Math.round(r) : 0; }
-export function trailPhaseStep(f, r, speed, dt) { return 2 * Math.PI * f * harmonicDrift(r) * speed * Math.max(0, dt); }
-export function trailHeight(phase, min, max) { return min + (max - min) * (0.5 + 0.5 * Math.sin(phase)); }
+export const TRAIL_NEAR = 0.15;   // a deposit's depth (in the view, so times the eye's height in true lengths): just ahead of the eye
+export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+export function spiralStart(index) { return GOLDEN_ANGLE * index; }
+export function spiralStep(ratio, speed, dt) { return (Number.isFinite(ratio) ? ratio : 0) * speed * Math.max(0, dt); }
+// The offset [across, up] of a partial with population share w (0..1) at angle theta.
+export function spiralOffset(w, theta, rMin, rMax, out = [0, 0]) {
+  const R = inRange(w, Math.min(rMin, rMax), Math.max(rMin, rMax), false);
+  out[0] = R * Math.cos(theta); out[1] = R * Math.sin(theta);
+  return out;
+}
+// The axis's height above the snow (true lengths): Sleigh drop below the eye c, never under floor.
+export function ribbonAxis(c, drop, floor) { return Math.max(c - drop, floor); }
 
 // Lights a partial at frequency hz (Hz) with weight w (0..1) in a ring row (SPEC_W bytes
 // over MIDI 0..128): a thin line at its exact pitch, its brightest seen.
@@ -1329,9 +1354,10 @@ void main() { o = vec4(vSeat, 0.0, 0.0, 1.0); }
 `;
 
 // The light ribbons: one per partial, each segment between two deposits (rows of the trail
-// texture: texel 0 the eye's height then; texels 1 + 2k and 2 + 2k the partial in slot k:
-// world X, height above the snow, brightness, its ribbon's tag; its width (true lengths), its
-// key (1 black), its own hue), facing the camera, as wide as its velocity made it.
+// texture: texel 0 the depth it was laid at, just ahead of the eye then; texels 1 + 2k and
+// 2 + 2k the partial in slot k: world X, height above the snow, brightness, its ribbon's tag;
+// its width (true lengths), its key (1 black), its own hue), facing the camera, as wide as
+// its velocity made it.
 const TRAIL_VS = COMMON + FOG + HEIGHT + LIGHT + `
 layout(location = 0) in vec2 aCorner;   // along (0 the newer deposit, 1 the older), across (-1..1)
 uniform sampler2D uTrails;
@@ -1370,12 +1396,14 @@ void main() {
   // its width on screen, from its true width at its true depth; under a pixel it stays a
   // pixel wide and dims instead, so a far ribbon fades rather than thinning to nothing
   float z = mix(zA, zB, along), wPx = mix(a2.x, b2.x, along) * uCam.x / max(z, 0.02);
-  float w = max(wPx, 0.75);
+  float w = clamp(wPx, 0.75, 48.0);   // (right under the eye it would fill the screen)
   p.xy += vec2(-dir.y, dir.x) * aCorner.y * w / uView.xy * p.w * 2.0;
   gl_Position = p;
   vAcross = aCorner.y;
   float back = float(j) + along;
-  vGlow = mix(a.z, b.z, along) * uTrail.w * min(1.0, wPx / 0.75) * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back));
+  // (and fading in as it comes out from under the sleigh, over its first 0.4 to 1.4 m, so a
+  // ribbon passing right by the eye is no glare across the screen, at any eye height)
+  vGlow = mix(a.z, b.z, along) * uTrail.w * min(1.0, wPx / 0.75) * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back)) * smoothstep(0.22, 0.78, z);
   vFog = fogAt(z * s);
   // its key's colour (a white key's holly red, a black key's gold) with a little of its own hue
   vec3 key = mix(vec3(1.0, 0.30, 0.26), vec3(1.0, 0.74, 0.30), step(0.5, a2.y));
