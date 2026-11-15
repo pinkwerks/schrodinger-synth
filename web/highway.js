@@ -21,7 +21,8 @@
 //   Each note leaves a bundle of light ribbons, streaming from under the sleigh (Sleigh drop
 //   below the eye), one per partial of its energy levels (the engine's, as it plays them),
 //   and a present: note key -> where its ribbon bundle runs (its key's line, low notes left)
-//   and the side its present leaves from; note pitch -> which partials; each partial's
+//   and the side its present leaves from; note pitch -> which partials (and, with the other
+//   notes', the crane: below); each partial's
 //   frequency ratio to the note -> how its ribbon wanders around the bundle's axis, left-right
 //   at Wander speed times the ratio and up-down at Vertical rate times that (figure-eights
 //   and loops: a harmonic partial's repeat, an inharmonic one's drift); population -> how far
@@ -37,8 +38,11 @@
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
 //   speed); with Energy levels on the road (off by default), the energy levels also sprayed
-//   on the snow down their lanes; the pointer's height -> the
-//   crane (Low..High eye height and tilt); the pointer's side and pitch bend -> the roll.
+//   on the snow down their lanes; the sounding notes' pitch (their mean, weighted by envelope
+//   and velocity, over the keyboard; held through silence; glided to over Crane smoothing) ->
+//   the crane (Low..High eye height and tilt), as the user asked, in place of the pointer's
+//   height (Crane follows the notes off: the pointer's height again); the pointer's side and
+//   pitch bend -> the roll.
 //   Random, not a signal: the presents' models, papers and sizes (Present size min..max),
 //   the trees' models, and which way a background tree faces.
 // Note timing uses only the AudioContext's currentTime, the clock the player
@@ -59,7 +63,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
@@ -388,6 +392,8 @@ export class NoteHighway {
     // this frame (pitch, how loud), their partials, and a ring row
     this.levelsE = new Float64Array(64); this.levelsP = new Float64Array(64); this.levelsN = 0; this.levelsRef = 0;
     this.soundNotes = new Float64Array(SOUND_STRIDE * 128); this.soundCount = 0;   // the notes sounding: see addGLNote
+    this.craneHold = 0.5;              // the crane's target from the notes, held through silence
+    this.craneState = [0.5, 0];         // the crane value and its rate (craneFollow)
     this.partials = new Float64Array(2 * 64);
     this.scanW = new Float64Array(12);
     this.specRow = new Uint8Array(SPEC_W);
@@ -1354,13 +1360,22 @@ export class NoteHighway {
       crane = 0.5 - 0.5 * y;                        // 0 with the pointer at the bottom, 1 at the top
       side = Math.max(0, Math.min(1, this.pointerX / this.cw));   // 0 at the left edge, 1 at the right
     }
+    // Crane follows the notes (asked for by the user, over the pointer's height): their mean
+    // pitch over the keyboard, held through silence, glided to (craneFollow, Crane smoothing)
+    const byNotes = !still && set.craneNotes && this.layout;
+    if (byNotes) {
+      const c = notesCrane(this.soundNotes, this.soundCount, SOUND_STRIDE, this.layout.lo, this.layout.hi);
+      if (c !== null) this.craneHold = c;
+      crane = this.craneHold;
+    }
     const rollAmt = set.rollDeg * DEG, lookUp = set.lookUpDeg * DEG, lookDown = set.lookDownDeg * DEG;
     const bend = still ? 0 : -rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
     const k = still ? 1 : 1 - Math.exp(-dt / set.swayTau);
-    v.crane += (crane - v.crane) * k;
+    if (byNotes) { this.craneState[0] = v.crane; craneFollow(this.craneState, crane, set.craneTau, dt); v.crane = this.craneState[0]; }
+    else { v.crane += (crane - v.crane) * k; this.craneState[1] = 0; }
     v.side += (side - v.side) * k;
     v.swayBend += (bend - v.swayBend) * k;
-    // the crane: the eye's height and the pitch it asks for, both from the pointer's height
+    // the crane: the eye's height and the pitch it asks for, both from the one crane value
     const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
     const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, lookUp * set.sway, lookDown * set.sway, this.pose);
     v.eye = pose[0];
@@ -1385,7 +1400,7 @@ export class NoteHighway {
     const hi0 = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), 0), pitchCeil(v.hy, v.f, v.cw, v.vx, 0, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
     if (v.roadOk !== false && v.cw > 0) setSettingCap('lookUpDeg', set.sway > 0 ? (hi0 - drift) / set.sway / DEG : null);
     v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
-    return Math.abs(crane - v.crane) > 1e-4 || Math.abs(side - v.side) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
+    return Math.abs(crane - v.crane) > 1e-4 || Math.abs(this.craneState[1]) > 1e-4 || Math.abs(side - v.side) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
   }
 
   // The pitch the view may have now, [most down, most up] in radians: the horizon at least

@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -1145,6 +1145,52 @@ console.log('\n-- the tilts and the roll in degrees');
   const cap = Math.min(maxPitch(f, ch - hy, 1.05, cw / 2, 0), pitchCeil(hy, f, cw, cw / 2, 0, Math.min(ny, ch) - 12));
   const yH = hy + f * Math.tan(cap);
   check(cap > 0.7 && yH <= ny - 12 + 1e-6 && yH > ny - 13, `looking up, the horizon may come down to 12 px above the keys (${(cap * 180 / Math.PI).toFixed(1)} degrees in a 1280 x 800 window with the piano at 545)`);
+}
+
+console.log('\n-- the crane follows the notes');
+{
+  // the weighted mean pitch over the keyboard (rows: note, envelope level, velocity, key, note-on)
+  const sn = new Float64Array([36, 1, 1, 0, 0, 96, 1, 0.5, 0, 0, 60, 0, 1, 0, 0]);
+  check(near(notesCrane(sn, 1, 5, 36, 96), 0) && near(notesCrane(sn, 2, 5, 36, 96), (36 + 0.5 * 96) / 1.5 / 60 - 0.6) && notesCrane(sn.subarray(10), 1, 5, 36, 96) === null && notesCrane(sn, 0, 5, 36, 96) === null,
+    'the target: the sounding notes\' pitch, weighted by envelope level times velocity, over the keyboard (its lowest key 0, its highest 1); nothing sounding: none');
+  // the glide: critically damped, no step, no overshoot, most of the way in about tau
+  const st = [0, 0];
+  let prev = 0, smooth = true, mono = true, maxStep = 0;
+  for (let i = 0; i < 600; ++i) {
+    craneFollow(st, 1, 1.5, 1 / 60);
+    mono &&= st[0] >= prev - 1e-12 && st[0] <= 1 + 1e-12;
+    maxStep = Math.max(maxStep, st[0] - prev);
+    prev = st[0];
+    if (i === 89) check(st[0] > 0.55 && st[0] < 0.75, `after 1.5 s it is ${(100 * st[0]).toFixed(0)}% of the way (Crane smoothing 1.5 s)`);
+  }
+  check(mono && maxStep < 0.02 && st[0] > 0.999, `it glides without overshoot or a step (at most ${(maxStep * 100).toFixed(2)}% a frame) and arrives`);
+  const a = [0.2, 0.1], b = [0.2, 0.1];
+  craneFollow(a, 0.8, 1.5, 0.5); for (let i = 0; i < 30; ++i) craneFollow(b, 0.8, 1.5, 0.5 / 30);
+  check(near(a[0], b[0], 1e-9) && near(a[1], b[1], 1e-9), 'exact for any frame length: one long step is thirty short ones');
+  // through the highway: notes, then silence, then the pointer
+  const L = keyLayout(36, 96);
+  const me = Object.create(NoteHighway.prototype);
+  Object.assign(me, {
+    settings: { ...defaultSettings(), handheld: 0, craneNotes: true }, layout: L, soundNotes: new Float64Array(5 * 128), soundCount: 0,
+    craneHold: 0.5, craneState: [0.5, 0], pose: [0, 0], pitchSpan: new Float64Array(2), bend: 0, cw: 1280, ch: 800, ny: 545, pointerX: 640, pointerY: 0,
+    glView: { crane: 0.5, side: 0.5, swayBend: 0, eye: 1.8, vx: 640, hy: 176, f: 369, cw: 1280, ch: 800, roll: 0, yaw: 0, pitch: 0, swayPitch: 0, roadOk: true },
+    headerBottom: () => 50,
+  });
+  const run = (sec) => { const out = []; for (let i = 0; i < sec * 60; ++i) { me.updateTilt(1 / 60, false); out.push(me.glView.crane); } return out; };
+  me.soundNotes.set([84, 1, 0.8, 0, 0]); me.soundCount = 1;   // C6: high on the keyboard
+  const up = run(6);
+  check(near(up[up.length - 1], (84 - 36) / 60, 1e-3) && up.every((c, i) => i === 0 || Math.abs(c - up[i - 1]) < 0.02), `with the pointer at the top it still goes where the note is (${up[up.length - 1].toFixed(3)} for C6), smoothly`);
+  me.soundCount = 0;
+  const held = run(3);
+  check(held.every((c) => near(c, (84 - 36) / 60, 1e-3)), 'through silence it holds there (no drift to the middle)');
+  me.soundNotes.set([48, 1, 1, 0, 0, 72, 1, 1, 0, 0]); me.soundCount = 2;
+  const chord = run(9);
+  check(near(chord[chord.length - 1], 0.4, 1e-3), 'a chord: its mean pitch (C3 and C5 together: 0.4 of the way up C2..C7)');
+  check(me.glView.eye < 1.8 * 3 && me.glView.eye > 0.4, `and the eye goes with it (${me.glView.eye.toFixed(2)} m)`);
+  // Mouse: the pointer's height again
+  me.settings.craneNotes = false; me.pointerY = 800;   // the bottom
+  const mouse = run(4);
+  check(near(mouse[mouse.length - 1], 0, 1e-3), 'Crane follows the notes off: the pointer\'s height moves it (the bottom: low)');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);

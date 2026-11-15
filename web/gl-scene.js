@@ -203,6 +203,26 @@ export function cranePose(c, low, high, lowTilt, highTilt, out = [0, 0]) {
   return out;
 }
 
+// The crane following the notes: the sounding notes' mean pitch (soundNotes rows of stride:
+// MIDI note, envelope level, velocity, ...; weighted by level times velocity) over the
+// keyboard lo..hi, 0 at its lowest key and 1 at its highest; null with nothing sounding (the
+// crane then holds where it was).
+export function notesCrane(sn, count, stride, lo, hi) {
+  let sw = 0, sp = 0;
+  for (let i = 0; i < count; ++i) { const o = stride * i, w = Math.max(0, sn[o + 1]) * Math.max(0, sn[o + 2]); sw += w; sp += w * sn[o]; }
+  if (!(sw > 1e-9) || !(hi > lo)) return null;
+  return Math.min(1, Math.max(0, (sp / sw - lo) / (hi - lo)));
+}
+// One step of a critically damped follow of target (two poles at -omega, omega = 2 / tau: it
+// glides most of the way in about tau seconds, with no overshoot and no step), exact for any
+// dt with the target held. state: [value, rate], updated in place.
+export function craneFollow(state, target, tau, dt) {
+  const w = 2 / Math.max(1e-3, tau), e0 = state[0] - target, v0 = state[1], t = Math.max(0, dt), ex = Math.exp(-w * t);
+  state[0] = target + (e0 + (v0 + w * e0) * t) * ex;
+  state[1] = (v0 - w * (v0 + w * e0) * t) * ex;
+  return state;
+}
+
 // The pitch at crane value c within the pitch the view allows now, [lo, hi]: the two ends'
 // tilts brought inside it, and between them as cranePose goes. Between two allowed pitches
 // every pitch on the way is allowed, so the horizon stays in view with no stop mid-travel.
