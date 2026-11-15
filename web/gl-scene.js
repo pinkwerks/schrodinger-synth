@@ -28,17 +28,14 @@
 //     built from keyLayout(), static once laid.
 //   - Left behind: pines (ten models at random) planted around the packet's <x> (within its
 //     sigma_x, with twins mirrored across the road) while notes sound, as tall as the sound
-//     is loud, leaning with the probability flow; a background forest no signal plants; and
-//     the notes' presents (seventeen models, papers and sizes at random), thrown from their
-//     note's lane as hard as |<p>| says, tumbling until they land. All are instanced from
-//     ring pools and stand on the filtered surface.
+//     is loud, leaning with the probability flow; and a background forest no signal plants.
+//     Both are instanced from ring pools and stand on the snow (their seats: SEAT_FOOT).
 //   - Snow falls in the scene as point sprites hanging in the air as we pass, as hard as
 //     probability leaks out of the wavefunction (DrainMeter).
 //
 // The mappings shared between the shaders and JS are pure and exported for
 // test/highway_gl_test.mjs; nothing here touches the DOM at module load.
 import { RING, POINTS } from './landscape.js';
-import { PRESENT_MODELS, PART, RIBBON, CANDY } from './present-models.js';
 import { TREE_MODELS, WOOD, triangleEdges } from './tree-models.js';
 
 export { POINTS };
@@ -79,7 +76,7 @@ export function paintAt(Xt, Zt, rowPos, rows, rate, cOf, roadX0, roadW, out = [0
 }
 // The near hills' height (true lengths) at ground point Xt, w (true lengths: w the ground's
 // own depth, travelling with it) ax from the band's middle: the shader's (HEIGHT groundAt),
-// so a present's flight meets the same snow. amount: Near hills.
+// amount: Near hills.
 export function hillHeight(Xt, w, ax, amount) {
   const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const pass = ss(1.4, 4.0, ax);
@@ -105,7 +102,7 @@ export function bandRow(row, k0, k1, out = new Float32Array(row.length)) {
 }
 // The near hills' rates along the ground, quantised the same way (they travel with it).
 export const HILL_W = [0.45, 0.31, 0.62].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
-// A ground point's height where something stands on it (a tree's seat, a resting present, the
+// A ground point's height where something stands on it (a tree's seat, the
 // ribbons' ground) is read over this fixed patch (true lengths), the same at any distance:
 // so it never changes as the point recedes (the drawn mesh reads wider patches farther off).
 export const SEAT_FOOT = 0.15;
@@ -126,12 +123,21 @@ export function moonShare(N, L) { return Math.max(0, (N[0] * L[0] + N[1] * L[1] 
 export const TREES = 6144;        // the forest's trees at most, all models (TREE_POOL each, a model chosen at random)
 export const TREE_POOL = 1024;
 export const PLANT_DZ = 0.5;      // true lengths of travel between the signal's plantings (2 sites and their twins at most) at Tree density 1
-export const TREE_FOG = [12, 16];  // world Z over which trees and gifts go into the fog (gone before their slot is reused)
-export const GIFTS = 48;          // each present model's ring pool         // each kind's ring pool (presents, candy canes)
+export const TREE_FOG = [12, 16];  // world Z over which the background trees go into the fog
 const HISTORY_BLEND = 0.3;        // weight of the newest snapshot in each history row (about 3 rows', 3 frames', memory)
 const Z_FAR = 200;
 const CLIP_NEAR = 0.05, CLIP_FAR = 400;
 export const FLAKES = 2000;
+export const SNOW_FALL = [0.5 / 1.8, 1.5 / 1.8];   // flakes fall 0.5 to 1.5 m/s (true lengths a second), each its own
+// A flake's fall (true lengths a second) for its seed w (0..1), quantised so the clock's wrap is no jump.
+export function flakeFall(w) { return (SNOW_TILE * Math.floor(((SNOW_FALL[0] + (SNOW_FALL[1] - SNOW_FALL[0]) * w) / SNOW_TILE) * SNOW_CLOCK + 0.5)) / SNOW_CLOCK; }
+// How much of a flake shows for its motion (SNOW_VS): one Z ahead and dy above the eye
+// (true), falling at fall while we travel at speed, recedes up the screen where speed times
+// its depth below the eye outruns fall times Z; such a flake would read as rising, so it fades.
+export function snowDown(Z, dy, fall, speed) {
+  const down = (fall * Z + dy * speed) / (fall * Z + Math.abs(dy) * speed + 1e-4), t = Math.min(1, Math.max(0, (down + 0.1) / 0.35));
+  return t * t * (3 - 2 * t);
+}
 export const SNOW_TILE = 6;       // true lengths: the snowfall's world field repeats this far upwards (the box round the eye)
 export const SKIP_PINES = 16;
 export const SKIP_GROUND = 1, SKIP_SKY = 2, SKIP_SNOW = 4;
@@ -192,15 +198,15 @@ export function skyRay(sx, sy, v) {
 export function toView(p, eye) { return [p[0] / eye, p[1] / eye, p[2] / eye]; }
 
 // ---------------------------------------------------------------- the northern lights (pure)
-// A few curtains hang far off in the sky, away from the moon (SKY_FS). Their folds and their
-// brightness come from the phase of psi across the box, in gauge-free quantities only (the
-// engine's global phase spins freely, sampled at random points by the snapshots):
-//   - the path: the phase unwrapped across x from its steps between neighbouring points (each
-//     step weighted by |psi|^2 there, so where psi is nearly nothing the path runs flat and
-//     no noise is scribbled), less its |psi|^2-weighted mean: the global phase cancels;
-//   - the brightness: the size of those steps (the local wavenumber), so where psi winds
-//     fastest the curtain glows brightest.
-// AURORA_N samples of each, followed in time (auroraFollow), relaxing in silence.
+// A few curtains hang far off in the sky across an arc ahead (SKY_FS), their hems and tops at
+// fixed heights. Their folds (a gentle sideways waviness, never up or down) come from the
+// phase of psi across the box, gauge-free (the engine's global phase spins freely, sampled at
+// random points by the snapshots): the phase unwrapped across x from its steps between
+// neighbouring points, each weighted by |psi|^2 there (so where psi is nearly nothing the path
+// runs flat and no noise is scribbled), less its |psi|^2-weighted mean, so the global phase
+// cancels (auroraTarget; its step sizes, the local wavenumber, are no longer drawn: the rays'
+// light is the partials sounding, auroraSpectrum). AURORA_N samples, followed in time
+// (auroraFollow), relaxing in silence.
 export const AURORA_N = 32;
 const wrapPi = (x) => x - 2 * Math.PI * Math.round(x / (2 * Math.PI));
 // |psi|^2 weight: nothing below lo, whole from hi (heights as the ring keeps them, 0..1.5)
@@ -240,6 +246,37 @@ export function auroraFollow(shape, bright, tShape, tBright, dt, tau = 0.5, rela
     shape[i] += ((has ? tShape[i] : 0) - shape[i]) * k;
     bright[i] += ((has ? tBright[i] : floor) - bright[i]) * k;
   }
+}
+// The rays' light along a curtain from the partials sounding: list rows of stride (Hz at
+// +3, population times envelope at +4), each lighting a band at its pitch laid across the
+// curtain like a keyboard (MIDI lo at its left end, hi at its right); out: AURORA_N, 0..1.
+export function auroraSpectrum(list, n, stride, lo, hi, out) {
+  const N = out.length;
+  out.fill(0);
+  for (let i = 0; i < n; ++i) {
+    const hz = list[stride * i + 3], w = list[stride * i + 4];
+    if (!(hz > 0) || !(w > 0)) continue;
+    const pitch = 69 + 12 * Math.log2(hz / 440), x = ((pitch - lo) / Math.max(1, hi - lo)) * (N - 1);
+    if (x < -2 || x > N + 1) continue;
+    for (let k = Math.max(0, Math.floor(x - 3)); k <= Math.min(N - 1, Math.ceil(x + 3)); ++k) out[k] += w * Math.exp(-0.5 * ((k - x) / 1.1) ** 2);
+  }
+  for (let k = 0; k < N; ++k) out[k] = 1 - Math.exp(-1.5 * out[k]);   // many partials together saturate, softly
+  return out;
+}
+// The rays' light after the spectrum: rising over up seconds, falling over down (it breathes,
+// not flickers); with nothing sounding the target is 0 and the curtains keep their faint glow.
+export function auroraSpecFollow(cur, target, dt, up = 0.3, down = 2) {
+  const ku = 1 - Math.exp(-Math.max(0, dt) / up), kd = 1 - Math.exp(-Math.max(0, dt) / down);
+  for (let k = 0; k < cur.length; ++k) cur[k] += (target[k] - cur[k]) * (target[k] > cur[k] ? ku : kd);
+}
+// The rays' drift along a curtain at time t (s): back and forth by amount (curtain lengths)
+// over period seconds, a triangle wave eased at its turns (smoothstep: no jolt where it turns
+// back), so it loops seamlessly forever. Each curtain its own period (AURORA_PERIODS times
+// Aurora drift period) and phase.
+export const AURORA_PERIODS = [1, 1.31, 0.83];
+export function auroraDrift(t, period, amount) {
+  const p = Math.max(1e-3, period), f = ((t / p) % 1 + 1) % 1, tri = 1 - Math.abs(2 * f - 1);
+  return amount * (tri * tri * (3 - 2 * tri) - 0.5);
 }
 // The aurora's colour at height t up a curtain (0 its bottom edge, 1 its top) and brightness b
 // (0..1), before its strength: the real palette, as SKY_FS's auroraColour. Oxygen green
@@ -292,16 +329,9 @@ export function pitchCeil(hy, f, cw, vx, roll, bottom) {
 // wide between screen y top and bottom (with a tenth to spare for pitch).
 export function rollLimit(cw, top, bottom) { return Math.atan((0.9 * Math.max(0, bottom - top)) / Math.max(1, cw)); }
 
-// The pointer's roll from its side u (0 at the window's left edge, 1 at its right, eased):
-// one smooth range, R at the left to -R at the right (smoothstep: no zones, no kink at the
-// centre, level in the middle). R is the end: the Roll amount brought inside rollLimit.
-export function rollFromSide(u, R) {
-  u = Math.min(1, Math.max(0, u));
-  return R * (1 - 2 * u * u * (3 - 2 * u));
-}
 // The roll with extra (the bend and the handheld drift, at most extraMax either way) on top
-// of the pointer's p, inside limit: the extra scaled down into the room p leaves, so the
-// pointer's part is never clamped.
+// of a base p (0: the pointer rolls nothing), inside limit: the extra scaled down into the
+// room p leaves.
 export function rollWithin(p, extra, extraMax, limit) {
   const room = Math.max(0, limit - Math.abs(p));
   return p + (extraMax > room && extraMax > 0 ? extra * (room / extraMax) : extra);
@@ -396,17 +426,6 @@ export function specAdvance(lastIdx, now, rate, rows, out) {
   return out;
 }
 
-// Where a note's stretch of road lies in the world (true lengths, eye frame) now (a present
-// that does not fly in appears on it, where its envelope peaked): each end laid down at
-// the near edge (Zn = the eye's height then, c) when it was made, with the lanes' width and
-// place then (the lane's middle laneX and half width laneW in the view's units, times c),
-// and gone back with the ground since (the distance travelled then, d, to now, D).
-// out: [near X, near half width, near depth, far X, far half width, far depth].
-export function noteEnds(laneX, laneW, cNear, dNear, cFar, dFar, D, out = new Float64Array(6)) {
-  out[0] = laneX * cNear; out[1] = laneW * cNear; out[2] = cNear + (D - dNear);
-  out[3] = laneX * cFar; out[4] = laneW * cFar; out[5] = cFar + (D - dFar);
-  return out;
-}
 
 
 export function midiFreq(n) { return 440 * Math.pow(2, (n - 69) / 12); }
@@ -728,7 +747,7 @@ export function snowCount(level, min = SNOW_FLURRY, max = SNOW_FULL) { return Ma
 export function flakeAt(seed, t, dist, eye, halfW = 0.6) {
   const fr = (x) => x - Math.floor(x);
   const rz = (62 + Math.floor(seed[3] * 4.999)) / 64;
-  const rf = Math.floor(((0.025 + 0.03 * seed[3]) * 2.5 / SNOW_TILE) * SNOW_CLOCK + 0.5) / SNOW_CLOCK;
+  const rf = flakeFall(seed[3]) / SNOW_TILE;
   const rw = (2 * Math.PI * Math.floor(((0.5 + seed[3]) * SNOW_CLOCK) / (2 * Math.PI) + 0.5)) / SNOW_CLOCK;
   t %= SNOW_CLOCK; dist %= SNOW_TRAVEL;
   const z = fr(seed[2] + (dist / 16) * rz), Z = 0.25 + 16 * z;
@@ -836,75 +855,6 @@ export function backgroundTree(i, d, bandL, bandR, out) {
 // A twin across the road's centre line c: the signal's forest stands on both sides.
 export function mirrorX(X, c) { return 2 * c - X; }
 
-// A note leaves a present: its box is PRESENT_SIZE world units across, scaled to the
-// Present size setting (metres) by the scene.
-export const PRESENT = 0;
-export const PRESENT_SIZE = 0.016;
-// Thrown: a present leaves from behind and above the viewer with a velocity of its own
-// (mostly on into the scene, some to the side, a little up) and falls under GIFT_G in the
-// ground's frame, tumbling at a constant rate about its own axis, until it first touches the
-// snow; there it stops dead, at whatever angle it hit, and travels on with the ground.
-export const GIFT_G = 6;          // world units per s^2
-export const GIFT_LAUNCH_Z = -0.4;
-export const GIFT_SINK = 0.25;    // of its size: how far it settles into the snow where it stops
-// Where it is t s after launch, in the ground's frame: launch L and velocity V as
-// [x, y, ground depth]; adding the ground's travel then gives world Z.
-export function giftPos(L, V, t, out = [0, 0, 0]) {
-  out[0] = L[0] + V[0] * t;
-  out[1] = L[1] + V[1] * t - 0.5 * GIFT_G * t * t;
-  out[2] = L[2] + V[2] * t;
-  return out;
-}
-// Where a present leaves from, across: u, its note's place across the keyboard (0 the
-// lowest key, 1 the highest), mapped across the launch area behind the viewer so the
-// extremes come from just outside the view's edges (halfWidth, its half width there); and
-// the heading it is thrown at (radians off the road's axis, + to the right): leaning out
-// on its side, 40 degrees at the ends, with spread (0..1) adding up to 20 either way.
-// Where a present leaves from, in the eye's frame (true lengths: x, height above the snow,
-// depth): the eye (eye above the snow) a little below and to its note's side (u across the
-// keyboard), just in front so it is in view at once: we ride the sleigh and toss it off.
-// Where a present leaves from (true lengths: X, height above the snow, depth): the eye, as
-// if tossed off the back of the sleigh, wherever the crane has it (eye: its height above the
-// snow), on its note's side (side -1 left, 1 right) just past the frame's edge there (halfW:
-// the view's half width over depth, X / Z at the screen's edge), a little ahead and below.
-// Going on into the scene, it flies into view from that edge.
-export const LAUNCH_MARGIN = 1.3;
-export function presentLaunch(side, eye, halfW) {
-  const z = Math.max(0.3, 0.15 * eye);
-  return [side * (z * halfW * LAUNCH_MARGIN + 0.05), Math.max(0.05, eye - 0.1), z];
-}
-export function presentLaunchX(u, halfWidth) { return (2 * Math.min(1, Math.max(0, u)) - 1) * 1.1 * halfWidth; }
-// How fast a present is thrown (true lengths per second): the packet's momentum |<p>| at
-// that moment over a typical one, pRef, from min (a still packet: dropped close by) to max (a
-// fast one: hurled far), in log (inRange), with spread (0..1) a little either way.
-export const THROW_MIN = 1.3, THROW_MAX = 5.2;   // true lengths a second (2.3 and 9.4 m/s)
-export function throwSpeed(p, pRef, spread, min = THROW_MIN, max = THROW_MAX) {
-  const r = Math.abs(Number.isFinite(p) ? p : 0) / Math.max(1e-6, pRef);
-  return inRange(r, min, max, true) * (0.85 + 0.3 * spread);
-}
-export function presentHeading(u, spread) { return (((2 * Math.min(1, Math.max(0, u)) - 1) * 40 + (spread - 0.5) * 40) * Math.PI) / 180; }
-
-// When it first touches the snow: the first t at which its lowest reach (centre less r) is
-// at the ground's height ground(x, groundDepth, t), found by marching then bisecting. tMax
-// if it never does.
-export function presentContact(L, V, r, ground, tMax = 8) {
-  const p = [0, 0, 0];
-  const f = (t) => { giftPos(L, V, t, p); return p[1] - r - ground(p[0], p[2], t); };
-  let lo = 0, flo = f(0);
-  if (flo <= 0) return 0;
-  for (let t = 1 / 120; t <= tMax; t += 1 / 120) {
-    const ft = f(t);
-    if (ft <= 0) {
-      let hi = t;
-      for (let i = 0; i < 30; ++i) { const m = 0.5 * (lo + hi); if (f(m) > 0) lo = m; else hi = m; }
-      return hi;
-    }
-    lo = t;
-  }
-  return tMax;
-}
-// Its tumble angle t s after launch, at rate radians per second, frozen at contact tc.
-export function tumbleAt(t, tc, rate) { return rate * Math.min(Math.max(t, 0), tc); }
 
 // How far a tree leans (radians, + towards +X) for the probability flow v where it grows:
 // in the flow's direction, from 0 to max (inRange of |v| over LEAN_FLOW), none where
@@ -915,10 +865,6 @@ export function treeLean(v, h, max = LEAN_MAX) {
   return Math.sign(v) * inRange(Math.abs(v) / LEAN_FLOW, 0, max) * Math.min(1, h / 0.1);
 }
 
-// A gift's turn (radians, -pi/2..pi/2) from the packet's mean momentum <p>: towards the
-// way the packet moves (+: to the right), in proportion up to P_SCALE.
-export const P_SCALE = 3;
-export function giftYaw(p) { return Number.isFinite(p) ? Math.max(-1, Math.min(1, p / P_SCALE)) * (Math.PI / 2) : 0; }
 
 // A repeatable uniform 0..1 number for integer i (no Math.random in the frame loop).
 export function hash01(i) {
@@ -1300,143 +1246,6 @@ void main() {
 }
 `;
 
-// The notes' presents: thrown in, tumbling, resting on the snow wherever they land; each
-// travels with the ground.
-const GIFT_VS = COMMON + FOG + HEIGHT + LIGHT + `
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNrm;
-layout(location = 2) in vec2 aAux;
-layout(location = 3) in vec4 aGift;   // launch x, y (world), ground depth, size (world, at Tree size 1)
-layout(location = 4) in vec4 aVel;    // velocity x, y, ground depth (per s), gold (black key)
-layout(location = 5) in vec4 aTime;   // launch (flight clock, s), contact (s after launch), centre's height over the snow at rest, its seed (0..1)
-uniform vec4 uModel;   // the model's middle (its pivot's height), its ribbon (RIBBON), 1 for the candy tube, 0
-uniform vec4 uGift;    // kind, the flight clock now (s), 1, Present size (over PRESENT_SIZE)
-out vec3 vLocal;
-out vec2 vAux;
-out vec3 vLit;         // moonlight on the surface, white
-out vec3 vN;           // its normal and where it is (view units), for the sheen
-out vec3 vP;
-out float vDist;
-out vec3 vFogC;
-out float vFog;
-flat out float vGold;
-flat out float vSeed;
-out vec3 vON;          // its normal on the model itself, for the paper's pattern
-// rotation of v about the unit axis k by angle a (Rodrigues)
-vec3 turn(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
-void main() {
-  float id = float(gl_InstanceID);
-  float t = clamp(uGift.y - aTime.x, 0.0, aTime.y);        // s since launch, held at contact
-  bool resting = uGift.y - aTime.x >= aTime.y;
-  vec3 g = vec3(aGift.x + aVel.x * t, aGift.y + aVel.y * t - ${(0.5 * GIFT_G).toFixed(2)} * t * t, aGift.z + aVel.z * t);
-  float Z = (g.z + uMove.x) * uLook2.y;   // thrown in true lengths, seen from the eye
-  if (aGift.w <= 0.0 || trueZ(Z) > ${TREE_FOG[1].toFixed(1)} || (resting && Z < 0.3)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-  float S = aGift.w * uLook2.y * uGift.z * uGift.w * (0.85 + 0.3 * hash12(vec2(id, 8.9)));
-  if (aTime.y > 0.0) S *= smoothstep(0.0, 0.15, uGift.y - aTime.x);   // thrown: it grows in as it leaves the near edge
-  // where it rests, it follows the snow as the mesh draws it there
-  float gx = g.x * uLook2.y;
-  vec3 at = resting ? vec3(gx, seatAt(gx, Z) - 1.0 + aTime.z * S, Z) : vec3(gx, g.y * uLook2.y - 1.0, Z);
-  // tumbling freely about its own axis, from the way <p> faced it, frozen at contact
-  vec3 axis = normalize(vec3(hash12(vec2(id, 1.1)), hash12(vec2(id, 3.7)), hash12(vec2(id, 5.9))) - 0.5 + 1e-3);
-  float a = (4.0 + 6.0 * hash12(vec2(id, 7.7))) * t;
-  float yaw = 6.2831853 * aTime.w, cy = cos(yaw), sy = sin(yaw);
-  vec3 pivot = vec3(0.0, uModel.x, 0.0);
-  vec3 q = turn(aPos - pivot, axis, a), n = turn(aNrm, axis, a);
-  vec3 lp = vec3(q.x * cy - q.z * sy, q.y, q.x * sy + q.z * cy);
-  vec3 N = normalize(vec3(n.x * cy - n.z * sy, n.y, n.x * sy + n.z * cy));
-  vec4 cp = project(at + lp * S);
-  gl_Position = cp;
-  float Zf = max(Z, 0.3);
-  vLocal = aPos;
-  vAux = aAux;
-  // moonlit, snow-dusted tops catching more of it, and a little of the snow's glow from
-  // below so the colours read at night
-  vLit = moonlit(vec3(1.0), N, Zf) * (1.6 + 0.8 * smoothstep(0.7, 0.95, N.y)) + vec3(0.07, 0.08, 0.11);
-  vN = N; vP = at + lp * S; vDist = trueZ(Zf);
-  vFogC = fogColour(vec2((cp.x / cp.w + 1.0) * 0.5 * uView.x, (1.0 - cp.y / cp.w) * 0.5 * uView.y));
-  vFog = max(max(fogAt(Zf), smoothstep(${TREE_FOG[0].toFixed(1)}, ${TREE_FOG[1].toFixed(1)}, trueZ(Zf))), 1.0 - smoothstep(2.0, 6.0, S * uCam.x / Zf));
-  vGold = aVel.w;
-  vSeed = aTime.w;
-  vON = aNrm;
-}
-`;
-
-const GIFT_FS = COMMON + FOG + SHEEN + `
-in vec3 vN;
-in vec3 vP;
-in float vDist;
-in vec3 vLocal;
-in vec2 vAux;
-in vec3 vLit;
-in vec3 vFogC;
-in float vFog;
-in vec3 vON;
-flat in float vGold;
-flat in float vSeed;
-uniform vec4 uGift;    // 0, the flight clock, 1, Present size
-uniform vec4 uModel;   // the model's middle, its ribbon, 1 for the candy tube, 0
-uniform vec4 uWire;    // 1: drawing the edges (the Wireframe switch)
-out vec4 o;
-const vec3 CREAM = vec3(0.98, 0.95, 0.90);
-// wrapping papers and ribbons (a Christmas palette)
-vec3 paperColour(float h) {
-  int i = int(h * 8.0);
-  return i == 0 ? vec3(0.80, 0.10, 0.14) : i == 1 ? vec3(0.08, 0.40, 0.20) : i == 2 ? vec3(0.08, 0.16, 0.48) : i == 3 ? vec3(0.85, 0.65, 0.22)
-       : i == 4 ? vec3(0.92, 0.92, 0.90) : i == 5 ? vec3(0.68, 0.70, 0.74) : i == 6 ? vec3(0.45, 0.06, 0.12) : vec3(0.05, 0.38, 0.42);
-}
-vec3 ribbonColour(float h) {
-  int i = int(h * 4.0);
-  return i == 0 ? vec3(0.95, 0.72, 0.30) : i == 1 ? vec3(0.82, 0.84, 0.88) : i == 2 ? vec3(0.85, 0.12, 0.16) : vec3(0.97, 0.96, 0.94);
-}
-// a pattern's share (0..1) at q (cells), antialiased: as its cells grow smaller than a pixel
-// it fades to its average share rather than shimmering
-float pattern(int kind, vec2 q) {
-  vec2 w2 = fwidth(q); float w = max(w2.x, w2.y);
-  float m, avg;
-  if (kind == 1) { float x = q.x + q.y, f = abs(fract(x) - 0.5); m = smoothstep(0.25 - w, 0.25 + w, f); avg = 0.5; }
-  else if (kind == 2) { float d = length(fract(q) - 0.5); m = 1.0 - smoothstep(0.22 - w, 0.22 + w, d); avg = 0.15; }
-  else if (kind == 3) { vec2 s = sin(3.14159265 * q); m = smoothstep(-w * 3.0, w * 3.0, s.x * s.y); avg = 0.5; }
-  else { vec2 c = abs(fract(q) - 0.5); float d = sqrt(c.x) + sqrt(c.y); m = 1.0 - smoothstep(0.62 - w, 0.62 + w, d); avg = 0.12; }
-  return mix(m, avg, smoothstep(0.2, 0.5, w));
-}
-void main() {
-  if (uWire.x > 0.0) { o = vec4(1.0, 0.3, 0.8, 1.0); return; }
-  int part = int(vAux.x + 0.5);
-  float h1 = hash12(vec2(vSeed * 97.0, 1.7)), h2 = hash12(vec2(vSeed * 97.0, 5.3)), h3 = hash12(vec2(vSeed * 97.0, 9.1)), h4 = hash12(vec2(vSeed * 97.0, 13.9));
-  vec3 paper = paperColour(h1), ribbon = ribbonColour(h3);
-  if (length(paper - ribbon) < 0.3) ribbon = ribbonColour(fract(h3 + 0.5));   // never a ribbon lost on its paper
-  vec3 N = normalize(vN);
-  // the paper's pattern, on the model's own faces
-  vec2 q = (abs(vON.y) > 0.6 ? vLocal.xz : (abs(vON.x) > abs(vON.z) ? vLocal.zy : vLocal.xy)) * 7.0;
-  vec3 alb = paper, sheenC;
-  if (uModel.z > 0.5) {
-    // the candy tube: red and white stripes winding round it
-    float x = vLocal.y * 6.0 + atan(vLocal.z, vLocal.x) / 6.2831853 * 2.0, w = fwidth(x);
-    float red = mix(smoothstep(0.25 - w, 0.25 + w, abs(fract(x) - 0.5)), 0.5, smoothstep(0.15, 0.4, w));
-    alb = mix(CREAM, vec3(0.86, 0.12, 0.18), red);
-  } else {
-    int kind = h2 < 0.45 ? 0 : 1 + int(fract(h2 * 7.0) * 4.0);
-    if (kind > 0) alb = mix(paper, h4 < 0.5 ? CREAM : ribbon, pattern(kind, q) * 0.85);
-  }
-  // a ribbon tied round the body: a cross (or a single band) over a box, a band round a cylinder
-  float rib = part == ${PART.RIBBON} ? 1.0 : 0.0;
-  if (part == ${PART.PAPER} && uModel.y > 0.5) {
-    float d = uModel.y < 1.5 ? (h4 < 0.3 ? abs(vLocal.x) : min(abs(vLocal.x), abs(vLocal.z))) : abs(vLocal.y - uModel.x);
-    float fw = fwidth(d), half_ = 0.06;
-    rib = mix(1.0 - smoothstep(half_ - fw, half_ + fw, d), 0.25, smoothstep(0.1, 0.3, fw));
-  }
-  if (part == ${PART.TISSUE}) { alb = vec3(0.95, 0.95, 0.97); rib = 0.0; }
-  if (part == ${PART.TAG}) { alb = CREAM; rib = 0.0; }
-  vec3 metalC = part == ${PART.METAL} ? (h1 < 0.5 ? vec3(0.95, 0.72, 0.30) : vec3(0.82, 0.84, 0.88)) : ribbon;
-  float metal = part == ${PART.METAL} ? 1.0 : rib;
-  // glossy paper in its own colour; ribbons and tins metallic, little diffuse
-  vec3 gloss = moonSheen(vP, N, 60.0, alb * 0.25 + 0.04, 1.6, vDist);
-  vec3 shine = moonSheen(vP, N, 90.0, metalC, 3.0, vDist);
-  sheenC = mix(gloss, shine, metal);
-  alb = mix(alb, metalC * 0.45, metal);
-  o = vec4(mix(alb * vLit + sheenC, vFogC, vFog), 1.0);
-}
-`;
 
 // The probe: the snow's height (true lengths) and normal at given ground points, read with
 // exactly the ground's functions; uProbe.x 1 reads them as the old screen-anchored mesh did
@@ -1599,9 +1408,10 @@ void main() {
 // the sky turns.
 const SKY_FS = COMMON + FOG + `
 uniform vec2 uPix;
-uniform vec4 uAur;       // the northern lights: strength (0 off), height (times the usual), side (+1 right, -1 left: away from the moon), 0
+uniform vec4 uAur;       // the northern lights: strength (0 off), height (times the usual), direction (radians, 0 straight ahead, + right), width (radians of arc)
 uniform vec4 uAurS[${AURORA_N / 4}];   // the curtains' path, AURORA_N samples (-1..1: auroraTarget)
-uniform vec4 uAurB[${AURORA_N / 4}];   // ... and their brightness (0..1)
+uniform vec4 uAurB[${AURORA_N / 4}];   // ... and their rays' light from the partials sounding (0..1: auroraSpectrum)
+uniform vec4 uAurD;      // the rays' drift along each of the three curtains (curtain lengths: auroraDrift), 0
 uniform vec4 uLight;   // towards the moon
 const vec3 MOON = vec3(0.36, 0.44, 0.64);   // its light (as SHEEN's)
 uniform vec4 uMount;   // the far range's peak height as an angle (radians), 0, 0, 0
@@ -1643,20 +1453,31 @@ vec3 auroraColour(float t, float b) {
   return mix(g, vec3(${AURORA_VIOLET.join(', ')}), violet) * max(green, violet) + vec3(${AURORA_RED.join(', ')}) * red;
 }
 // The northern lights by direction (az, el radians): three curtains hanging far off, low over
-// the horizon on the side away from the moon, their bottom edges folding with the path and
-// glowing with the brightness, striped by static rays.
+// the horizon, spread across an arc (Aurora width) about a direction (Aurora direction:
+// straight ahead by default), staggered so they layer, their hems and tops at fixed heights
+// (Aurora height only: nothing moves them up or down). The phase's path waves them gently
+// sideways; their rays drift back and forth along them and are lit by the partials sounding,
+// a keyboard laid along each curtain, over a faint glow.
 vec3 aurora(float az, float el) {
   vec3 add = vec3(0.0);
   for (int j = 0; j < 3; ++j) {
-    float cA = uAur.z * (j == 0 ? 0.42 : j == 1 ? 0.88 : 0.08), wA = j == 0 ? 0.45 : j == 1 ? 0.32 : 0.28;
-    float u = (az - cA) / (2.0 * wA) + 0.5;
+    // the left curtain, the right one, and a farther, lower one across the middle
+    float cA = uAur.z + uAur.w * (j == 0 ? -0.3 : j == 1 ? 0.3 : 0.02), wA = uAur.w * (j == 2 ? 0.26 : 0.21);
+    float da = az - cA;
+    da -= 6.2831853 * floor(da / 6.2831853 + 0.5);   // round the sky
+    float u0 = da / (2.0 * wA) + 0.5;
+    if (u0 <= -0.1 || u0 >= 1.1) continue;
+    // the folds: the phase's path waving the curtain a little sideways (never up or down)
+    float sh = aurSample(true, (j == 0 ? 0.0 : j == 1 ? 0.3 : 0.15) + 0.7 * clamp(u0, 0.0, 1.0));
+    float u = u0 + 0.06 * sh;
     if (u <= 0.0 || u >= 1.0) continue;
-    float us = (j == 0 ? 0.0 : j == 1 ? 0.3 : 0.15) + 0.7 * (uAur.z > 0.0 ? u : 1.0 - u);   // where along the box this curtain reads
-    float sh = aurSample(true, us), br = aurSample(false, us);
-    float base = j == 0 ? 0.14 : j == 1 ? 0.11 : 0.19, hgt = (j == 0 ? 0.36 : j == 1 ? 0.28 : 0.2) * uAur.y;   // radians: bottoms 6 to 11 degrees up, over the mountains
-    float t = (el - base * (1.0 + 0.55 * sh)) / max(hgt, 1e-3);
+    // the rays' light: the partials sounding at their pitch along the curtain (low at its left)
+    float br = aurSample(false, u);
+    float base = j == 0 ? 0.14 : j == 1 ? 0.17 : 0.11, hgt = (j == 0 ? 0.36 : j == 1 ? 0.3 : 0.22) * uAur.y;   // radians: hems 6 to 10 degrees up, over the mountains
+    float t = (el - base) / max(hgt, 1e-3);
     if (t < -0.05 || t > 1.0) continue;
-    float rays = (0.55 + 0.45 * vnoise(vec2(u * 140.0 + float(j) * 17.0, 0.5))) * (0.7 + 0.3 * vnoise(vec2(u * 420.0 + float(j) * 5.0, 3.1)));
+    float ur = u + uAurD[j];   // the rays drift along it, back and forth
+    float rays = (0.55 + 0.45 * vnoise(vec2(ur * 140.0 + float(j) * 17.0, 0.5))) * (0.7 + 0.3 * vnoise(vec2(ur * 420.0 + float(j) * 5.0, 3.1)));
     float ends = smoothstep(0.0, 0.18, u) * smoothstep(0.0, 0.18, 1.0 - u);
     add += auroraColour(t, br) * (0.25 + 0.75 * br) * rays * ends * (j == 2 ? 0.6 : 1.0);
   }
@@ -1697,6 +1518,7 @@ void main() {
   }
   // the moon, where the light comes from: a crisp disc with faint seas and a soft halo (this
   // pass only draws where no ground is, so the land hides it)
+  float moonCover = 0.0;
   if (ON_MOON > 0.0) {
     vec3 L = uLight.xyz;
     float R = ${MOON_RADIUS.toFixed(4)};
@@ -1710,12 +1532,13 @@ void main() {
       vec3 face = vec3(0.93, 0.94, 0.97) * (0.82 - 0.22 * smoothstep(0.45, 0.75, seas)) * (0.9 + 0.1 * sqrt(max(0.0, 1.0 - dd * dd)));
       c = mix(c, face, disc);
       c += vec3(0.30, 0.34, 0.45) * exp(-max(dd - 1.0, 0.0) * 1.6) * 0.35 * (1.0 - disc);
+      moonCover = max(disc, 0.6 * exp(-max(dd - 1.0, 0.0) * 1.2));   // the disc and its halo keep the aurora off
     }
   }
   // the northern lights, in front of the moon and the stars and behind the mountains (added
   // after them, where they leave the sky clear)
   vec3 aur = vec3(0.0);
-  if (ON_AURORA > 0.0 && uAur.x > 0.0 && d.y > -0.02) aur = aurora(atan(d.x, d.z), asin(clamp(d.y, -1.0, 1.0)));
+  if (ON_AURORA > 0.0 && uAur.x > 0.0 && d.y > -0.02) aur = aurora(atan(d.x, d.z), asin(clamp(d.y, -1.0, 1.0))) * (1.0 - 0.9 * moonCover);   // the moon stays readable through it
   float hidden = 0.0;
   // the far mountains on the horizon, in front of the moon and the stars: by direction, so
   // they turn with the camera and stay put in the world. Lit as the moon lights them: each
@@ -1760,7 +1583,7 @@ void main() {
 const SNOW_VS = COMMON + `
 layout(location = 0) in vec4 aSeed;   // across, height, depth phase, speed: each 0..1
 uniform vec4 uSnow;    // time (s), backing px per CSS px, alpha, the distance the ground has travelled (world Z)
-uniform vec4 uSnow2;   // flakes falling (eased: those above it fade out), their size's scale, the view's half width at depth 1 (true), 0
+uniform vec4 uSnow2;   // flakes falling (eased: those above it fade out), their size's scale, the view's half width at depth 1 (true), the travel speed (true lengths a second)
 out float vA;
 void main() {
   float t = uSnow.x;
@@ -1768,7 +1591,7 @@ void main() {
   // apart; they fall and drift sideways on the clock
   // (each rate quantised so the travel's and the clock's wraps are no jump: SNOW_TRAVEL, SNOW_CLOCK)
   float rz = (62.0 + floor(aSeed.w * 4.999)) / 64.0;
-  float rf = floor((0.025 + 0.03 * aSeed.w) * 2.5 / ${SNOW_TILE.toFixed(1)} * ${SNOW_CLOCK.toFixed(1)} + 0.5) / ${SNOW_CLOCK.toFixed(1)};
+  float rf = floor((${SNOW_FALL[0].toFixed(4)} + ${(SNOW_FALL[1] - SNOW_FALL[0]).toFixed(4)} * aSeed.w) / ${SNOW_TILE.toFixed(1)} * ${SNOW_CLOCK.toFixed(1)} + 0.5) / ${SNOW_CLOCK.toFixed(1)};   // falling 0.5 to 1.5 m/s
   float rw = 6.2831853 * floor((0.5 + aSeed.w) * ${SNOW_CLOCK.toFixed(1)} / 6.2831853 + 0.5) / ${SNOW_CLOCK.toFixed(1)};
   float z = fract(aSeed.z + uSnow.w / 16.0 * rz);
   // in the world, true lengths: each flake's height above the snow is a field SNOW_TILE tall
@@ -1788,6 +1611,10 @@ void main() {
   gl_PointSize = clamp(2.0 * r * uSnow.y, 1.0, 22.0);
   float fog = 1.0 - exp(-Z * 0.09);
   float inAir = step(-0.05, yw) * (1.0 - smoothstep(0.38 * tile, 0.5 * tile, abs(dy)));   // above the snow; faded at the box's faces
+  // a flake below the eye recedes up the screen as we travel; where that outruns its fall
+  // (close below the eye, travelling fast) it would read as snow rising: it fades out (snowDown)
+  float fallV = tile * rf, down = (fallV * Z + dy * uSnow2.w * rz) / (fallV * Z + abs(dy) * uSnow2.w * rz + 1e-4);
+  inAir *= smoothstep(-0.1, 0.25, down);
   vA = uSnow.z * inAir * clamp((uSnow2.x - float(gl_VertexID)) / 40.0, 0.0, 1.0) * smoothstep(0.0, 0.05, z) * (1.0 - smoothstep(0.7, 1.0, z)) * (0.4 + 0.5 * aSeed.y) * (1.0 - fog);
 }
 `;
@@ -1820,7 +1647,7 @@ function compile(gl, type, src) {
 // Debug switches (GLScene options.off, the Debug panel, ?gloff=): parts of the scene left
 // out, read by the shaders as uniforms (setOn), so they change live. (15 at most: the
 // fourth uniform's last place is the debug view.)
-export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'light', 'snow', 'stars', 'fog', 'pines', 'aurora'];
+export const SWITCHES = ['filter', 'moon', 'mountains', 'spectrum', 'trails', 'detail', 'displace', 'light', 'snow', 'stars', 'fog', 'pines', 'aurora'];
 // The Debug panel's views of the ground (0: the scene as it is).
 export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase of psi', 'potential V'];
 function switches(off) {
@@ -1868,8 +1695,7 @@ export class GLScene {
     const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uSpecC', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
-    this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
-    this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB'], off);
+    this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB', 'uAurD'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
 
     // ground mesh: the world grid's (column, row) per vertex, triangles between
@@ -1922,30 +1748,6 @@ export class GLScene {
 
     this.emptyVao = gl.createVertexArray();
 
-    // the gifts: a present and a candy cane, each instanced from a ring pool
-    this.giftData = new Float32Array(12);
-    this.gifts = PRESENT_MODELS.map((model) => {
-      const mesh = model.data;
-      const vao = gl.createVertexArray();
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
-      for (const [loc, n, off] of [[0, 3, 0], [1, 3, 12], [2, 2, 24]]) {
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 32, off);
-      }
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, GIFTS * 48, gl.DYNAMIC_DRAW);   // zeros: size 0, not drawn
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangleEdges(model.verts), gl.STATIC_DRAW);
-      for (const [loc, off] of [[3, 0], [4, 16], [5, 32]]) {
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 48, off);
-        gl.vertexAttribDivisor(loc, 1);
-      }
-      return { vao, buf, verts: model.verts, head: 0, count: 0, model, cpu: new Float32Array(GIFTS * 12) };
-    });
 
     // the forest: a ring pool per tree model, each tree written once, instanced; and each
     // model's edges for the Wireframe switch
@@ -2164,22 +1966,6 @@ export class GLScene {
     return slot;
   }
 
-  // Throws a present of model kind (PRESENT_MODELS): launch L and velocity V ([x, y, ground
-  // depth], the ground's frame, true lengths; y above the snow), its largest side size (true
-  // lengths, before Present size), gold (its note's key black: carried, not drawn), at
-  // flight clock t0, touching the snow tc s later with its middle rest of its size above it,
-  // seed (0..1) choosing its facing, paper, pattern and ribbon. tc 0 places it at L, resting.
-  placeGift(kind, L, V, size, gold, t0, tc, rest, seed) {
-    const gl = this.gl, k = this.gifts[kind], d = this.giftData, slot = k.head;
-    d[0] = L[0]; d[1] = L[1]; d[2] = L[2]; d[3] = size;
-    d[4] = V[0]; d[5] = V[1]; d[6] = V[2]; d[7] = gold;
-    d[8] = t0; d[9] = tc; d[10] = rest; d[11] = seed;
-    gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, slot * 48, d);
-    k.cpu.set(d, slot * 12);
-    k.head = (slot + 1) % GIFTS;
-    if (k.count < GIFTS) k.count++;
-  }
 
   // The Debug panel's switches and view for program P (this.off: the parts left out; this.view).
   setOn(P) {
@@ -2192,7 +1978,7 @@ export class GLScene {
   }
 
   // The ground's travel as the shaders see it (uMove): planting depths are relative to it.
-  // When it passes a whole period, every tree and present placed against the old one is
+  // When it passes a whole period, every tree placed against the old one is
   // moved by that period (their depths are against the travel), so nothing jumps.
   groundTravel(v) {
     const epoch = Math.floor(v.scroll / SCROLL_PERIOD);
@@ -2204,11 +1990,6 @@ export class GLScene {
     this.travelEpoch = epoch;
     for (const k of this.forest) {
       for (let i = 0; i < TREE_POOL; ++i) if (k.cpu[i * 8 + 2] > 0) k.cpu[i * 8 + 1] += shift;   // the travel dropped by shift: depth = w + travel kept
-      gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.cpu);
-    }
-    for (const k of this.gifts) {
-      for (let i = 0; i < GIFTS; ++i) if (k.cpu[i * 12 + 3] > 0) k.cpu[i * 12 + 2] += shift;
       gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.cpu);
     }
@@ -2297,25 +2078,6 @@ export class GLScene {
       }
     }
 
-    if (v.giftsOn && !this.off.has('gifts')) {
-      const P = this.giftProg;
-      let set = false;
-      for (const k of this.gifts) {
-        if (k.count === 0) continue;
-        if (!set) { gl.useProgram(P.p); this.setOn(P); this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy); gl.uniform4f(P.u.uGift, 0, v.flyNow, 1, v.presentScale); set = true; }
-        gl.uniform4f(P.u.uModel, k.model.pivot, k.model.ribbon, PRESENT_MODELS.indexOf(k.model) === CANDY ? 1 : 0, 0);
-        gl.bindVertexArray(k.vao);
-        gl.uniform4f(P.u.uWire, 0, 0, 0, 0);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, k.verts, k.count);
-        if (v.wire) {
-          gl.uniform4f(P.u.uWire, 1, 0, 0, 0);
-          gl.depthFunc(gl.LEQUAL);
-          gl.drawElementsInstanced(gl.LINES, k.verts * 2, gl.UNSIGNED_SHORT, 0, k.count);
-          gl.depthFunc(gl.LESS);
-        }
-      }
-      gl.bindVertexArray(null);
-    }
 
 
     // the forest's live trees, and their seats on the snow (one point each, offscreen)
@@ -2377,8 +2139,9 @@ export class GLScene {
     gl.uniform4f(S.u.uMoon, moonX, moonRx, moonRy, 0);
     gl.uniform4f(S.u.uLight, v.light[0], v.light[1], v.light[2], 0);
     gl.uniform4f(S.u.uMount, v.mountAngle, 0, 0, 0);
-    gl.uniform4f(S.u.uAur, v.auroraOn ? v.auroraGain : 0, v.auroraHeight || 1, v.auroraSide || 1, 0);
+    gl.uniform4f(S.u.uAur, v.auroraOn ? v.auroraGain : 0, v.auroraHeight || 1, v.auroraDir || 0, v.auroraWidth || (2 * Math.PI) / 3);
     if (v.auroraOn && v.auroraShape) { gl.uniform4fv(S.u.uAurS, v.auroraShape); gl.uniform4fv(S.u.uAurB, v.auroraBright); }
+    gl.uniform4f(S.u.uAurD, v.auroraDrift ? v.auroraDrift[0] : 0, v.auroraDrift ? v.auroraDrift[1] : 0, v.auroraDrift ? v.auroraDrift[2] : 0, 0);
     gl.bindVertexArray(this.emptyVao);
     if (!(this.skip & SKIP_SKY)) gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -2408,7 +2171,7 @@ export class GLScene {
       gl.uniform4f(F.u.uCam, v.f, 1 / zMin, 1 / Z_FAR, ROWS - 1);
       gl.uniform4f(F.u.uTilt, v.pitch, v.roll, v.yaw, v.look[5]);
       gl.uniform4f(F.u.uSnow, v.snowTime % SNOW_CLOCK, 1 / pixX, 1, v.scroll % SNOW_TRAVEL);
-      gl.uniform4f(F.u.uSnow2, v.snowCount, 1, (1.1 * Math.max(v.vx, v.cw - v.vx)) / v.f, 0);   // the leak sets how many fall, not their size
+      gl.uniform4f(F.u.uSnow2, v.snowCount, 1, (1.1 * Math.max(v.vx, v.cw - v.vx)) / v.f, v.snowSpeed || 0);   // the leak sets how many fall, not their size
       gl.bindVertexArray(this.snowVao);
       gl.drawArrays(gl.POINTS, 0, FLAKES);
       gl.disable(gl.BLEND);

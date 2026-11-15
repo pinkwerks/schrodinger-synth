@@ -19,11 +19,10 @@
 // a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
 // speeds):
 //   Each note leaves a bundle of light ribbons, streaming from under the sleigh (Sleigh drop
-//   below the eye), one per partial of its energy levels (the engine's, as it plays them),
-//   and a present: note key -> where its ribbon bundle runs (its place on the keyboard about
-//   the camera's axis, out to Ribbon spread either side: low notes left, the middle ahead)
-//   and the side its present leaves from; note pitch -> which partials (and, with the other
-//   notes', the crane: below); each partial's
+//   below the eye), one per partial of its energy levels (the engine's, as it plays them):
+//   note key -> where its ribbon bundle runs (its place on the keyboard about the camera's
+//   axis, out to Ribbon spread either side: low notes left, the middle ahead); note pitch ->
+//   which partials (and, with the other notes', the crane: below); each partial's
 //   frequency ratio to the note -> how its ribbon wanders around the bundle's axis, left-right
 //   at Wander speed times the ratio and up-down at Vertical rate times that (figure-eights
 //   and loops: a harmonic partial's repeat, an inharmonic one's drift); population -> how far
@@ -31,20 +30,20 @@
 //   thickness (Ribbon thickness min..max); key colour -> its tint (a white key's holly red, a
 //   black key's gold, with a little of the partial's own hue). |psi|^2 -> the land's height (0..|psi|² height); the land
 //   is plain snow (V and the phase tint nothing on it); the phase of psi along the box -> the northern lights' folds (its
-//   unwrapped path) and brightness (how fast it winds); the packet's <x> and sigma_x -> where trees are planted
+//   unwrapped path: a gentle sideways waviness); the energy levels sounding (each note's
+//   ribbons' partials) -> the northern lights' rays too, laid along each curtain like a
+//   keyboard (asked for by the user as a second use); the packet's <x> and sigma_x -> where trees are planted
 //   while notes sound (and their mirrored twins); probability flow -> how trees lean (0..Tree
-//   lean max); |<p>| -> how hard
-//   presents are thrown (Throw speed min..max); output loudness -> tree height (Shortest..
+//   lean max); |<p>| -> nothing (unused); output loudness -> tree height (Shortest..
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
 //   speed); with Energy levels on the road (off by default), the energy levels also sprayed
 //   on the snow down their lanes; the sounding notes' pitch (their mean, weighted by envelope
 //   and velocity, over the keyboard; held through silence; glided to over Crane smoothing) ->
 //   the crane (Low..High eye height and tilt), as the user asked, in place of the pointer's
-//   height (Crane follows the notes off: the pointer's height again); the pointer's side and
-//   pitch bend -> the roll.
-//   Random, not a signal: the presents' models, papers and sizes (Present size min..max),
-//   the trees' models, and which way each tree faces.
+//   height (Crane follows the notes off: the pointer's height again; on, the pointer moves
+//   nothing); pitch bend -> the roll (with the handheld drift).
+//   Random, not a signal: the trees' models, and which way each tree faces.
 // Note timing uses only the AudioContext's currentTime, the clock the player
 // schedules on.
 //
@@ -63,9 +62,8 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, hillHeight, landFinalZ, AURORA_N, auroraTarget, auroraFollow, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
-import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
 export const TRAVEL = 3.5;     // seconds of road: how far ahead song notes show, how long live notes take to leave
@@ -144,7 +142,8 @@ export function noteRect(L, note, dtNear, dtFar, travel, out) {
 
 
 // A parsed song's on/off events paired into notes, sorted by start, in typed
-// arrays. A note-off closes the earliest open note of its pitch; a note never
+// arrays. A note-off closes the earliest open note of its pitch in its track (an
+// event without a track is in track 0); a note never
 // closed ends at the song's end. maxLen bounds how far before a window a note can
 // start and still reach into it.
 export function songNotes(song) {
@@ -153,7 +152,7 @@ export function songNotes(song) {
   for (const e of ev) if (e.type === 'noteOn') count++;
   const start = new Float64Array(count), end = new Float64Array(count);
   const note = new Uint8Array(count), vel = new Float32Array(count);
-  const open = new Map();  // note -> indices still open, oldest first
+  const open = new Map();  // track * 128 + note -> indices still open, oldest first
   let k = 0;
   for (const e of ev) {
     if (e.type === 'noteOn') {
@@ -161,10 +160,11 @@ export function songNotes(song) {
       end[k] = NaN;
       note[k] = e.note;
       vel[k] = e.velocity;
-      if (!open.has(e.note)) open.set(e.note, []);
-      open.get(e.note).push(k++);
+      const key = (e.track || 0) * 128 + e.note;
+      if (!open.has(key)) open.set(key, []);
+      open.get(key).push(k++);
     } else {
-      const q = open.get(e.note);
+      const q = open.get((e.track || 0) * 128 + e.note);
       if (q && q.length) end[q.shift()] = e.time;
     }
   }
@@ -326,7 +326,7 @@ const LIVE_VELOCITY = 0.8; // live notes reach the highway without their velocit
 const SOUND_STRIDE = 5, PART_STRIDE = 10;
 const EMIT_BEHIND_M = 3;   // the history is emitted this far behind where the trees are planted (metres)
 const RIBBON_FLOOR_M = 0.1, RIBBON_SKIM_M = 0.03;   // a ribbon bundle's axis never lower above the snow; nor a ribbon itself   // numbers per note sounding (soundNotes), per partial (partialList)
-const NOTE_TRAVEL = 1.3;   // the WebGL scene keeps a note this many TRAVELs after it (at 1x): its release, and where its present appears
+const NOTE_TRAVEL = 1.3;   // the WebGL scene keeps a note this many TRAVELs after it (at 1x): its release
 const NOTE_DEPTH = BASE_SPEED * TRAVEL * NOTE_TRAVEL;   // world Z: how far back that is
 const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
 // The scene's unit of length is the standard eye height: 1.8 m. The settings are in metres
@@ -337,9 +337,9 @@ const DEG = Math.PI / 180;
 const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
 const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
 const HORIZON_ABOVE_KEYS = 12;   // looking up, the horizon stays at least this far above the piano's top (CSS px)
-const LAUNCH_PX = 60;       // a present starts this far past the frame's edge (CSS px), the size of a big one up close
 const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
 const MAX_PITCH = 1.05;    // radians (60 degrees): the most the view tilts, pointer, handheld and all (the
+const BEND_ROLL = 0.14;    // radians the view rolls into a full pitch bend (times Roll with pitch bend)
 const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
 
 export class NoteHighway {
@@ -368,7 +368,6 @@ export class NoteHighway {
     this.ghost = NoteHighway.songSlot();
     this.ghostPrev = NoteHighway.songSlot();
     this.ghostLive = false;
-    this.endedFrom = Infinity;     // notes ending in (endedFrom, now] ended this frame (gifts)
     this.win = new Int32Array(2);
     this.span = new Float64Array(2);
     this.recede = new Float64Array(2);
@@ -382,7 +381,7 @@ export class NoteHighway {
     this.pulse = 1;           // the 2D peaks glow steadily: nothing pulses in place
     // the 2D peaks are placed by the distance travelled since each end, as the WebGL scene places things
     this.peak2D = (note, dtNear, dtFar, sounding) => this.drawPeak(note, this.distTime(dtNear), this.distTime(dtFar), sounding, this.pulse);
-    this.peakGL = (note, dtNear, dtFar, sounding, vel, ended, live) => this.addGLNote(note, dtNear, dtFar, sounding, vel, ended, live);
+    this.peakGL = (note, dtNear, dtFar, sounding, vel) => this.addGLNote(note, dtNear, dtFar, sounding, vel);
     // the scene settings (scene-settings.js), as stored; the WebGL scene's panel edits them live
     this.settings = loadSettings((() => { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; } })());
     const mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -393,7 +392,9 @@ export class NoteHighway {
     // this frame (pitch, how loud), their partials, and a ring row
     this.levelsE = new Float64Array(64); this.levelsP = new Float64Array(64); this.levelsN = 0; this.levelsRef = 0;
     this.soundNotes = new Float64Array(SOUND_STRIDE * 128); this.soundCount = 0;   // the notes sounding: see addGLNote
-    this.auroraTShape = new Float32Array(AURORA_N); this.auroraTBright = new Float32Array(AURORA_N);   // the northern lights' target (auroraTarget)
+    this.auroraTShape = new Float32Array(AURORA_N); this.auroraTBright = new Float32Array(AURORA_N);   // the northern lights' folds' target (auroraTarget)
+    this.auroraTSpec = new Float32Array(AURORA_N);   // ... and their rays' (auroraSpectrum)
+    this.partialN = 0;
     this.auroraScratch = new Float64Array(4096);
     this.ribbonPicks = new Map();      // each sounding note instance's chosen partials (strongestPartials)
     this.pickIds = new Float64Array(64); this.pickW = new Float64Array(64); this.levelsGen = 0;
@@ -432,10 +433,8 @@ export class NoteHighway {
     // road's speed, and where it was at each audio clock time (for the notes)
     this.dist = 0;
     this.distLog = new DistanceLog();
-    this.eyeLog = new DistanceLog(4096, 0);   // the eye's height (true lengths) at each audio time: where notes were laid on the road
-    this.endsBox = new Float64Array(6);
     // the envelope in force from each audio time on (setEnvelope), so a note keeps the
-    // envelope it started with (its release, where its present appears): times and parameters, oldest first
+    // envelope it started with (its release): times and parameters, oldest first
     this.envT = [-Infinity];
     this.envP = [{ ...ENV_DEFAULT }];
     this.lastAudio = null;
@@ -451,12 +450,10 @@ export class NoteHighway {
     this.wave = null;
     this.treeX = new Float64Array(3);
     this.treeK = new Int32Array(3);
-    this.giftSeq = 0;
     this.drain = new DrainMeter();
     this.drainClock = 0;
-    this.pRef = 1;
     this.drainSeen = -1;
-    this.flyEpoch = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;   // the flight clock's zero
+    this.flyEpoch = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;   // the scene clock's zero (the snow's)
     this.bgNext = 0;               // distance at which the next background tree is planted
     this.bgSeq = 0;
     this.bgTree = new Float64Array(4);
@@ -475,7 +472,7 @@ export class NoteHighway {
       bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, roadZ0: 1, 
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, emitZ: -10 / 1.8,
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
-      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, side: 0.5, swayBend: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, treeFade: 4 / 1.8, auroraOn: false, auroraGain: 1, auroraHeight: 1, auroraSide: 1, auroraShape: new Float32Array(AURORA_N), auroraBright: new Float32Array(AURORA_N).fill(0.15), mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
+      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayBend: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, treeFade: 4 / 1.8, auroraOn: false, auroraGain: 1, auroraHeight: 1, auroraDir: 0, auroraWidth: (2 * Math.PI) / 3, auroraShape: new Float32Array(AURORA_N), auroraBright: new Float32Array(AURORA_N), auroraDrift: [0, 0, 0], mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
     };
     // the pointer, for the camera's tilt (CSS px; NaN until it moves)
     this.pointerX = NaN; this.pointerY = NaN;
@@ -504,7 +501,6 @@ export class NoteHighway {
     if (!(gl instanceof WebGL2RenderingContext)) return;
     this.gl = gl;
     this.glCanvas = canvas;
-    this.noteBox = new Float64Array(4);
     this.glLast = 0;
     this.glDirty = true;
     this.glLastFps = 0;
@@ -550,7 +546,6 @@ export class NoteHighway {
           gpu: st && Number.isFinite(st.gpuMs) ? st.gpuMs : null,
           cpu: ms ? ms.cpuMs : null,
           trees: s ? s.treeCount : 0,
-          presents: s ? s.gifts.reduce((n, k) => n + k.count, 0) : 0,
           flakes: Math.round(this.glView.snowCount || 0),
           fps: this.glLastFps || 0,
         };
@@ -855,7 +850,6 @@ export class NoteHighway {
   // on the road, or null.
   advance(now, player) {
     const log = this.log;
-    this.endedFrom = now !== null && this.lastNow <= now ? this.lastNow : Infinity;
     if (now !== null) {
       if (now < this.lastNow - 0.5) {  // a new AudioContext restarted the clock
         log.clear();
@@ -898,7 +892,7 @@ export class NoteHighway {
   // keys (0 while it sounds) and its far end dtFar. Returns how many peak() took.
   eachNote(now, peak) {
     if (now === null) return 0;
-    const log = this.log, travel = this.horizon(), rs = this.recede, from = this.endedFrom;
+    const log = this.log, travel = this.horizon(), rs = this.recede;
     let peaks = this.songPeaks(now, this.ghostPrev, peak) + this.songPeaks(now, this.ghost, peak);
     // live notes, oldest first: the farther out, the earlier drawn
     for (let seq = log.head; seq < log.next; ++seq) {
@@ -906,8 +900,7 @@ export class NoteHighway {
       if (!(log.start[j] <= now)) continue;  // dropped, or not yet sounding
       const sounding = recedeSpan(log.start[j], log.end[j], now, rs);
       if (rs[0] >= travel) continue;
-      const end = log.end[j];
-      if (peak(log.note[j], rs[0], rs[1], sounding, LIVE_VELOCITY, end > from && end <= now, true)) peaks++;
+      if (peak(log.note[j], rs[0], rs[1], sounding, LIVE_VELOCITY, true)) peaks++;
     }
     return peaks;
   }
@@ -916,7 +909,7 @@ export class NoteHighway {
   songPeaks(now, g, peak) {
     if (!g.notes) return 0;
     if (now - g.cut >= this.horizon()) { g.notes = null; return 0; }   // stopped, and all its notes gone past the far end
-    const notes = g.notes, travel = this.horizon(), rs = this.recede, passLen = g.passLength(), cut = g.cut, from = this.endedFrom;
+    const notes = g.notes, travel = this.horizon(), rs = this.recede, passLen = g.passLength(), cut = g.cut;
     let peaks = 0;
     // the passes that sounded in the last `travel` seconds
     const span = passSpan(now - travel, g.t0, passLen, travel, g.loop ? Infinity : g.pass, this.span);
@@ -931,7 +924,7 @@ export class NoteHighway {
         if (now - e >= travel) continue;
         const pitch = songPitch(notes.note[i], s, this.semis, this.prevSemis, this.shiftFrom);
         const sounding = recedeSpan(s, e, now, rs);
-        if (peak(pitch, rs[0], rs[1], sounding, notes.vel[i], e > from && e <= now, false)) peaks++;
+        if (peak(pitch, rs[0], rs[1], sounding, notes.vel[i], false)) peaks++;
       }
     }
     return peaks;
@@ -980,9 +973,8 @@ export class NoteHighway {
   }
 
   // A note for the scene: while it sounds (or releases), its pitch, envelope level,
-  // velocity, key colour and note-on for its light ribbons (updateSpectrum); as it ends, its
-  // present (throwPresent).
-  addGLNote(note, dtNear, dtFar, sounding, vel, ended, live) {
+  // velocity, key colour and note-on for its light ribbons (updateSpectrum).
+  addGLNote(note, dtNear, dtFar, sounding, vel) {
     if (sounding) this.noteLevel = Math.max(this.noteLevel, vel >= 0 && vel <= 1 ? vel : LIVE_VELOCITY);
     // still sounding (or in its release): its pitch and how loud, for the energy levels
     {
@@ -995,27 +987,6 @@ export class NoteHighway {
         sn[o + 3] = i < 0 || note > this.layout.hi || this.layout.black[i] === 1 ? 1 : 0; sn[o + 4] = this.lastNow - dtFar;
       }
     }
-    // the note just ended: it throws a present (presents on); with motion reduced, or Gifts
-    // fly in off, the present just appears where its envelope peaked on the road, gone back
-    // with the ground since
-    if (!(ended && this.glView.giftsOn)) return true;
-    const r = noteRect(this.layout, note, dtNear, dtFar, this.travel, this.noteBox);
-    const D = this.dist, now = this.lastNow, log = this.distLog;
-    const held = Math.max(0, dtFar - dtNear), env = this.envelopeAt(now - dtFar);
-    const tail = sounding ? 0 : releaseTime(held, env.attack, env.decay, env.sustain, env.release);
-    const tNear = Math.max(0, dtNear - tail);                        // seconds ago its tail ended (0: still releasing)
-    // where its stretch of road lies in the world (true lengths): each end where the lanes
-    // were when it was laid, at the near edge then (the eye's height then, c), gone back with
-    // the ground since; it never moves with the camera after (noteEnds)
-    const v0 = this.glView, cNow = 1 / v0.look[5], eyeAt = (t) => (this.eyeLog.size ? this.eyeLog.at(t) : cNow);
-    const laneX = v0.roadX0 + v0.roadW * 0.5 * (r[0] + r[1]), laneW = v0.roadW * 0.5 * (r[1] - r[0]);
-    const e = noteEnds(laneX, laneW, tNear > 0 ? eyeAt(now - tNear) : cNow, tNear > 0 ? log.at(now - tNear) : D, eyeAt(now - dtFar), log.at(now - dtFar), D, this.endsBox);
-    if (e[5] < e[2] + 1e-4) e[5] = e[2] + 1e-4;
-    const secPerZ = (dtFar - tNear) / (e[5] - e[2]);
-    const i = note - this.layout.lo;
-    const gold = i < 0 || note > this.layout.hi || this.layout.black[i] === 1 ? 1 : 0;
-    const zPeak = e[5] - envPeak(held, env.attack) / secPerZ, sp = (zPeak - e[2]) / (e[5] - e[2]);
-    this.throwPresent(0.5 * (r[0] + r[1]), e[0] + (e[3] - e[0]) * sp, zPeak, gold);
     return true;
   }
 
@@ -1029,7 +1000,9 @@ export class NoteHighway {
     const paint = set.spectrum > 0, trails = !!set.trails;
     v.specOn = false;
     v.trailsOn = trails;
-    if (now === null || !(paint || trails)) return false;
+    this.partialN = 0;
+    const aurora = !!set.aurora && set.auroraGain > 0;   // the northern lights' rays read the same partials
+    if (now === null || !(paint || trails || aurora)) return false;
     // this frame's partials, once (PART_STRIDE each): the note, the partial's identity, its
     // ratio to the note, Hz, population times the envelope, the velocity, the key's colour
     // (1 black), the note-on time, its population share (0..1), its index in its note
@@ -1066,6 +1039,7 @@ export class NoteHighway {
       }
     }
     for (const [key, pk] of picks) if (!pk.seen) picks.delete(key);   // its note is over
+    this.partialN = n;
     let changed = false;
     if (paint) {
       const span = specAdvance(this.specIdx, d, ROWS_PER_Z, SPEC_ROWS, this.specSpan);
@@ -1087,11 +1061,15 @@ export class NoteHighway {
     return changed;
   }
 
-  // The northern lights: while notes sound, their curtains follow the newest snapshot's phase
-  // of psi (auroraTarget: gauge-free, weighted by |psi|^2) over about half a second; in
-  // silence, or with psi nowhere, they hold and slowly relax to flat and dim.
-  updateAurora(ring, dt, still) {
-    const v = this.glView, set = this.settings;
+  // The northern lights. Their folds: the newest snapshot's phase of psi across the box
+  // (auroraTarget: gauge-free, weighted by |psi|^2), a gentle sideways waviness followed over
+  // a couple of seconds (held, then relaxing, in silence). Their rays: lit by the partials
+  // sounding (the ribbons' own: each note's chosen partials, population times envelope), laid
+  // along each curtain like a keyboard across the sky (auroraSpectrum), rising in 0.3 s and
+  // falling over 2 s, a faint glow in silence; and drifting back and forth along the curtains
+  // (auroraDrift: a ping-pong, seamless forever). Nothing a signal does moves them up or down.
+  updateAurora(ring, dt, still, t) {
+    const v = this.glView, set = this.settings, L = this.layout;
     v.auroraOn = !!set.aurora && set.auroraGain > 0;
     v.auroraGain = set.auroraGain;
     v.auroraHeight = set.auroraHeight;
@@ -1100,7 +1078,10 @@ export class NoteHighway {
     if (ring && ring.filled > 0 && this.soundCount > 0 && !still) {
       has = auroraTarget(ring.phase, ring.height, ring.slot(0) * ring.points, ring.points, this.auroraTShape, this.auroraTBright, this.auroraScratch);
     }
-    auroraFollow(v.auroraShape, v.auroraBright, has ? this.auroraTShape : null, this.auroraTBright, still ? 0 : dt);
+    auroraFollow(v.auroraShape, this.auroraTBright, has ? this.auroraTShape : null, this.auroraTBright, still ? 0 : dt, 2);
+    auroraSpectrum(this.partialList, this.partialN || 0, PART_STRIDE, L ? L.lo : 21, L ? L.hi : 108, this.auroraTSpec);
+    auroraSpecFollow(v.auroraBright, this.auroraTSpec, still ? 0 : dt);
+    for (let j = 0; j < 3; ++j) v.auroraDrift[j] = still ? 0 : auroraDrift(t + 17.3 * j, set.auroraPeriod * AURORA_PERIODS[j], set.auroraDrift);
   }
 
   // The light ribbons, streaming from under the sleigh: each partial of each note keeps its
@@ -1183,9 +1164,8 @@ export class NoteHighway {
     this.dist += this.speedNow * step;
     this.glView.scroll = this.dist;
     if (now !== null) {
-      if (now < this.distLog.lastT() - 0.5) { this.distLog.clear(); this.eyeLog.clear(); }  // a new AudioContext
+      if (now < this.distLog.lastT() - 0.5) this.distLog.clear();  // a new AudioContext
       this.distLog.record(now, this.dist);
-      this.eyeLog.record(now, this.glView.eye / EYE_M);
       this.horizonT = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - NOTE_DEPTH)));
       this.horizon2D = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - approachDepth(this.travel, 0, this.travel))));
     }
@@ -1222,92 +1202,6 @@ export class NoteHighway {
     v.camRise += (target - v.camRise) * k;
   }
 
-  // A present from behind and above the viewer, thrown with a velocity of its own (from a
-  // hash of its count) on into the scene; where it first touches the snow (presentContact
-  // against groundMirror) is found now, once, and the shader does the rest. Without the
-  // throw it rests at world X, Z on the snow.
-  // u: its note's place across the keyboard (0..1); X, Z: where its note peaked on the road (true lengths).
-  throwPresent(u, X, Z, gold) {
-    const v = this.glView, sc = this.scene, set = this.settings, n = ++this.giftSeq;
-    const travel0 = sc.groundTravel(v), seed = hash01(n * 7 + 6), ce = 1 / v.look[5];
-    // which present, and how big: a random model, its largest side 10 cm to 1 m (presentSizeM)
-    // times Present size; paper, pattern and ribbon from its seed in the shader
-    const m = Math.min(PRESENT_MODELS.length - 1, Math.floor(hash01(n * 7 + 8) * PRESENT_MODELS.length)), model = PRESENT_MODELS[m];
-    const size = presentSizeM(hash01(n * 7 + 9), set.presentMinM, Math.max(set.presentMinM, set.presentMaxM)) / EYE_M;   // true lengths
-    if (v.still || !set.giftsFly) {
-      sc.placeGift(m, [X, 1, Z - travel0], [0, 0, 0], size, gold, v.flyNow, 0, model.pivot - 0.03, seed);
-      return;
-    }
-    // tossed off the sleigh from its note's side (a low note's from the left, a high one's
-    // from the right), leaning out that way with some spread, rising first to an apex 0.5 to
-    // 2 m above where it left the hand, then falling
-    const h = (j) => hash01(n * 7 + j);
-    // as hard as the packet moves: |<p>| over the largest lately (its own typical momentum)
-    const ring = this.background && this.background.ring, p = ring && ring.packetOk ? ring.meanP : 0;
-    const heading = presentHeading(u, h(3)), sp = throwSpeed(p, this.pRef, h(5), set.throwMinMs / EYE_M, Math.max(set.throwMinMs, set.throwMaxMs) / EYE_M);
-    const apex = (0.5 + 1.5 * h(4)) / EYE_M;
-    // from the eye (the back of the sleigh), on its note's side, just outside the frame there,
-    // so it flies into view (the shader grows it in over its first moments, a safety net)
-    const side = u < 0.5 ? -1 : u > 0.5 ? 1 : h(7) < 0.5 ? -1 : 1, halfW = Math.max(v.vx, v.cw - v.vx) / v.f;
-    const at = presentLaunch(side, ce, halfW);
-    // then out along its side until the camera as it is now (its tilt, roll and yaw) puts it
-    // past the frame's edge: it is never first seen inside the frame
-    const s = v.look[5], inFrame = (x) => {
-      const p = tiltPoint([x * s, at[1] * s - 1, at[2] * s], v.pitch, v.roll, v.yaw);
-      if (p[2] <= 0.05) return false;
-      const sx = v.vx + (v.f * p[0]) / p[2], sy = v.hy - (v.f * p[1]) / p[2];
-      return sx > -LAUNCH_PX && sx < v.cw + LAUNCH_PX && sy > -LAUNCH_PX && sy < v.ch + LAUNCH_PX;
-    };
-    for (let i = 0; i < 40 && inFrame(at[0]); ++i) at[0] *= 1.15;
-    const L = [at[0], at[1], at[2] - travel0];
-    const V = [sp * Math.sin(heading), Math.sqrt(2 * GIFT_G * apex), sp * Math.cos(heading)];
-    // its lowest reach as it tumbles: its model's reach from its middle, of the smallest size
-    // the shader draws it at (so it may settle a touch into the snow rather than float)
-    const S = size * v.presentScale * 0.85, r = 0.85 * model.radius * S;   // true lengths
-    const ctx = this.mirrorAt(travel0);
-    const tc = presentContact(L, V, r, (x, w) => this.groundMirror(x, w, ctx));
-    sc.placeGift(m, L, V, size, gold, v.flyNow, tc, 0.85 * model.radius - GIFT_SINK * 0.5, seed);
-  }
-
-  // What the ground mirror needs from now: the travel and the state that shapes the snow.
-  mirrorAt(travel0) {
-    const v = this.glView, ring = this.background && this.background.ring;
-    const P = ring ? ring.points : 0;
-    const c = v.roadX0 + 0.5 * v.roadW, k0 = Math.max(0, Math.floor((v.roadX0 - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil((v.roadX0 + v.roadW - v.gridX0) * v.gridPerX));
-    return { travel0, D0: this.dist, now: this.lastNow, ring, P, c, hw: 0.5 * v.roadW, k0, k1 };
-  }
-
-  // The snow's height (before the camera-height scale, over Y -1) at world X and ground
-  // depth w, as the shader's groundAt builds it: the terrain from the snapshot that was
-  // where the history is emitted when this ground was, the band smoothed to its level, less
-  // the camera's rise, the near hills and the drifts. (Unfiltered.)
-  groundMirror(X, w, ctx) {
-    const v = this.glView, set = this.settings, ring = ctx.ring;
-    const ic = v.look[5];
-    const Zt = w + ctx.travel0, Z0 = Zt * ic;       // its depth when the present was thrown: true, and as seen
-    let land = 0, band = 0;
-    const emit = v.emitZ, Dk = ctx.D0 - (Zt - emit);   // the travel when this ground was where the history is emitted
-    if (ring && ring.filled > 0 && Dk <= ctx.D0 && Zt >= emit - 0.3) {
-      const age = Math.max(0, Math.round((ctx.now - this.distLog.timeAt(Dk)) * SNAP_RATE));
-      const base = ring.slot(Math.min(age, ring.filled - 1)) * ctx.P;
-      const k = Math.min(ctx.P - 1, Math.max(0, Math.round((X - v.gridX0) * v.gridPerX)));
-      land = ring.height[base + k] * v.psiH;
-      let sum = 0, cnt = 0;
-      for (let j = ctx.k0; j <= ctx.k1; ++j) { sum += ring.height[base + j]; cnt++; }
-      band = cnt ? (sum / cnt) * v.psiH : 0;
-      const wt = Math.min(1, Math.max(0, (Zt - (emit - 0.3)) / 0.3));   // as the shader fades the history in where it is emitted
-      land *= wt * wt * (3 - 2 * wt); band *= wt * wt * (3 - 2 * wt);
-    }
-    // the band's smoothing as the shader's: in fixed world lengths
-    const Xv = X * ic, e0 = 0.6 * ctx.hw, e1 = ctx.hw + 0.5;
-    const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-    const m = (this.roadOk ? 1 : 0) * (1 - ss(e0, e1, Math.abs(X - ctx.c)));
-    let h = land + (band - land) * m * set.bandFlat - v.camRise;
-    h += hillHeight(X, w, Math.abs(X - ctx.c), set.mountains);   // the near hills, in the world
-    h += set.detail * (0.03 * Math.sin(X * 2.1 + w * DRIFT_W[0]) * Math.sin(X * 0.7 - w * DRIFT_W[1] + 1.0)
-      + 0.01 * Math.sin(X * 9.0 + w * DRIFT_W[2] + 1.5 * Math.sin(X * 1.7 - w * DRIFT_W[3])));
-    return h;   // true lengths, as the present's flight
-  }
 
 
   // The output level now, 0..1 (levelOf), smoothed: from the analyser's waveform, or
@@ -1392,11 +1286,12 @@ export class NoteHighway {
   // level under reduced motion. Returns whether the pointer's sway is still settling.
   updateTilt(dt, still) {
     const v = this.glView, set = this.settings;
-    let crane = 0.5, side = 0.5;
-    if (!still && Number.isFinite(this.pointerX) && this.cw > 0 && this.ch > 0) {
+    let crane = 0.5;
+    // the pointer's height moves the crane only with Crane follows the notes off; its side
+    // moves nothing
+    if (!still && Number.isFinite(this.pointerY) && this.cw > 0 && this.ch > 0) {
       const y = Math.max(-1, Math.min(1, (2 * this.pointerY) / this.ch - 1));
       crane = 0.5 - 0.5 * y;                        // 0 with the pointer at the bottom, 1 at the top
-      side = Math.max(0, Math.min(1, this.pointerX / this.cw));   // 0 at the left edge, 1 at the right
     }
     // Crane follows the notes (asked for by the user, over the pointer's height): their mean
     // pitch over the keyboard, held through silence, glided to (craneFollow, Crane smoothing)
@@ -1406,12 +1301,11 @@ export class NoteHighway {
       if (c !== null) this.craneHold = c;
       crane = this.craneHold;
     }
-    const rollAmt = set.rollDeg * DEG, lookUp = set.lookUpDeg * DEG, lookDown = set.lookDownDeg * DEG;
-    const bend = still ? 0 : -rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
+    const lookUp = set.lookUpDeg * DEG, lookDown = set.lookDownDeg * DEG;
+    const bend = still ? 0 : -BEND_ROLL * set.bendRoll * this.bend;   // leaning into a pitch bend
     const k = still ? 1 : 1 - Math.exp(-dt / set.swayTau);
     if (byNotes) { this.craneState[0] = v.crane; craneFollow(this.craneState, crane, set.craneTau, dt); v.crane = this.craneState[0]; }
     else { v.crane += (crane - v.crane) * k; this.craneState[1] = 0; }
-    v.side += (side - v.side) * k;
     v.swayBend += (bend - v.swayBend) * k;
     // the crane: the eye's height and the pitch it asks for, both from the one crane value
     const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
@@ -1420,13 +1314,11 @@ export class NoteHighway {
     // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
     const hand = still ? 0 : set.handheld;
     const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * set.handheldSpeed;
-    // the roll: one smooth range across the window's width (rollFromSide), its ends the Roll
-    // amount brought inside what lets the tilted horizon fit on screen (rollLimit); the bend
-    // and the handheld drift on top, scaled into what room is left
+    // the roll: the pitch bend and the handheld drift, scaled into what lets the tilted
+    // horizon fit on screen (rollLimit)
     const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
-    const R = still ? 0 : Math.min(rl, rollAmt * set.sway);
-    const extraMax = rollAmt * set.bendRoll + hand * HANDHELD_AMP[1];
-    v.roll = rollWithin(rollFromSide(v.side, R), v.swayBend + hand * HANDHELD_AMP[1] * handheld(t, 1), extraMax, rl);
+    const extraMax = BEND_ROLL * set.bendRoll + hand * HANDHELD_AMP[1];
+    v.roll = rollWithin(0, v.swayBend + hand * HANDHELD_AMP[1] * handheld(t, 1), extraMax, rl);
     v.yaw = hand * HANDHELD_AMP[2] * handheld(t, 2);
     // the pitch from the same crane value, on a curve shaped by what the projection allows
     // now (the horizon between just below the header and above the piano, the ground under
@@ -1438,7 +1330,7 @@ export class NoteHighway {
     const hi0 = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), 0), pitchCeil(v.hy, v.f, v.cw, v.vx, 0, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
     if (v.roadOk !== false && v.cw > 0) setSettingCap('lookUpDeg', set.sway > 0 ? (hi0 - drift) / set.sway / DEG : null);
     v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
-    return Math.abs(crane - v.crane) > 1e-4 || Math.abs(this.craneState[1]) > 1e-4 || Math.abs(side - v.side) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
+    return Math.abs(crane - v.crane) > 1e-4 || Math.abs(this.craneState[1]) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
   }
 
   // The pitch the view may have now, [most down, most up] in radians: the horizon at least
@@ -1489,12 +1381,10 @@ export class NoteHighway {
     // the grid points under the road's band (in fixed world lengths): each history row keeps their mean
     const P = ring ? ring.points : 0, bk0 = Math.max(0, Math.floor((v.roadX0 - v.gridX0) * v.gridPerX)), bk1 = Math.min(P - 1, Math.ceil((v.roadX0 + v.roadW - v.gridX0) * v.gridPerX));
     const ridges = ring ? sc.uploadRidges(ring, this.dist, bk0, bk1) : false;
-    this.updateAurora(ring, dt, still);
     this.rideLand(ring, dt, still);
     this.snowfall(ring, dt);
-    // a typical momentum for the throws: the largest |<p>| lately, easing down over 20 s
-    if (ring && ring.packetOk) this.pRef = Math.max(Math.abs(ring.meanP), 1 + (this.pRef - 1) * Math.exp(-dt / 20));
     const spectrum = this.updateSpectrum(now, dt);
+    this.updateAurora(ring, dt, still, t);
     this.plantTrees(t, ring, still);
     const tilting = this.updateTilt(dt, still);
     // (under reduced motion the notes only move when the audio clock does)
@@ -1512,7 +1402,6 @@ export class NoteHighway {
     v.emitZ = -(set.treesBehindM + EMIT_BEHIND_M) / EYE_M;
     v.treeMin = set.treeMinM / EYE_M;
     v.treeMax = Math.max(set.treeMinM, set.treeMax) / EYE_M;
-    v.presentScale = 1;   // (sizes come from Present size min and max)
     v.treeVariety = set.treeVariety;
     v.sheen = set.sheen;
     // the eye in the world's view frame: the pitch about the near edge undone (for the sheen)
@@ -1527,17 +1416,17 @@ export class NoteHighway {
     lk[0] = set.bandFlat; lk[1] = 0;
     lk[2] = set.mountains; lk[3] = set.detail; lk[4] = EYE_M / set.fogM; lk[5] = EYE_M / v.eye; lk[6] = set.terrainM / EYE_M;
     moonDirection(set.moonHeight, set.moonSide, v.light);
-    v.auroraSide = set.moonSide <= 0 ? 1 : -1;   // the northern lights on the side away from the moon
+    v.auroraDir = set.auroraDirDeg * DEG; v.auroraWidth = set.auroraWidthDeg * DEG;   // the northern lights' arc
     v.specGain = set.spectrum;
     v.treesOn = set.trees;
-    v.giftsOn = set.gifts;
     v.wire = !!set.wire;
     v.snowTime = t;
     v.audioNow = now;
-    if (this.debug && this.debug.freeze && this.frozenLast) this.flyEpoch += t - this.frozenLast;   // Freeze time: the presents' and snow's clock stands too
+    if (this.debug && this.debug.freeze && this.frozenLast) this.flyEpoch += t - this.frozenLast;   // Freeze time: the snow's clock stands too
     this.frozenLast = t;
     v.flyNow = t - this.flyEpoch;
     v.snowTime = v.flyNow;
+    v.snowSpeed = (this.debug && this.debug.freeze) || still ? 0 : this.speedNow || 0;   // the flakes recede at the travel's speed
     if (this.glLast) this.glLastFps += (1 / Math.max(1e-3, t - this.glLast) - this.glLastFps) * 0.1;   // frames drawn a second (smoothed)
     this.glLast = t;
     sc.render(v, t, dt);

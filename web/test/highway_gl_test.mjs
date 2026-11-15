@@ -5,9 +5,9 @@
 //
 //   node web/test/highway_gl_test.mjs
 import {
-  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
+  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, hillHeight, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -17,7 +17,6 @@ import { SNAP, SNAP_HEADER, SNAP_FLOATS } from '../qs-api.js';
 import { keyLayout } from '../keyboard.js';
 import { defaultSettings, clampSettings, loadSettings, saveSettings, SETTINGS_KEY, ADVANCED, RANGES, SWITCHES as SCENE_SWITCHES, SECTIONS, sectionOpen, encodeScene, decodeScene, LINK_NAMES } from '../scene-settings.js';
 import { DEFAULTS as PARAM_DEFAULTS } from '../params.js';
-import { PRESENT_MODELS, presentSizeM } from '../present-models.js';
 import { TREE_MODELS, triangleEdges } from '../tree-models.js';
 import { readFileSync } from 'node:fs';
 
@@ -108,12 +107,6 @@ console.log('\n-- note footprints: lanes and timing as the 2D peaks');
     ok &&= sounding === now < 10.5 && near(R[2], now < 10.5 ? 1 : 1 + 1.5 * (now - 10.5)) && near(R[3], 1 + 1.5 * Math.max(now - 10, 0.06));
   }
   check(ok, 'a note grows from its key while it sounds and then recedes up the road at 1.5 depth per second, its length its duration');
-  // a note's stretch of road: its ends laid where the lanes were when each was made, then never moving
-  const e1 = noteEnds(0.2, 0.01, 1, 5, 1, 4, 5), e2 = noteEnds(0.2, 0.01, 1, 5, 1, 4, 5.6);
-  check(near(e1[0], 0.2) && near(e1[1], 0.01) && near(e1[2], 1) && near(e1[5], 2) && near(e2[2] - e1[2], 0.6) && near(e2[0], e1[0]),
-    'a note laid at the standard eye meets its key as it is made (the near edge, the lane\'s place) and recedes with the ground, not sideways');
-  const hi = noteEnds(0.2, 0.01, 11, 5, 11, 4, 5);
-  check(near(hi[0] / 11, 0.2) && near(hi[1] / 11, 0.01) && near(hi[2], 11), 'made with the eye 20 m up, it is laid where the lanes are then (wider, farther), still meeting its key');
 }
 
 console.log('\n-- the notes on the road, as both renderers see them: everything recedes');
@@ -121,7 +114,7 @@ console.log('\n-- the notes on the road, as both renderers see them: everything 
 function standIn(horizon = TRAVEL) {
   return {
     log: new NoteLog(), travel: TRAVEL, win: new Int32Array(2), span: new Float64Array(2), recede: new Float64Array(2),
-    semis: 0, prevSemis: 0, shiftFrom: -Infinity, endedFrom: Infinity, lastNow: 0, ghostLive: false,
+    semis: 0, prevSemis: 0, shiftFrom: -Infinity, lastNow: 0, ghostLive: false,
     ghost: NoteHighway.songSlot(), ghostPrev: NoteHighway.songSlot(), horizon: () => horizon,
     songPeaks: NoteHighway.prototype.songPeaks, advance: NoteHighway.prototype.advance,
   };
@@ -139,7 +132,7 @@ function standIn(horizon = TRAVEL) {
   const seenAt = (now) => {
     const seen = [];
     NoteHighway.prototype.advance.call(me, now, player);
-    NoteHighway.prototype.eachNote.call(me, now, (pitch, dtNear, dtFar, sounding, vel, ended) => { seen.push({ pitch, dtNear, dtFar, sounding, vel, ended }); return true; });
+    NoteHighway.prototype.eachNote.call(me, now, (pitch, dtNear, dtFar, sounding, vel) => { seen.push({ pitch, dtNear, dtFar, sounding, vel }); return true; });
     return seen;
   };
   const before = seenAt(99.9);
@@ -158,9 +151,6 @@ function standIn(horizon = TRAVEL) {
   check(sounding.length === 1 && sounding[0].pitch === 63 && near(sounding[0].dtNear, 0) && near(sounding[0].dtFar, 0.2) && near(sounding[0].vel, 0.5 + 0.03 * 8, 1e-6),
     'the song note sounding at 4.2 s is at its key, 0.2 s long so far, with its own velocity');
   check(!seen.some((x) => x.pitch === 60 && near(x.dtFar, 4.2)), 'the first note (0 to 0.4 s) has gone past the far end');
-  // ended this frame: notes whose end fell between the last frame and this one, once each
-  const e1 = seenAt(104.39).filter((x) => x.ended).length, e2 = seenAt(104.41).filter((x) => x.ended).length, e3 = seenAt(104.45).filter((x) => x.ended).length;
-  check(e1 === 0 && e2 === 1 && e3 === 0, `a note that ends between two frames is reported ended in the second only (${e1}, ${e2}, ${e3})`);
   // Stop: what was played stays out on the road, cut where it stopped, then goes
   player.playing = false;
   const after = seenAt(104.6);
@@ -241,13 +231,13 @@ console.log('\n-- the ridge ring as a texture');
   check(near(ridgeRow(1 + ridgeDepth(200), 17, 40, rows, spz), (17 - 39 + rows) % rows), 'beyond the rows filled it holds the oldest (never crosses the seam)');
 }
 
-console.log('\n-- a note is kept while it can still sound or throw its present');
+console.log('\n-- a note is kept while it can still sound');
 {
   const me = standIn(TRAVEL * 1.3);
   me.log.on(60, 10, LIVE);
   me.log.off(60, 10.5, LIVE);
   const seen = (now) => NoteHighway.prototype.eachNote.call(me, now, () => true);
-  check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note is kept past TRAVEL, up to the notes\' horizon (its release, where its present appears)');
+  check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note is kept past TRAVEL, up to the notes\' horizon (its release)');
 }
 
 console.log('\n-- the camera tilt: the near edge stays put');
@@ -360,57 +350,17 @@ console.log('\n-- the packet: <x>, sigma_x, <p>');
     `the ridge ring keeps them in grid points (<x> at ${ring.meanK.toFixed(1)}, sigma ${ring.sigmaK.toFixed(2)})`);
 }
 
-console.log('\n-- one signal, one job: gifts and the ground');
-{
-  // the presents' models: many, each normalised, sizes 10 cm to 1 m mostly small
-  let modelsOk = PRESENT_MODELS.length >= 12;
-  for (const m of PRESENT_MODELS) {
-    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < m.data.length; i += 8) for (let k = 0; k < 3; ++k) { lo[k] = Math.min(lo[k], m.data[i + k]); hi[k] = Math.max(hi[k], m.data[i + k]); }
-    modelsOk &&= near(Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), 1, 1e-6) && near(lo[1], 0, 1e-6) && m.radius > 0.3 && m.radius < 0.9 && m.verts % 3 === 0 && m.verts / 3 < 800;
-  }
-  const sizes = Array.from({ length: 1001 }, (_, i) => presentSizeM(i / 1000)).sort((a, b) => a - b);
-  check(modelsOk && near(sizes[0], 0.1) && near(sizes[1000], 1) && sizes[500] > 0.2 && sizes[500] < 0.32 && defaultSettings().presentMinM === 0.1 && defaultSettings().presentMaxM === 1 && near(presentSizeM(0, 0.2, 2), 0.2) && near(presentSizeM(1, 0.2, 2), 2),
-    `${PRESENT_MODELS.length} present models (${PRESENT_MODELS.map((m) => m.verts / 3).join('+')} triangles), each its largest side 1 and standing on its base; sizes 10 cm to 1 m, median ${sizes[500].toFixed(2)} m`);
-  // thrown: ballistic in the ground's frame, stopping where it first touches the snow
-  const ground = (x, w) => 0.08 * Math.sin(3 * w) * Math.cos(2 * x) + 0.05 * w;   // bumpy, rising away
-  let worst = 0, early = false;
-  for (let i = 0; i < 40; ++i) {
-    const L = [(i % 5) * 0.2 - 0.4, 1.4 + 0.01 * i, -0.4 - 3.1 * i], V = [0.3 - 0.015 * i, 0.5 + 0.02 * i, 2 + 0.04 * i], r = 0.03;
-    const tc = presentContact(L, V, r, ground), p = giftPos(L, V, tc);
-    worst = Math.max(worst, Math.abs(p[1] - r - ground(p[0], p[2])));
-    for (let t = 0; t < tc - 0.01; t += 0.01) { const q = giftPos(L, V, t); early ||= q[1] - r < ground(q[0], q[2]); }
-  }
-  check(worst < 1e-6 && !early, `a thrown present stops where it first touches the snow, to within ${worst.toExponential(1)} (the arc is in the ground's frame, so at any travel speed)`);
-  check(near(giftPos([0, 1, 0], [0, 0, 0], 1)[1], 1 - GIFT_G / 2), 'it falls under GIFT_G');
-  let outside = true;
-  for (const eye of [0.22, 1, 11.1]) for (const side of [-1, 1]) for (const halfW of [0.6, 1, 1.4]) {
-    const L = presentLaunch(side, eye, halfW);
-    outside &&= Math.abs(L[0]) / L[2] > halfW * 1.2 && Math.sign(L[0]) === side && near(L[1], Math.max(0.05, eye - 0.1)) && L[2] > 0;
-  }
-  check(outside, 'a present leaves from the eye at any crane height, on its note\'s side, just outside the frame');
-  let mono = true;
-  for (let k = 1; k <= 87; ++k) mono &&= presentLaunchX(k / 87, 2) > presentLaunchX((k - 1) / 87, 2);
-  check(mono && presentLaunchX(0, 2) < -2 && presentLaunchX(1, 2) > 2 && presentLaunchX(0.5, 2) === 0,
-    'a present leaves from its note\'s side: launch X rises with the pitch, the lowest and highest from just outside the view');
-  check(presentHeading(0, 0.5) < 0 && presentHeading(1, 0.5) > 0 && presentHeading(0.5, 0.5) === 0 && Math.abs(presentHeading(0.5, 1) - (20 * Math.PI) / 180) < 1e-12,
-    'and is thrown out to that side, with up to 20 degrees of spread');
-  check(tumbleAt(5, 1.2, 7) === tumbleAt(1.2, 1.2, 7) && tumbleAt(0.6, 1.2, 7) === 4.2 && tumbleAt(-1, 1.2, 7) === 0, 'it tumbles at a constant rate until contact and keeps that pose after');
-  check(giftYaw(0) === 0 && near(giftYaw(P_SCALE), Math.PI / 2) && near(giftYaw(-10 * P_SCALE), -Math.PI / 2) && near(giftYaw(P_SCALE / 2), Math.PI / 4),
-    'a gift turns towards the way the packet moves, in proportion to <p>, up to 90 degrees');
-}
-
 console.log('\n-- scene settings: stored, clamped, defaulted');
 {
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   const d = defaultSettings();
-  check(d.sway === 1 && d.terrain === 1 && d.trees && d.gifts && d.snow && d.trails, 'defaults: everything at 1 and on');
+  check(d.sway === 1 && d.terrain === 1 && d.trees && d.snow && d.trails, 'defaults: everything at 1 and on');
   check(d.spectrum === 0 && !('vSurface' in d) && !('phaseTint' in d), 'and plain snow: no paint on the road (the light ribbons carry the energy levels), no V surface, no phase colour');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d) && JSON.stringify(loadSettings(null)) === JSON.stringify(d), 'nothing stored (or no storage): the defaults');
-  const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, gifts: 'no', snow: false, extra: 1 });
-  check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.gifts === true && c.snow === false && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
-  check(saveSettings(storage, { ...d, sway: 0.25, gifts: false }) && loadSettings(storage).sway === 0.25 && loadSettings(storage).gifts === false, 'saved settings load back');
+  const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, snow: 'no', extra: 1 });
+  check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.snow === true && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
+  check(saveSettings(storage, { ...d, sway: 0.25, snow: false }) && loadSettings(storage).sway === 0.25 && loadSettings(storage).snow === false, 'saved settings load back');
   store.set(SETTINGS_KEY, '{not json');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d), 'unreadable storage gives the defaults');
   const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
@@ -420,10 +370,10 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
 console.log('\n-- scene settings: the Advanced constants');
 {
   const d = defaultSettings();
-  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUpDeg === 21 && d.lookDownDeg === 11 && d.highAboveM === 5 && d.rollDeg === 8 && d.swayTau === 0.45 && d.bendRoll === 1,
-    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left, the tilts 21° up low and 11° down high, rolling 8°');
-  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, rollDeg: 90, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
-  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 && c.rollDeg === ADVANCED.rollDeg[2] && c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
+  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUpDeg === 21 && d.lookDownDeg === 11 && d.highAboveM === 5 && d.swayTau === 0.45 && d.bendRoll === 1,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left, the tilts 21° up low and 11° down high');
+  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
+  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 &&  c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
     'each is clamped to a range that keeps the scene whole; junk falls back to the default');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -517,7 +467,6 @@ console.log('\n-- Re and Im: trees lean with the probability flow');
   check(treeLean(2, 0.5) > 0 && treeLean(-2, 0.5) < 0 && near(treeLean(2, 0.5), -treeLean(-2, 0.5)) && near(treeLean(100, 1), LEAN_MAX) && near(treeLean(-100, 1), -LEAN_MAX) && near(treeLean(100, 1, 0.4), 0.4),
     'trees lean with the flow, in proportion, up to 12 degrees either way');
   check(treeLean(5, 0.01) === 0 && treeLean(NaN, 1) === 0 && Math.abs(treeLean(2, 0.05)) < Math.abs(treeLean(2, 0.5)), 'and hardly or not at all where there is little probability');
-  check(giftYaw(NaN) === 0, 'no momentum to go by: a gift faces down the road');
   // the ring keeps the newest snapshot's flow per grid point
   const N = 256, full = new Float32Array(SNAP_FLOATS);
   full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
@@ -581,30 +530,6 @@ console.log('\n-- a real camera height: the eye moves, the world keeps its size'
   }
   check(worst < 1e-9, 'a tree keeps its true height at any eye height: on screen it is f H / Z, perspective alone');
   check(lanes < 1e-9, 'and the snow meets the piano on the near edge at any eye height, the lanes at their keys');
-}
-
-console.log('\n-- the eye moves: the land keeps its heights in true lengths');
-{
-  // the CPU mirror of the snow (what thrown presents land on) at fixed ground points, the eye at 1.8 m and at 0.4 m
-  const ring = new RidgeRing(8, 128), N = 256, full = new Float32Array(SNAP_FLOATS);
-  full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
-  for (let i = 0; i < N; ++i) { const x = -10 + (20 * i) / (N - 1), a = Math.exp(-((x - 3) ** 2)); full[SNAP_HEADER + i] = a; full[SNAP_HEADER + 2 * N + i] = a * a; }
-  for (let j = 0; j < 8; ++j) ring.push(full);
-  const log = new DistanceLog(64);
-  for (let i = 0; i <= 60; ++i) log.record(100 + i / 30, 1.5 * (i / 30));
-  const heightAt = (eyeM, X, w) => {
-    const me = {
-      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02, emitZ: -10 / 1.8 },
-      settings: { bandFlat: 0.6, detail: 1, mountains: 1 }, distLog: log, roadOk: true, dist: 3, lastNow: 102, background: { ring },
-    };
-    const ctx = NoteHighway.prototype.mirrorAt.call(me, 1.7);
-    return NoteHighway.prototype.groundMirror.call(me, X, w, ctx);
-  };
-  let worst = 0;
-  for (const [X, w] of [[-4.5, 1.2], [-3.1, 2.5], [4.4, 0.9], [5.2, 3.3], [0.2, 4.5], [-0.6, 6]]) worst = Math.max(worst, Math.abs(heightAt(1.8, X, w) - heightAt(0.4, X, w)));
-  // (with the eye at 20 m the near edge is 11 units out: compare ground beyond it, as the view shows)
-  for (const [X, w] of [[0.2, 27], [-3.1, 30], [4.4, 33]]) worst = Math.max(worst, Math.abs(heightAt(1.8, X, w) - heightAt(20, X, w)));
-  check(worst < 1e-12, `the snow's height at a fixed ground point (off the band) does not change with the eye at 0.4, 1.8 or 20 m, on the band too away from the keys (${worst.toExponential(1)})`);
 }
 
 console.log('\n-- the crane: low and looking up, high and looking down, the horizon always in view');
@@ -748,15 +673,11 @@ console.log('\n-- the snowfall: as hard as probability leaks away');
   check(moved < 1e-9 && shared > 0, `moving the eye (0.4 to 4.5 m, 17 to 20 m) leaves every flake it can still see where it is in the world (${shared} seen from both, moved at most ${moved.toExponential(1)})`);
 }
 
-console.log('\n-- moonlight, the throw, the spectrum');
+console.log('\n-- moonlight, the spectrum');
 {
   const L = [-0.57, 0.156, 0.81], n = Math.hypot(...L), Ln = L.map((x) => x / n);
   const flat = moonShare([0, 1, 0], Ln), facing = moonShare([-0.3, 0.95, 0.1], Ln), away = moonShare([0.3, 0.95, -0.1], Ln);
   check(flat > 0.3 && facing > flat && away < flat, `flat snow under a low moon still gets ${(flat * 100).toFixed(0)}% of its light; slopes facing it more, slopes facing away less`);
-  let mono = true;
-  for (let i = 1; i <= 20; ++i) mono &&= throwSpeed(i * 0.25, 4, 0.5) >= throwSpeed((i - 1) * 0.25, 4, 0.5);
-  check(mono && near(throwSpeed(0, 4, 0.5), THROW_MIN) && near(throwSpeed(-9, 4, 0.5), THROW_MAX) && throwSpeed(NaN, 4, 0.5) === throwSpeed(0, 4, 0.5) && near(throwSpeed(9, 4, 0.5, 1, 3), 3),
-    'a present is thrown faster the faster the packet moves (|<p>|, either way), from Throw speed min to max');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   store.set(SETTINGS_KEY, JSON.stringify({ v: 8, spectrum: 1, vSurface: 1, sway: 1.2 }));
@@ -813,7 +734,7 @@ console.log('\n-- the 2D road travels as the WebGL scene does');
   let worst = 0;
   for (const dt of [0.1, 0.5, 1.2, 1.9]) {
     const z2d = depthAt(NoteHighway.prototype.distTime.call(me, dt), 0, TRAVEL);
-    const zgl = noteEnds(0, 0.01, 1, D, 1, log.at(102 - dt), D)[5] - 1;   // the WebGL note's far end at the standard eye
+    const zgl = D - log.at(102 - dt);   // the ground the WebGL scene has travelled since: a note's far end, gone back from the keys
     worst = Math.max(worst, Math.abs(z2d - zgl));
   }
   check(worst < 1e-9 && near(depthTime(depthAt(1.3, 0, TRAVEL), TRAVEL), 1.3), `a 2D note's ends are as deep as the WebGL scene's at the same moment, the speed changing on the way (${worst.toExponential(1)})`);
@@ -842,14 +763,13 @@ console.log('\n-- the 2D road travels as the WebGL scene does');
 
 console.log('\n-- the review: long sessions, the drain\'s clock, the live forest');
 {
-  // the travel passing a whole period: placed trees and presents keep their depth
-  const tree = new Float32Array(TREE_POOL * 8), gift = new Float32Array(48 * 12);
+  // the travel passing a whole period: planted trees keep their depth
+  const tree = new Float32Array(TREE_POOL * 8);
   tree[1] = -8187; tree[2] = 1.5;            // a tree 2 deep with the travel at 8189
-  gift[2] = -8186; gift[3] = 0.1;            // a present 3 deep
-  const fake = { travelEpoch: 0, forest: [{ cpu: tree, buf: null }], gifts: [{ cpu: gift, buf: null }], gl: { bindBuffer() {}, bufferSubData() {} }, rebaseTravel: GLScene.prototype.rebaseTravel };
-  const t1 = GLScene.prototype.groundTravel.call(fake, { scroll: 8189 }), d1 = tree[1] + t1, g1 = gift[2] + t1;
-  const t2 = GLScene.prototype.groundTravel.call(fake, { scroll: 8191 }), d2 = tree[1] + t2, g2 = gift[2] + t2;
-  check(near(t1, 8189) && near(t2, 1) && near(d2 - d1, 2) && near(g2 - g1, 2) && fake.travelEpoch === 1, 'when the travel starts over, every tree and present is rebased: each just goes 2 farther as the ground goes 2');
+  const fake = { travelEpoch: 0, forest: [{ cpu: tree, buf: null }], gl: { bindBuffer() {}, bufferSubData() {} }, rebaseTravel: GLScene.prototype.rebaseTravel };
+  const t1 = GLScene.prototype.groundTravel.call(fake, { scroll: 8189 }), d1 = tree[1] + t1;
+  const t2 = GLScene.prototype.groundTravel.call(fake, { scroll: 8191 }), d2 = tree[1] + t2;
+  check(near(t1, 8189) && near(t2, 1) && near(d2 - d1, 2) && fake.travelEpoch === 1, 'when the travel starts over, every tree is rebased: each just goes 2 farther as the ground goes 2');
   let periodic = true;
   for (const f of DRIFT_W) periodic &&= near((f * SCROLL_PERIOD) / (2 * Math.PI), Math.round((f * SCROLL_PERIOD) / (2 * Math.PI)), 1e-6);
   check(periodic, 'the drifts are a whole number of turns over the period: the snow surface does not jump there');
@@ -1084,30 +1004,18 @@ console.log('\n-- a tree is its own size, whatever the camera does');
     'the pine shader fades by the distance from the eye alone (no lanes, eye height or pitch in it)');
 }
 
-console.log('\n-- the roll: one smooth range across the window');
+console.log('\n-- the roll: the pitch bend and the handheld drift, never the pointer');
 {
-  const R = 0.14, N = 2000;
-  let mono = true, maxJump = 0, prevD = null;
-  for (let i = 0; i < N; ++i) {
-    const u0 = i / N, u1 = (i + 1) / N, r0 = rollFromSide(u0, R), r1 = rollFromSide(u1, R);
-    mono &&= r1 <= r0 + 1e-15;
-    const dr = (r1 - r0) * N;   // the slope
-    if (prevD !== null) maxJump = Math.max(maxJump, Math.abs(dr - prevD));
-    prevD = dr;
-  }
-  check(rollFromSide(0, R) === R && rollFromSide(1, R) === -R && rollFromSide(0.5, R) === 0, 'it reaches the full roll exactly at each edge, level in the middle');
-  check(mono && maxJump < 1e-3, `monotonic across the whole width and smooth (its slope never jumps: at most ${maxJump.toExponential(1)} between neighbours, no zones, no kink at the centre)`);
-  const d0 = (rollFromSide(1e-4, R) - R) / 1e-4, dMid = (rollFromSide(0.5 + 1e-4, R) - rollFromSide(0.5 - 1e-4, R)) / 2e-4;
-  check(Math.abs(d0) < 1e-3 && near(dMid, -3 * R, 1e-3), 'it eases out of each end and is steepest at the centre');
-  // the bend and handheld drift on top: scaled into the room left, never clamping the pointer's part
+  // the bend and the handheld drift, scaled into the room the horizon allows
   const lim = 0.2;
-  let inside = true, kept = true;
-  for (let u = 0; u <= 1; u += 0.05) for (const e of [-1, -0.5, 0, 0.5, 1]) {
-    const p = rollFromSide(u, Math.min(lim, R)), r = rollWithin(p, e * 0.12, 0.12, lim);
-    inside &&= Math.abs(r) <= lim + 1e-12;
-    kept &&= e !== 0 || r === p;
-  }
-  check(inside && kept && rollWithin(0.1, 0.05, 0.12, 0.2) > 0.1, 'the pitch bend and handheld drift add on top, scaled to stay inside the limit, the pointer\'s part untouched');
+  let inside = true;
+  for (const e of [-1, -0.5, 0, 0.5, 1]) inside &&= Math.abs(rollWithin(0, e * 0.3, 0.3, lim)) <= lim + 1e-12;
+  check(inside && rollWithin(0, 0, 0.3, lim) === 0 && near(rollWithin(0, 0.05, 0.12, 0.2), 0.05), 'the pitch bend and the handheld drift roll the view, scaled to stay inside the limit');
+  const hwSrc = readFileSync(new URL('../highway.js', import.meta.url), 'utf8');
+  const tilt = hwSrc.slice(hwSrc.indexOf('  updateTilt(dt, still) {'), hwSrc.indexOf('  pitchRange() {'));
+  check(!/pointerX/.test(tilt) && /v\.roll = rollWithin\(0, /.test(tilt) && !('rollDeg' in defaultSettings()) && !LINK_NAMES.rollDeg && decodeScene('sRollDeg=5&sRoll=0.1') === null,
+    'the pointer\'s side rolls nothing (no Roll amount; an old link\'s sRoll or sRollDeg is ignored)');
+  // with Crane follows the notes off, the pointer's height still moves the crane (tested under "the crane follows the notes")
 }
 
 console.log('\n-- the settings panel: sections by subject');
@@ -1116,23 +1024,23 @@ console.log('\n-- the settings panel: sections by subject');
   const placed = SECTIONS.flatMap((x) => x.keys);
   const once = all.every((k) => placed.filter((p) => p === k).length === 1) && placed.length === all.length;
   check(once, `every setting in exactly one section (${all.length} settings, ${SECTIONS.length} sections)`);
-  check(SECTIONS.map((x) => x.name).join('|') === 'Travel|Camera|Ribbons (notes)|Presents|Forest|Land|Snow and sky' && SECTIONS.every((x) => x.help && x.keys.length), 'Travel, Camera, Ribbons, Presents, Forest, Land, Snow and sky, each with its help (and Debug after them)');
+  check(SECTIONS.map((x) => x.name).join('|') === 'Travel|Camera|Ribbons (notes)|Forest|Land|Snow and sky' && SECTIONS.every((x) => x.help && x.keys.length), 'Travel, Camera, Ribbons, Forest, Land, Snow and sky, each with its help (and Debug after them)');
   check(sectionOpen({}, 'Travel', 0) && sectionOpen(null, 'Camera', 1) && !sectionOpen({}, 'Presents', 3) && !sectionOpen({}, 'Debug', SECTIONS.length) && sectionOpen({ Presents: true }, 'Presents', 3) && !sectionOpen({ Travel: false }, 'Travel', 0),
     'the first two open at first, Debug and the rest closed, then each as it was left');
 }
 
 console.log('\n-- the tilts and the roll in degrees');
 {
-  check(ADVANCED.lookUpDeg[2] === 60 && ADVANCED.lookUpDeg[0] === 21 && ADVANCED.lookDownDeg[0] === 11 && ADVANCED.rollDeg[0] === 8, 'Low tilt 21 degrees up to 60, High tilt 11, Roll 8');
+  check(ADVANCED.lookUpDeg[2] === 60 && ADVANCED.lookUpDeg[0] === 21 && ADVANCED.lookDownDeg[0] === 11, 'Low tilt 21 degrees up to 60, High tilt 11');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.5, lookDown: 0.3, rollAmt: 0.2, sway: 1.1 }));
   const l = loadSettings(storage);
-  check(near(l.lookUpDeg, 28.6479, 1e-3) && near(l.lookDownDeg, 17.1887, 1e-3) && near(l.rollDeg, 11.4592, 1e-3) && !('lookUp' in l) && l.sway === 1.1, 'a browser\'s saved radians come back as the same angles in degrees');
-  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.36, rollAmt: 0.14 }));
-  check(loadSettings(storage).lookUpDeg === 21 && loadSettings(storage).rollDeg === 8, 'and the old defaults give way to the new ones');
+  check(near(l.lookUpDeg, 28.6479, 1e-3) && near(l.lookDownDeg, 17.1887, 1e-3) && !('lookUp' in l) && l.sway === 1.1, 'a browser\'s saved radians come back as the same angles in degrees');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.36 }));
+  check(loadSettings(storage).lookUpDeg === 21, 'and the old defaults give way to the new ones');
   const a = decodeScene('sUp=0.5&sDown=0.2&sRoll=0.1'), b = decodeScene('sUp=0.5&sUpDeg=40');
-  check(near(a.lookUpDeg, 28.6479, 1e-3) && near(a.lookDownDeg, 11.4592, 1e-3) && near(a.rollDeg, 5.7296, 1e-3) && b.lookUpDeg === 40, 'an old link\'s radians (sUp, sDown, sRoll) load as degrees; a new link\'s degrees (sUpDeg) win');
+  check(near(a.lookUpDeg, 28.6479, 1e-3) && near(a.lookDownDeg, 11.4592, 1e-3) && b.lookUpDeg === 40, 'an old link\'s radians (sUp, sDown) load as degrees; a new link\'s degrees (sUpDeg) win');
   const e = encodeScene({ ...defaultSettings(), lookUpDeg: 40 });
   check(e.some(([n, v]) => n === 'sUpDeg' && v === '40') && !e.some(([n]) => n === 'sUp'), 'and a link is written in degrees, under the new names');
   // the most it can tilt up: the horizon just above the keys (pitchCeil), the bottom corners on the snow (maxPitch)
@@ -1230,6 +1138,17 @@ console.log('\n-- the northern lights');
   check(GL_SWITCHES.includes('aurora') && GL_SWITCHES.length <= 15, 'and the debug checks can turn it off (?gloff=aurora)');
   const ds = defaultSettings();
   check(ds.aurora === true && ds.auroraGain === 1 && ds.auroraHeight === 1 && LINK_NAMES.aurora && LINK_NAMES.auroraGain, 'Northern lights on by default, in the link');
+  check(ds.auroraDirDeg === 0 && ds.auroraWidthDeg === 120 && LINK_NAMES.auroraDirDeg && LINK_NAMES.auroraWidthDeg, 'centred straight ahead by default, across 120 degrees of sky');
+  {
+    const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+    const fn = src.slice(src.indexOf('vec3 aurora(float az'), src.indexOf('const float STAR_N'));
+    // the three curtains' middles, as the shader places them: about the direction, symmetric across the arc
+    const mids = [-0.3, 0.3, 0.02], halves = [0.21, 0.21, 0.26];
+    const lo = Math.min(...mids.map((m, i) => m - halves[i])), hi = Math.max(...mids.map((m, i) => m + halves[i]));
+    check(/float cA = uAur\.z \+ uAur\.w \* \(j == 0 \? -0\.3 : j == 1 \? 0\.3 : 0\.02\), wA = uAur\.w \* \(j == 2 \? 0\.26 : 0\.21\);/.test(fn) && !/uLight/.test(fn) && near(lo, -hi, 1e-12) && near(hi, 0.51, 1e-12),
+      'the curtains spread evenly either side of the direction (no bias to either side; the moon does not place them), over about the width given');
+    check(/\* \(1\.0 - 0\.9 \* moonCover\)/.test(src), 'and the moon stays readable where they overlap (the aurora dimmed over its disc and halo)');
+  }
 }
 
 console.log('\n-- a ground point is final before anything stands on it');
@@ -1252,10 +1171,8 @@ console.log('\n-- a ground point is final before anything stands on it');
   // the near hills are in the world: no distance from the eye in them
   const hills = src.slice(src.indexOf('// the near hills either side'), src.indexOf('// drifts and wind-cut'));
   check(!/trueZ|Zf|uTilt/.test(hills) && /w \* \$\{HILL_W\[0\]/.test(hills), 'the near hills travel with the ground (no distance from the eye in their shape)');
-  let same = true;
-  for (const [x, w] of [[3, 1], [-5, 7.3], [8, 40]]) same &&= hillHeight(x, w, Math.abs(x), 1) === hillHeight(x, w + 2 * SCROLL_PERIOD * 0, Math.abs(x), 1);
-  const wrap = Math.abs(hillHeight(4, 5, 4, 1) - hillHeight(4, 5 + SCROLL_PERIOD, 4, 1));
-  check(same && wrap < 1e-6 && hillHeight(0.5, 3, 0.5, 1) === 0, `and repeat over the travel's period (${wrap.toExponential(1)}), the band clear of them`);
+  const hillW = HILL_W.every((f) => near((f * SCROLL_PERIOD) / (2 * Math.PI), Math.round((f * SCROLL_PERIOD) / (2 * Math.PI)), 1e-6));
+  check(hillW && /smoothstep\(1\.4, 4\.0, ax\)/.test(hills), 'and repeat over the travel\'s period (their rates whole turns over it), the band clear of them');
   // the forest goes no farther than the land is final
   check(/landFinalZ\(-\(set\.treesBehindM \+ EMIT_BEHIND_M\) \/ EYE_M, set\.terrainM \/ EYE_M\)/.test(hwSrc) && near(landFinalZ(-2, 40), -2 + LAND_FINAL * 40) && new RegExp(`smoothstep\\(\\$\\{LAND_FINAL`).test(src),
     'the trees are kept only out to where the land is still final (it eases flat beyond)');
@@ -1318,6 +1235,79 @@ console.log('\n-- the paint on the road stays where it was painted');
   const cAt18 = () => 1, uKey = 0.4375;   // a key's lane middle, as a fraction of the keyboard
   const onLine = paintAt(roadX0 + roadW * uKey, PAINT_Z0, 512, rows, rate, cAt18, roadX0, roadW);
   check(near(onLine[1], uKey, 1e-12) && near(onLine[0], 512, 1e-12), 'a row painted with the eye at 1.8 m sits on its key\'s line as it is painted (and recedes from there with the ground)');
+}
+
+console.log('\n-- the northern lights: fixed in height, rays drifting and lit by the notes');
+{
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('vec3 aurora(float az'), src.indexOf('const float STAR_N'));
+  const baseLine = (fn.match(/float base = [^;]*;/) || [''])[0], tLine = (fn.match(/float t = [^;]*;/) || [''])[0];
+  check(baseLine && !/sh|br|uAurS|uAurB|uAurD|aurSample/.test(baseLine) && tLine === 'float t = (el - base) / max(hgt, 1e-3);',
+    'the curtains\' hems and tops are fixed (Aurora height alone): no signal moves them up or down');
+  // the drift: back and forth, periodic, smooth through its turns
+  const P = 40, A = 0.15, d = (t) => auroraDrift(t, P, A);
+  let periodic = true, smooth = true, maxJump = 0;
+  for (let t = 0; t < 80; t += 0.37) periodic &&= near(d(t), d(t + P), 1e-9);
+  const h = 1e-3;
+  for (let t = 0; t < 2 * P; t += 0.01) { const s1 = (d(t + h) - d(t)) / h, s0 = (d(t) - d(t - h)) / h; maxJump = Math.max(maxJump, Math.abs(s1 - s0)); }
+  smooth = maxJump < 1e-3;
+  check(periodic && smooth && near(d(0), -A / 2) && near(d(P / 2), A / 2) && AURORA_PERIODS.length === 3, `the rays drift back and forth by Aurora drift over its period, seamlessly forever and smooth through the turns (slope jumps at most ${maxJump.toExponential(1)})`);
+  // the rays' light: each partial at its pitch along the curtain, low at the left
+  const list = new Float64Array(10 * 4), out = new Float64Array(AURORA_N);
+  let last = -1, mono = true;
+  for (const note of [40, 52, 64, 76, 88]) {
+    list[3] = 440 * Math.pow(2, (note - 69) / 12); list[4] = 1;
+    auroraSpectrum(list, 1, 10, 36, 96, out);
+    let peak = 0; for (let k = 1; k < AURORA_N; ++k) if (out[k] > out[peak]) peak = k;
+    mono &&= peak > last; last = peak;
+  }
+  check(mono, 'a partial lights the rays at its pitch along each curtain, like a keyboard laid across the sky (low at its left end, high at its right)');
+  // in silence it falls back to the faint glow
+  const cur = new Float64Array(AURORA_N).fill(0.8), none = new Float64Array(AURORA_N);
+  for (let i = 0; i < 600; ++i) auroraSpecFollow(cur, none, 1 / 60);
+  const up = new Float64Array(AURORA_N); auroraSpecFollow(up, new Float64Array(AURORA_N).fill(1), 0.3);
+  check(Math.max(...cur) < 0.01 && near(up[0], 1 - Math.exp(-1), 1e-9) && /\(0\.25 \+ 0\.75 \* br\)/.test(fn), 'it rises in about 0.3 s and falls over about 2 s; in silence the curtains fall back to their faint glow');
+}
+
+console.log('\n-- no presents');
+{
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8'), hwSrc = readFileSync(new URL('../highway.js', import.meta.url), 'utf8');
+  const ds = defaultSettings();
+  check(!/present|gift|throwSpeed|GIFT_/i.test(src.replace(/throw new Error|Throws if/g, '')) && !/present-models|throwPresent|placeGift|groundMirror/.test(hwSrc) && !GL_SWITCHES.includes('gifts'),
+    'the scene draws no presents: no models, no throw, no shaders, no debug switch');
+  const old = decodeScene('sGifts=0&sFly=0&sGiftMin=0.2&sGiftMax=2&sThrowMin=3&sThrowMax=9&sSway=1.4');
+  check(old && Object.keys(old).join() === 'sway' && !('gifts' in ds) && !('presentMinM' in ds) && !SECTIONS.some((x) => x.name === 'Presents'),
+    'an old link\'s present settings load and are ignored (the rest applies); no Presents section');
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 11, gifts: false, presentMaxM: 2, throwMaxMs: 20, rollDeg: 12, sway: 1.3 }));
+  const l = loadSettings(storage);
+  check(!('gifts' in l) && !('presentMaxM' in l) && !('rollDeg' in l) && l.sway === 1.3, 'and a browser\'s saved present and roll values are dropped');
+}
+
+console.log('\n-- the snow always reads as falling');
+{
+  check(near(flakeFall(0), 0.5 / 1.8, 2e-3) && near(flakeFall(1), 1.5 / 1.8, 2e-3) && near(SNOW_FALL[0] * 1.8, 0.5) && near(SNOW_FALL[1] * 1.8, 1.5), 'flakes fall 0.5 to 1.5 m/s, each its own');
+  // the share of the visible snow (weighted by how much of each flake shows) moving up the
+  // screen, at low, mid and high crane, at the usual travel speed and three times it
+  const f = 600, hy = 200, dt = 1 / 60, worst = [];
+  for (const eyeM of [0.4, 1.8, 20]) for (const mult of [1, 3]) {
+    const eye = eyeM / 1.8, speed = BASE_SPEED * mult;
+    let up = 0, all = 0;
+    for (let i = 0; i < 3000; ++i) {
+      const seed = [hash01(i * 4 + 1), hash01(i * 4 + 2), hash01(i * 4 + 3), hash01(i * 4 + 4)];
+      const rz = (62 + Math.floor(seed[3] * 4.999)) / 64, dist = 37.1;
+      const a = flakeAt(seed, 50, dist, eye), b = flakeAt(seed, 50 + dt, dist + speed * dt, eye);
+      if (!a || !b || Math.abs(b[2] - a[2]) > 1 || Math.abs(b[1] - a[1]) > 1) continue;   // a wrap this frame
+      const dy = a[1] - eye, ya = hy - (f * dy) / a[2], yb = hy - (f * (b[1] - eye)) / b[2];
+      const w = snowDown(a[2], dy, flakeFall(seed[3]), speed * rz) * (1 - Math.exp(-a[2] * 0.09) < 0.95 ? 1 : 0) * (Math.abs(dy) < 0.38 * SNOW_TILE ? 1 : 0);
+      all += w; if (yb < ya - 1e-9) up += w;
+    }
+    worst.push([eyeM, mult, up / all]);
+  }
+  const most = Math.max(...worst.map((x) => x[2]));
+  check(most < 0.05, `the visible flakes moving up the screen: at most ${(100 * most).toFixed(1)}% (eye 0.4, 1.8, 20 m; travel 1x and 3x): snow reads as falling`);
+  check(snowDown(1, 0.5, 0.5, 1.5) === 1 && snowDown(0.3, -0.5, 0.3, 4.5) === 0, 'a flake above the eye always shows; one close below it, carried up the screen faster than it falls, does not');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);
