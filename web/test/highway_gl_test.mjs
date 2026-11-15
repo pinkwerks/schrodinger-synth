@@ -10,9 +10,9 @@ import {
   tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
-  NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthScale, depthX, depthY, noteRect, songNotes,
+  NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
 } from '../highway.js';
-import { ridgeDepth, ridgeScale, groundX, groundY, SNAP_RATE, FLOW, RING, flowAt, packetStats, RidgeRing } from '../landscape.js';
+import { ridgeDepth, ridgeScale, groundX, groundY, SNAP_RATE, FLOW, RING, flowAt, packetStats, RidgeRing, distanceRidges, RIDGE_STEP } from '../landscape.js';
 import { SNAP, SNAP_HEADER, SNAP_FLOATS } from '../qs-api.js';
 import { keyLayout } from '../keyboard.js';
 import { defaultSettings, clampSettings, loadSettings, saveSettings, SETTINGS_KEY, ADVANCED, encodeScene, decodeScene, LINK_NAMES } from '../scene-settings.js';
@@ -766,6 +766,43 @@ console.log('\n-- the energy levels on the lanes');
   laneTable(L3, LANE_W, lt);
   const i60 = 60 - 36, mid = Math.floor((L3.left[i60] + 0.5 * L3.width[i60]) * LANE_W);
   check(lt[4 * mid] === 60 && Math.abs(lt[4 * mid + 2] - 128) < 8, 'the lane lookup knows each lane\'s key and where across it the road is (its middle: half way)');
+}
+
+console.log('\n-- the 2D road travels as the WebGL scene does');
+{
+  // a stand-in: the same distance log, the speed changing half way
+  const log = new DistanceLog(256);
+  let D = 0;
+  for (let i = 0; i <= 120; ++i) { D += (i < 60 ? 1.5 : 4.5) / 60; log.record(100 + i / 60, D); }
+  const me = { dist: D, lastNow: 102, distLog: log, travel: TRAVEL };
+  let worst = 0;
+  for (const dt of [0.1, 0.5, 1.2, 1.9]) {
+    const z2d = depthAt(NoteHighway.prototype.distTime.call(me, dt), 0, TRAVEL);
+    const zgl = markEnds(0, 0.01, 1, D, 1, log.at(102 - dt), D)[5] - 1;   // the WebGL mark's far end at the standard eye
+    worst = Math.max(worst, Math.abs(z2d - zgl));
+  }
+  check(worst < 1e-9 && near(depthTime(depthAt(1.3, 0, TRAVEL), TRAVEL), 1.3), `a 2D note's ends are as deep as the WebGL marks' at the same moment, the speed changing on the way (${worst.toExponential(1)})`);
+  // the ridges by distance: they recede as the ground travels, and keep cruising when idle
+  const ring = new RidgeRing(64, 16), slotDist = new Float64Array(64), N = 64, full = new Float32Array(SNAP_FLOATS);
+  full[SNAP.n] = N; full[SNAP.xMin] = -1; full[SNAP.xMax] = 1; full[SNAP.vDisplayMax] = 1;
+  for (let i = 0; i < N; ++i) full[SNAP_HEADER + 2 * N + i] = 0.5;
+  for (let k = 0; k < 40; ++k) { const slot = ring.push(full); slotDist[slot] = k * 0.025; }   // 40 snapshots over a distance of 1
+  const out = new Float64Array(200), far = 8;
+  const n1 = distanceRidges(1.0, ring, slotDist, out, far), z1 = Array.from(out.slice(0, 2 * n1));
+  const n2 = distanceRidges(1.1, ring, slotDist, out, far), z2 = Array.from(out.slice(0, 2 * n2));
+  let ordered = true; for (let k = 1; k < n2; ++k) ordered &&= out[2 * k] < out[2 * k - 2];
+  const marks1 = new Map(); for (let k = 0; k < n1; ++k) marks1.set(Math.round((1.0 - z1[2 * k]) / RIDGE_STEP), z1[2 * k]);
+  let shared = 0, glide = true, onMarks = true;
+  for (let k = 0; k < n2; ++k) {
+    const m = (1.1 - z2[2 * k]) / RIDGE_STEP;
+    onMarks &&= near(m, Math.round(m), 1e-9);
+    if (marks1.has(Math.round(m))) { shared++; glide &&= near(z2[2 * k] - marks1.get(Math.round(m)), 0.1, 1e-9); }
+  }
+  check(n1 > 0 && ordered && onMarks && shared > 0 && glide,
+    'ridges stand at fixed marks of the distance travelled, far to near, gliding away as it grows');
+  const n3 = distanceRidges(3.0, ring, slotDist, out, far);
+  let newest = true; for (let k = 0; k < n3; ++k) if (3 - out[2 * k] >= 0.975) newest &&= out[2 * k + 1] === 0;
+  check(n3 > n1 && newest && 3 - out[0] >= -1e-9, 'with no snapshot since, the ground travelled on shows the newest row: the terrain keeps cruising when the engine is idle, no farther back than its oldest row');
 }
 
 console.log('\n-- the handheld drift: slow and smooth');

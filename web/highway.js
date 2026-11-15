@@ -11,7 +11,9 @@
 //     (recedeSpan()). Song notes come from the parsed song's whole note list (loop
 //     passes and transposition applied); live notes are the computer keys, the
 //     on-screen piano and Web MIDI.
-//   - Snow falls over the road (the scene settings' Falling snow, off for reduced motion).
+//   - Snow falls over the road and recedes with it (the scene settings' Falling snow, off for
+//     reduced motion; the Leak drain sets how much). The 2D road and its terrain travel by the
+//     same distance as the WebGL scene (travelOn).
 //
 // In the WebGL scene each signal drives exactly one thing, through one range from a MIN to
 // a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
@@ -80,6 +82,11 @@ export function recedeSpan(start, end, now, out) {
   out[0] = sounding ? 0 : now - end;
   out[1] = now - start;
   return sounding;
+}
+
+// The time at the road's base speed that puts something at depth z (approachDepth's inverse).
+export function depthTime(z, travel = TRAVEL, farScale = FAR_SCALE) {
+  return (Math.max(0, z) * travel) / (DEPTH_SCALE * (1 / farScale - 1));
 }
 
 // Perspective scale of something dt seconds from the keys (either way), through the
@@ -298,7 +305,7 @@ const MIN_LEN = 0.06;    // s: shorter notes are drawn as this long, so they sta
 const SNOW_CAP = 0.3;    // fraction of a slope under snow, from the ridge down
 const RIDGE_TAIL = 0.45; // height of a ridge's far end relative to its summit: it falls away behind
 const GLOW_H = 44;       // px: the key glow above the near edge
-const FLAKES = 110;
+const FLAKES = 220;             // the 2D road's flakes: half of them fall in a calm, all in a storm (the Leak drain)
 const MIN_ROAD = 40;     // px from horizon to near edge below which no road is drawn (piano scrolled up)
 const UNDER_KEYS = 0.4;  // the road continues under the piano for this fraction of its height
 const LIVE_VELOCITY = 0.8; // live notes reach the highway without their velocity
@@ -354,7 +361,8 @@ export class NoteHighway {
     this.held = 0;
     this.lastNow = 0;
     this.pulse = 1;           // the 2D peaks glow steadily: nothing pulses in place
-    this.peak2D = (note, dtNear, dtFar, sounding) => this.drawPeak(note, dtNear, dtFar, sounding, this.pulse);
+    // the 2D peaks are placed by the distance travelled since each end, as the WebGL marks
+    this.peak2D = (note, dtNear, dtFar, sounding) => this.drawPeak(note, this.distTime(dtNear), this.distTime(dtFar), sounding, this.pulse);
     this.peakGL = (note, dtNear, dtFar, sounding, vel, ended, live) => this.addGLNote(note, dtNear, dtFar, sounding, vel, ended, live);
     // the scene settings (scene-settings.js), as stored; the WebGL scene's panel edits them live
     this.settings = loadSettings((() => { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; } })());
@@ -387,6 +395,9 @@ export class NoteHighway {
     this.envP = [{ ...ENV_DEFAULT }];
     this.lastAudio = null;
     this.drawnNow = undefined;     // the audio clock at the last frame drawn
+    this.horizon2D = TRAVEL;
+    this.last2D = 0;
+    this.groundStep = 0;
     this.horizonT = TRAVEL * MARK_TRAVEL;
     this.speedNow = BASE_SPEED;
     this.plantSeq = 0;
@@ -413,21 +424,7 @@ export class NoteHighway {
     this.glCanvas = null;
     this.overlay = null;      // the 2D road's canvas while the WebGL one is lost
     const forced2D = typeof location !== 'undefined' && /[?&]gl=0(&|$)/.test(location.search || '');
-    if (renderer !== '2d' && !forced2D) this.initGL(canvas);
-    if (!this.scene) this.init2D(this.glCanvas ? this.makeOverlay() : canvas);
-  }
-
-  // WebGL2 on the page's canvas, if the browser has it and the shaders compile.
-  initGL(canvas) {
-    if (typeof WebGL2RenderingContext === 'undefined' || !canvas.getContext) return;
-    let gl = null;
-    try {
-      gl = canvas.getContext('webgl2', { alpha: false, antialias: GL_MSAA, depth: true, stencil: false,
-        premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'low-power' });
-    } catch { gl = null; }
-    if (!(gl instanceof WebGL2RenderingContext)) return;
-    this.gl = gl;
-    this.glCanvas = canvas;
+    // the view's state, the distance's and the pointer's: both renderers use them
     this.glView = {
       bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, roadZ0: 1, moundH: 0,
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
@@ -444,6 +441,21 @@ export class NoteHighway {
     if (typeof window !== 'undefined' && window.addEventListener) {
       window.addEventListener('pointermove', (e) => { this.pointerX = e.clientX; this.pointerY = e.clientY; }, { passive: true });
     }
+    if (renderer !== '2d' && !forced2D) this.initGL(canvas);
+    if (!this.scene) this.init2D(this.glCanvas ? this.makeOverlay() : canvas);
+  }
+
+  // WebGL2 on the page's canvas, if the browser has it and the shaders compile.
+  initGL(canvas) {
+    if (typeof WebGL2RenderingContext === 'undefined' || !canvas.getContext) return;
+    let gl = null;
+    try {
+      gl = canvas.getContext('webgl2', { alpha: false, antialias: GL_MSAA, depth: true, stencil: false,
+        premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'low-power' });
+    } catch { gl = null; }
+    if (!(gl instanceof WebGL2RenderingContext)) return;
+    this.gl = gl;
+    this.glCanvas = canvas;
     this.noteBox = new Float64Array(4);
     this.glLast = 0;
     this.glDirty = true;
@@ -734,6 +746,16 @@ export class NoteHighway {
     this.resize();
     if (this.cw <= 0 || this.ch <= 0) return;
     const song = this.advance(now, player);
+    // the ground travels as in the WebGL scene: the same distance, the same log
+    const t = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;
+    const dt = this.last2D ? Math.min(0.1, t - this.last2D) : 0;
+    this.last2D = t;
+    const d0 = this.dist;
+    this.travelOn(now, dt, !!(this.reducedMotion && this.reducedMotion.matches), player);
+    this.groundStep = this.dist - d0;
+    const ring = this.background && this.background.ring;
+    if (this.background && this.background.setDistance) this.background.setDistance(this.dist);
+    this.snowfall(ring, dt);
     const snow = this.snowOn();
     const songsOut = this.ghost.notes !== null || this.ghostPrev.notes !== null;
     if (!this.roadOk || !(song !== null || (now !== null && (this.log.size > 0 || songsOut)) || snow)) {
@@ -782,9 +804,16 @@ export class NoteHighway {
     return playing ? player.song : null;
   }
 
-  // Seconds a note stays on the road after it ends: longer in the WebGL scene, where its
-  // mark in the snow recedes with the ground until the deformation texture's far end.
-  horizon() { return this.scene ? this.horizonT : this.travel; }
+  // Seconds a note stays on the road after it ends: the time the ground took to travel the
+  // road's depth (in the WebGL scene its marks' farther depth).
+  horizon() { return this.scene ? this.horizonT : this.horizon2D; }
+
+  // The time at base speed that puts something made dt seconds ago at the depth the ground
+  // has travelled since (depthTime): the 2D peaks' depths, as the WebGL marks'.
+  distTime(dt) {
+    if (!(dt > 0) || this.lastNow === -Infinity || this.distLog.size === 0) return Math.max(0, dt);
+    return depthTime(this.dist - this.distLog.at(this.lastNow - dt), this.travel);
+  }
 
   // Every note on the road at clock now, farthest first, as
   // peak(pitch, dtNear, dtFar, sounding, velocity): its near end dtNear seconds from the
@@ -970,6 +999,7 @@ export class NoteHighway {
       this.distLog.record(now, this.dist);
       this.eyeLog.record(now, this.glView.eye / EYE_M);
       this.horizonT = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - MARK_DEPTH)));
+      this.horizon2D = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - approachDepth(this.travel, 0, this.travel))));
     }
   }
 
@@ -1380,29 +1410,34 @@ export class NoteHighway {
   spawnFlake(j, anywhere) {
     const zFar = (1 / FAR_SCALE - 1) * 1.6;
     this.fu[j] = (Math.random() * 2 - 1) * 1.5;
-    this.fz[j] = anywhere ? Math.random() * zFar - 0.3 : zFar * (0.8 + 0.2 * Math.random());
+    this.fz[j] = anywhere ? Math.random() * zFar - 0.3 : -0.45 * Math.random();   // new ones under the keys (out of sight)
     this.fh[j] = 0.1 + Math.random() * 1.1;
     this.fr[j] = 0.8 + Math.random() * 1.6;
     this.fa[j] = 0.35 + Math.random() * 0.5;
-    this.fvz[j] = 0.8 + Math.random() * 0.7;   // depth units per second, towards the viewer
+    this.fvz[j] = 0.97 + Math.random() * 0.06; // how they recede with the ground (a little wind apart)
     this.fvh[j] = 0.04 + Math.random() * 0.08; // road heights per second, downwards
   }
 
-  // Flakes come out of the distance along the road and grow as they near, while
-  // drifting down. Decorative, so it runs on frame time, not the audio clock.
+  // Flakes hang in the air over the road: they recede with the ground and fall on frame
+  // time; new ones come in from behind the keys.
   drawSnow() {
     const t = typeof performance !== 'undefined' ? performance.now() : 0;
     const dt = this.snowLast ? Math.min((t - this.snowLast) / 1000, 0.05) : 0;
     this.snowLast = t;
     const g = this.g, cw = this.cw, hy = this.hy, vx = this.vx, ny = this.ny, half = this.pw / 2;
     const sprite = this.flakeSprite;
-    for (let j = 0; j < FLAKES; ++j) {
-      this.fz[j] -= this.fvz[j] * dt;
+    // hanging in the air as the ground travels: they recede with it, falling on the clock;
+    // as many as the Leak drain says (half the pool calm, all of it in a storm)
+    const step = this.groundStep, zFar = (1 / FAR_SCALE - 1) * 1.6, n = Math.round(FLAKES * (0.5 + 0.5 * (this.glView.storm || 0)));
+    for (let j = 0; j < n; ++j) {
+      this.fz[j] += this.fvz[j] * step;
       this.fh[j] -= this.fvh[j] * dt;
+      if (this.fz[j] > zFar) { this.spawnFlake(j, false); continue; }   // gone into the distance: a new one behind us
       const s = 1 / (1 + this.fz[j]);
       const x = vx + this.fu[j] * half * s;
       const y = depthY(s, hy, ny) - this.fh[j] * (ny - hy) * s;
-      if (this.fz[j] < -0.45 || this.fh[j] < 0 || y > ny + 6) { this.spawnFlake(j, false); continue; }  // past the piano's top
+      if (this.fh[j] < 0) { this.spawnFlake(j, false); continue; }   // landed: a new one behind us
+      if (y > ny + 6) continue;   // still under the keys
       if (x < -8 || x > cw + 8 || y < hy) continue;
       g.globalAlpha = this.fa[j] * Math.min(1, s / FAR_SCALE);
       const r = this.fr[j] * s * 2;  // the sprite's soft edge: about the old disc's size

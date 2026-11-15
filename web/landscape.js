@@ -70,6 +70,31 @@ export function drawnAges(count, filled, stride, out) {
   return k;
 }
 
+// The ridges the 2D picture draws, placed by the distance the ground has travelled (as the
+// WebGL scene places its terrain): one every RIDGE_STEP of distance, at fixed marks of the
+// distance (so they glide away as it grows), each showing the newest snapshot pushed by the
+// time its ground was at the keys (slotDist: the distance at each ring slot's push; with no
+// snapshot since, the newest: the terrain keeps cruising when the engine is idle). Out to
+// RIDGE_FAR, and no farther than the ring's oldest row. Writes far to near into out as
+// [depth, age] pairs (age: of the ring row to draw); returns how many.
+export const RIDGE_STEP = (FLOW * STRIDE) / SNAP_RATE;
+export function distanceRidges(D, ring, slotDist, out, far) {
+  const n = ring.filled;
+  if (n <= 0) return 0;
+  const oldest = slotDist[ring.slot(n - 1)];
+  const top = Math.floor(D / RIDGE_STEP);
+  let j = 0;
+  while ((j + 1) * RIDGE_STEP <= far && (top - j - 1) * RIDGE_STEP >= oldest - 1e-9) j++;
+  let age = n - 1, k = 0;
+  for (; j >= 0 && 2 * k + 1 < out.length; --j) {
+    const m = (top - j) * RIDGE_STEP, z = D - m;
+    if (z <= 1e-9 || m < oldest - 1e-9) continue;
+    while (age > 0 && slotDist[ring.slot(age - 1)] <= m + 1e-9) age--;
+    out[2 * k] = z; out[2 * k + 1] = age; k++;
+  }
+  return k;
+}
+
 // ---------------------------------------------------------------- row ring (pure)
 // RING rows of POINTS points: height = |psi|^2 / the peak-hold scale at push time (0..1.5)
 // and phase = arg psi, both taken at the bin's most probable sample so that a fast-winding
@@ -264,6 +289,11 @@ export class Landscape {
     this.xs = new Float32Array(POINTS);
     this.ys = new Float32Array(POINTS);
     this.ages = new Int32Array(Math.ceil(RING / STRIDE) + 2);
+    // the distance the ground has travelled (setDistance, from the highway) and at each push
+    this.dist = 0;
+    this.slotDist = new Float64Array(RING);
+    this.ridges = new Float64Array(2 * (Math.ceil(ridgeDepth(RING - 1) / RIDGE_STEP) + 4));
+    this.fillQ = Array.from({ length: 257 }, (_, i) => rgb(mixRgb(C.fog, C.ground, i / 256)));
     this.stats = { draws: 0, ms: 0, maxMs: 0, ridges: 0 };
 
     // per-age constants: scale, the ground colour at the ridge's baseline, line alpha
@@ -329,6 +359,7 @@ export class Landscape {
     const slot = this.ring.push(snap);
     this.dirty = true;
     if (slot < 0) return;
+    this.slotDist[slot] = this.dist;
     if (this.glMode) { this.stripStale = true; return; }
     this.shadeRow(slot);
   }
@@ -391,6 +422,12 @@ export class Landscape {
     this.dirty = true;
   }
 
+  // The distance the ground has travelled (world Z, as the highway integrates it): the ridges
+  // recede with it.
+  setDistance(d) {
+    if (Number.isFinite(d) && Math.abs(d - this.dist) > 1e-6) { this.dist = d; this.dirty = true; }
+  }
+
   // Draws when something changed (a snapshot, a resize, a scroll that moved the piano),
   // at most MAX_FPS times a second. Returns whether it drew.
   draw() {
@@ -415,11 +452,13 @@ export class Landscape {
     g.lineJoin = 'round';
     const dx = (SPAN * w) / (P - 1), x0 = vx - (SPAN * w) / 2;
     const peakH = HEIGHT_FRAC * (ny - hy);
-    const count = drawnAges(ring.count, ring.filled, STRIDE, this.ages);
+    // the ridges by distance, far to near, then the newest at the keys
+    const far = ridgeDepth(RING - 1), sFar = ridgeScale(RING - 1), rs = this.ridges;
+    const nr = distanceRidges(this.dist, ring, this.slotDist, rs, far);
     let drawn = 0;
-    for (let j = 0; j < count; ++j) {
-      const age = this.ages[j];
-      const sc = this.scale[age];
+    for (let j = 0; j <= nr; ++j) {
+      const z = j < nr ? rs[2 * j] : 0, age = j < nr ? rs[2 * j + 1] : 0;
+      const sc = depthFactor(z);
       const baseY = groundY(sc, hy, ny);
       const slot = ring.slot(age), base = slot * P;
       const hScale = peakH * sc;
@@ -432,15 +471,20 @@ export class Landscape {
       }
       if (top > h) continue;  // below the viewport (the piano is scrolled down)
       drawn++;
-      if (age === 0) this.drawTerrain(sc, baseY, hScale, x0, dx, vx);
+      if (j === nr) this.drawTerrain(sc, baseY, hScale, x0, dx, vx);
       // the ground under the line hides the farther ridges
       g.beginPath();
       g.moveTo(xs[0], baseY + 1);
       for (let k = 0; k < P; ++k) g.lineTo(xs[k], ys[k]);
       g.lineTo(xs[P - 1], baseY + 1);
       g.closePath();
-      g.fillStyle = this.fill[age];
+      const tf = Math.min(1, Math.max(0, (sc - sFar) / (1 - sFar)));
+      const fade = j < nr ? Math.min(1, (far - z) / (2 * RIDGE_STEP)) : 1;   // gone into the fog before the end
+      if (fade <= 0) continue;
+      g.globalAlpha = fade;
+      g.fillStyle = this.fillQ[Math.round(sc * 256)];
       g.fill();
+      g.globalAlpha = 1;
       const lw = 0.6 + 1.6 * sc;
       if (pattern) {
         // the strip's row for this ridge, its pixel k centred on point k, stretched over
@@ -450,7 +494,7 @@ export class Landscape {
         m.e = vx * (1 - sc) + (x0 - 0.5 * dx) * sc;
         m.f = top - lw - (slot * STRIP_H + 1) * bandH;
         pattern.setTransform(m);
-        if (age === 0) {
+        if (j === nr) {
           // the newest ridge's face, faintly phase-coloured
           g.globalAlpha = FACE_ALPHA;
           g.fillStyle = pattern;
@@ -464,7 +508,7 @@ export class Landscape {
       g.beginPath();
       g.moveTo(xs[0], ys[0]);
       for (let k = 1; k < P; ++k) g.lineTo(xs[k], ys[k]);
-      g.globalAlpha = this.alpha[age];
+      g.globalAlpha = (FAR_ALPHA + (FRONT_ALPHA - FAR_ALPHA) * Math.pow(tf, 1.2)) * fade;
       g.lineWidth = lw;
       g.stroke();
       g.globalAlpha = 1;
