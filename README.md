@@ -46,6 +46,17 @@ build-core/core/qs_tests
 After changing the physics in `engine.cpp`, make the same change in `python/reference_cn.py`
 and regenerate its data with `uv run python python/reference_cn.py`.
 
+The plugin's headless test drives the real processor offline and writes a WAV; it opens no
+audio device and no window. Modes are listed at the top of `plugin/render/qs_plugin_render.cpp`
+(`layout` checks the editor's controls in every mode without showing it):
+
+```bash
+build/plugin/qs_plugin_render out/rabi.wav Rabi
+build/plugin/qs_plugin_render out/x.wav 0 layout
+```
+
+The web version has its own tests (`web/README.md`).
+
 ## Render a note
 
 ```bash
@@ -93,7 +104,13 @@ WAV in a folder.
   Probe pos; Probe width reads a window tuned to the packet's own ripple instead of a point,
   keeping the level while partials whose wavenumber is far from the packet's fade.
 - **Idle**: with no note held, the snapshot shows the landscape and starting packet that a
-  note started now would have, so the plot follows the knobs.
+  note started now would have, so the plot follows the knobs (in the web page, once audio
+  has started: before that there is no engine).
+
+The plugin and the web page have eight presets: the four landscapes (Harmonic, Square well,
+Double well, Barrier box) and four that show the features above: Lattice (5 barriers),
+Rabi (a driven, slightly anharmonic well), Tunnel pan (Position output on the tunnelling
+double well) and Split (Direction output in Scan on the barrier box).
 
 The solver is unitary, so a note never decays on its own: the ADSR shapes the output.
 

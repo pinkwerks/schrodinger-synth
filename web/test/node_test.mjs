@@ -1,7 +1,7 @@
 // Verification of the browser build without a browser:
 //   1. builds qs.wasm (../build.sh) and the native harness from the same engine.cpp
-//   2. wasm vs native: the four plugin presets at 110 Hz for 2 s, sample by sample,
-//      and analyse() eRef
+//   2. wasm vs native: the eight plugin presets at 110 Hz for 2 s, sample by sample,
+//      analyse() eRef and the drive pair, and the drive in use mid-note
 //   3. presets and ranges vs the plugin's C++ sources, Reset, and shareable links
 //   4. the MIDI parser and the song scheduler on the embedded songs
 //   5. the AudioWorklet processor under stubbed worklet globals, against direct
@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { instantiateQs, packParams, PARAM_FIELDS, SNAP, SNAP_HEADER } from '../qs-api.js';
-import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, applyPreset, sameAnalysisInputs, resetPreset, roundParam, encodeParams, decodeParams, encodeLink, START, START_PRESET, LINK_VERSION } from '../params.js';
+import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, DRIVE_STEPS, DRIVE_STEP_LABELS, SHOWN_WHEN, applyPreset, sameAnalysisInputs, resetPreset, roundParam, encodeParams, decodeParams, encodeLink, START, START_PRESET, LINK_VERSION } from '../params.js';
 import { parseMidi, base64ToBytes } from '../midi.js';
 import { SongPlayer } from '../player.js';
 import { AnalysisScheduler } from '../analysis.js';
@@ -66,22 +66,24 @@ const qs = await instantiateQs(wasmBytes);
 // ---------------------------------------------------------------- 2. parity
 const SR = 48000, BLOCK = 128, FREQ = 110, VEL = 0.8;
 const FRAMES = 2 * SR, OFF = Math.round(1.5 * SR);
-const presetParams = PRESETS.slice(0, 4).map((pr, i) => ({ name: pr.name, p: applyPreset(DEFAULTS, i) }));
+const presetParams = PRESETS.map((pr, i) => ({ name: pr.name, p: applyPreset(DEFAULTS, i) }));
 // both LFOs, sync and Tilt: depth at 2 x the note (parametric drive) plus a slow tilt
 presetParams.push({ name: 'LFO sync', p: { ...applyPreset(DEFAULTS, 0), lfoTarget: 0, lfoAmount: 0.3, lfoSync: 1, lfoRatio: 4 / 3,
   lfo2Target: 3, lfo2Rate: 0.5, lfo2Amount: 0.4 } });
 
 function renderWasm(p) {
   const packed = packParams(p);
-  const eRef = qs.analyse(packed).eRef;
+  const ana = qs.analyse(packed), eRef = ana.eRef;
   const eng = qs.createEngine(512);
   eng.prepare(SR, BLOCK);
   const l = new Float32Array(FRAMES), r = new Float32Array(FRAMES);
-  let on = false;
+  let on = false, driveGap = 0;
   for (let pos = 0; pos < FRAMES;) {
     eng.setParams(packed);
     eng.setReferenceEnergy(eRef);
+    eng.setDrive(...ana.drive);
     if (!on) { eng.noteOn(FREQ, VEL); on = true; }
+    if (pos > 0 && pos < OFF) driveGap = eng.snapshot()[SNAP.driveGap];  // as native_harness
     const end = Math.min(FRAMES, pos + BLOCK);
     if (OFF > pos && OFF < end) {
       eng.process(l, r, OFF - pos, pos);
@@ -93,7 +95,7 @@ function renderWasm(p) {
     }
     pos = end;
   }
-  return { l, r, eRef, substeps: eng.substeps() };
+  return { l, r, eRef, substeps: eng.substeps(), driveGap, drive: ana.drive };
 }
 
 function argsOf(p) { return Array.from(packParams(p), (v) => v.toPrecision(17)); }
@@ -107,6 +109,7 @@ for (const { name, p } of presetParams) {
   const nat = new Float32Array(readFileSync(out).buffer.slice(0));
   const nativeERef = +line.split(/\s+/)[1];
   const nativeSub = +line.split(/\s+/)[3];
+  const nativeGap = +line.split(/\s+/)[5];
   let maxDiff = 0, peak = 0, firstBad = -1;
   for (let k = 0; k < FRAMES; ++k) {
     const dl = Math.abs(w.l[k] - nat[2 * k]), dr = Math.abs(w.r[k] - nat[2 * k + 1]);
@@ -126,6 +129,18 @@ for (const { name, p } of presetParams) {
   check(Math.abs(ana.eRef - natA.eRef) <= 1e-9 * Math.abs(natA.eRef), `${name}: analyse() eRef matches native to 1e-9 relative`);
   check(Math.abs(w.eRef - nativeERef) <= 1e-9 * Math.abs(nativeERef) && w.substeps === nativeSub, `${name}: render used the same eRef and substeps`);
   check(peak > 0.01, `${name}: renders sound (peak ${peak.toFixed(3)})`);
+  const dw = ana.drive, dn = [natA.driveFrom, natA.driveTo, natA.driveDipole];
+  check(dw.every((v, i) => Math.abs(v - dn[i]) <= 1e-9 * Math.max(1, Math.abs(dn[i]))),
+    `${name}: analyse() drive pair matches native to 1e-9 (${dw.map((v) => v.toPrecision(8)).join(', ')})`);
+  // the drive reaches the engine: while the note is held it runs at the analysed gap
+  const wantGap = p.driveAmount > 0 && dw[2] > 1e-5 ? Math.abs(dw[1] - dw[0]) : 0;
+  check(Math.abs(w.driveGap - wantGap) <= 1e-6 * Math.max(1, wantGap) && Math.abs(nativeGap - wantGap) <= 1e-6 * Math.max(1, wantGap),
+    `${name}: drive gap in use mid-note ${w.driveGap.toFixed(6)} (wasm), ${nativeGap.toFixed(6)} (native), want ${wantGap.toFixed(6)}`);
+  if (p.output === 3 || p.output === 4) {
+    let side = 0, sum = 0;
+    for (let k = 0; k < OFF; ++k) { side += (w.l[k] - w.r[k]) ** 2; sum += (w.l[k] ** 2 + w.r[k] ** 2) / 2; }
+    check(side > 0.01 * sum, `${name}: ${CHOICES.output[p.output]} output is stereo (L - R energy ${(side / sum).toFixed(3)} of the level)`);
+  }
 }
 
 // ---------------------------------------------------------------- 3. presets vs plugin
@@ -133,11 +148,16 @@ console.log('\n-- presets and ranges vs plugin/Source');
 {
   const proc = readFileSync(join(root, 'plugin/Source/PluginProcessor.cpp'), 'utf8');
   const enumIndex = {
-    Harmonic: 0, SquareWell: 1, DoubleWell: 2, BarrierBox: 3, Probe: 0, Scan: 1, ReIm: 0, Prob: 1, Mono: 2,
+    Harmonic: 0, SquareWell: 1, DoubleWell: 2, BarrierBox: 3, Probe: 0, Scan: 1, ReIm: 0, Prob: 1, Mono: 2, Position: 3, Direction: 4,
   };
   const body = proc.slice(proc.indexOf('switch (index)'), proc.indexOf('default:', proc.indexOf('switch (index)')));
   const cases = body.split(/case \d+:/).slice(1);
-  check(cases.length === 4, `plugin applyPreset has 4 cases (found ${cases.length})`);
+  check(cases.length === PRESETS.length && PRESETS.length === 8, `plugin applyPreset has ${PRESETS.length} cases (found ${cases.length})`);
+  {
+    const names = proc.match(/presetNames\(\) \{\s*static const juce::StringArray names\{([^}]+)\}/);
+    const list = names ? [...names[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+    check(JSON.stringify(list) === JSON.stringify(PRESETS.map((pr) => pr.name)), `preset names equal the plugin's presetNames (${list.join(', ')})`);
+  }
   cases.forEach((c, i) => {
     const want = {};
     for (const m of c.matchAll(/v\[id::(\w+)\]\s*=\s*([^;]+);/g)) {
@@ -158,9 +178,21 @@ console.log('\n-- presets and ranges vs plugin/Source');
     const ok = f && f.lo === nums[0] && f.hi === nums[1] && (m[4] ? f.centre === nums[2] : f.centre === null);
     check(ok, `range ${m[1]} ${m[2]} [${nums.join(', ')}]`);
   }
+  for (const m of par.matchAll(/\bi\(id::(\w+),\s*"([^"]+)",\s*(-?\d+),\s*(-?\d+)/g)) {
+    const f = FLOATS[m[1]];
+    check(f && f.int && f.lo === +m[3] && f.hi === +m[4] && f.centre === null, `integer range ${m[1]} ${m[2]} [${m[3]}, ${m[4]}]`);
+  }
+  {
+    const sm = par.match(/kDriveSteps\[\] = \{([^}]+)\}/);
+    const steps = sm ? sm[1].split(',').map((x) => parseInt(x, 10)) : [];
+    const lm = par.match(/driveStepChoices\(\) \{\s*static const juce::StringArray c\{([^}]+)\}/);
+    const labels = lm ? [...lm[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+    check(JSON.stringify(steps) === JSON.stringify(DRIVE_STEPS) && JSON.stringify(labels) === JSON.stringify(DRIVE_STEP_LABELS),
+      `Drive to steps and labels equal the plugin's kDriveSteps and driveStepChoices (${steps.join(', ')})`);
+  }
   const header = readFileSync(join(root, 'core/include/qs/engine.h'), 'utf8');
   for (const [k, f] of Object.entries(FLOATS)) {
-    const m = header.match(new RegExp(`real ${k} = ([-0-9.]+);`));
+    const m = header.match(new RegExp(`(?:real|int) ${k} = ([-0-9.]+);`));
     check(m && parseFloat(m[1]) === f.def, `default ${k} = ${f.def} (engine.h ${m && m[1]})`);
   }
   {
@@ -177,13 +209,20 @@ console.log('\n-- presets and ranges vs plugin/Source');
     check(Math.abs(fromNormalised(f, 0.5) - 5) < 1e-12 && Math.abs(toNormalised(f, fromNormalised(f, 0.3)) - 0.3) < 1e-12,
       'skewed slider mapping: depth centre 5 at half travel, round trip exact');
   }
-  check(CHOICES.potential.length === 4 && CHOICES.output.length === 3 && CHOICES.lfoTarget.length === 16 && CHOICES.lfo2Target === CHOICES.lfoTarget,
-    'choice lists (16 LFO targets, both LFOs)');
+  check(CHOICES.potential.length === 4 && CHOICES.output.length === 5 && CHOICES.lfoTarget.length === 18 && CHOICES.lfo2Target === CHOICES.lfoTarget,
+    'choice lists (5 outputs, 18 LFO targets, both LFOs)');
+  {
+    const om = par.match(/outputChoices\(\) \{\s*static const juce::StringArray c\{([^}]+)\}/);
+    const fm = par.match(/probeFollowChoices\(\) \{\s*static const juce::StringArray c\{([^}]+)\}/);
+    const names = (m) => (m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
+    check(JSON.stringify(names(om)) === JSON.stringify(CHOICES.output) && JSON.stringify(names(fm)) === JSON.stringify(CHOICES.probeFollow),
+      `Output and Probe point choices equal the plugin's (${names(om).join(', ')}; ${names(fm).join(', ')})`);
+  }
   {
     const tm = par.match(/lfoTargetChoices\(\) \{[\s\S]*?StringArray c\{([^}]+)\}/);
     const names = [...tm[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
     check(JSON.stringify(names) === JSON.stringify(CHOICES.lfoTarget), `LFO target names equal the plugin's lfoTargetChoices (${names.length})`);
-    check(/kLfoTargetCount = 16/.test(header), 'engine.h has 16 LFO targets');
+    check(/kLfoTargetCount = 18/.test(header), 'engine.h has 18 LFO targets');
     // a target past the first four reaches the engine: an LFO on Gain changes the sound
     const base = { ...applyPreset(DEFAULTS, 0), lfoTarget: 15, lfoRate: Math.fround(6), lfoAmount: Math.fround(0) };
     const dry = renderWasm(base).l, wet = renderWasm({ ...base, lfoAmount: Math.fround(1) }).l;
@@ -194,8 +233,17 @@ console.log('\n-- presets and ranges vs plugin/Source');
     const bw = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Box width')];
     const pp = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Probe pos')];
     const ss = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Scan speed')];
-    check(bw && pp && ss && bw({ potential: 3 }) && !bw({ potential: 0 }) && pp({ mapping: 0 }) && !pp({ mapping: 1 }) && ss({ mapping: 1 }) && !ss({ mapping: 0 }),
-      'LFO targets greyed as the plugin: Box width (barrier box), Probe pos (probe), Scan speed (scan)');
+    const pw = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Probe width')];
+    check(bw && pp && ss && pw && bw({ potential: 3 }) && !bw({ potential: 0 }) && pp({ mapping: 0 }) && !pp({ mapping: 1 }) && ss({ mapping: 1 }) && !ss({ mapping: 0 }) &&
+      pw({ mapping: 0 }) && !pw({ mapping: 1 }) && !(CHOICES.lfoTarget.indexOf('Drive') in TARGET_SHOWN_WHEN),
+      'LFO targets greyed as the plugin: Box width (barrier box), Probe pos and Probe width (probe), Scan speed (scan); Drive always');
+    // an LFO on Drive (target 16) reaches the engine: the Rabi preset breathes differently
+    const rabi = applyPreset(DEFAULTS, PRESETS.findIndex((pr) => pr.name === 'Rabi'));
+    const still = renderWasm({ ...rabi, lfoTarget: 16, lfoRate: Math.fround(4), lfoAmount: Math.fround(0) }).l;
+    const swung = renderWasm({ ...rabi, lfoTarget: 16, lfoRate: Math.fround(4), lfoAmount: Math.fround(0.1) }).l;
+    let dd = 0;
+    for (let i = 0; i < still.length; ++i) dd = Math.max(dd, Math.abs(still[i] - swung[i]));
+    check(dd > 0.01, `an LFO on Drive (target 16) reaches the wasm engine (max diff ${dd.toFixed(3)})`);
   }
   {
     // hover help: the web text is the plugin's, and every control has some
@@ -211,10 +259,27 @@ console.log('\n-- presets and ranges vs plugin/Source');
     const missing = GROUPS.flatMap(([, ids]) => ids).filter((k) => !helpFor(k));
     check(missing.length === 0, `every control has hover help ${missing.length ? JSON.stringify(missing) : ''}`);
   }
+  {
+    // which knobs each mode shows: SHOWN_WHEN against the plugin editor's shownFor, every mode
+    const ed = readFileSync(join(root, 'plugin/Source/PluginEditor.cpp'), 'utf8');
+    const at = ed.indexOf('bool shownFor(');
+    const body = ed.slice(at, ed.indexOf('return true;', at));
+    const rules = {};
+    for (const m of body.matchAll(/if \(([^)]*)\) return ([^;]+);/g)) {
+      const fn = new Function('potential', 'mapping', 'output', `return ${m[2].replace(/(!|=)=/g, '$1==')};`);
+      for (const k of m[1].matchAll(/qsp::id::(\w+)/g)) rules[k[1]] = fn;
+    }
+    let same = JSON.stringify(Object.keys(rules).sort()) === JSON.stringify(Object.keys(SHOWN_WHEN).sort());
+    for (let potential = 0; potential < 4; ++potential)
+      for (let mapping = 0; mapping < 2; ++mapping)
+        for (let output = 0; output < 5; ++output)
+          for (const [k, fn] of Object.entries(rules)) same &&= !!SHOWN_WHEN[k] && fn(potential, mapping, output) === SHOWN_WHEN[k]({ potential, mapping, output });
+    check(same, `SHOWN_WHEN equals the plugin editor's shownFor in all 40 modes (${Object.keys(rules).join(', ')})`);
+  }
   check(/lfo2Target = LfoTarget::Shift/.test(header) && DEFAULTS.lfo2Target === 2 && /lfoTarget = LfoTarget::Depth/.test(header) && DEFAULTS.lfoTarget === 0 &&
     /bool lfoSync = false/.test(header) && /bool lfo2Sync = false/.test(header) && DEFAULTS.lfoSync === 0 && DEFAULTS.lfo2Sync === 0, 'enum and bool defaults match engine.h');
 
-  check(PRESETS.length === 4 && PRESETS.every((pr) => pr.physicsOnly), 'four presets, all physics-only (no Whoa)');
+  check(PRESETS.length === 8 && PRESETS.every((pr) => pr.physicsOnly), 'eight presets, all physics-only (no Whoa)');
   {
     const tweaked = { ...applyPreset(DEFAULTS, 3), lfoAmount: Math.fround(0.6), gain: Math.fround(0.9), attack: Math.fround(1) };
     const r = resetPreset(3);
@@ -243,6 +308,24 @@ console.log('\n-- presets and ranges vs plugin/Source');
     const v1 = decodeParams('#v=1&packetWidth=0.707');
     const harmonic = resetPreset(0);
     check(PARAM_FIELDS.every((k) => v1[k] === harmonic[k]), 'a version 1 link still opens as made (against the engine defaults)');
+    // the new parameters: a round trip, and a link made before they existed
+    const fresh = { ...applyPreset(resetPreset(-1), 6), barriers: 6, driveAmount: Math.fround(0.13), driveStep: -2, probeFollow: 1,
+      probeWidth: Math.fround(2.5), output: 4, lfoTarget: 17, lfo2Target: 16 };
+    const flink = encodeParams(fresh);
+    const fback = decodeParams('#' + flink);
+    const fbad = PARAM_FIELDS.filter((k) => Math.abs(fback[k] - fresh[k]) > 1e-6 * Math.max(1, Math.abs(fresh[k])));
+    check(fbad.length === 0 && /(^|&)driveStep=-2(&|$)/.test(flink) && /(^|&)barriers=6(&|$)/.test(flink),
+      `link round trip with Barriers, Drive, Drive to, Probe point, Probe width, Direction and the new LFO targets (${flink}) ${fbad.length ? JSON.stringify(fbad) : ''}`);
+    const newKeys = ['barriers', 'driveAmount', 'driveStep', 'probeFollow', 'probeWidth'];
+    const old2 = decodeParams('#v=2&depth=3&output=2'), old1 = decodeParams('#v=1&depth=3');
+    check(newKeys.every((k) => old2[k] === START[k] && old1[k] === roundParam(k, DEFAULTS[k])) &&
+      old2.barriers === 1 && old2.driveAmount === 0 && old2.driveStep === 1 && old2.probeFollow === 0 && old2.probeWidth === 0,
+      'a link made before the new parameters opens with them at their defaults (no barriers added, no drive, a fixed point probe)');
+    const hostile = decodeParams('#v=2&barriers=3.6&driveStep=0&probeFollow=7&probeWidth=99&output=9');
+    const steps = [5, -7, 2.4, -1.6].map((v) => decodeParams(`#v=2&driveStep=${v}`).driveStep);
+    check(hostile.barriers === 4 && hostile.driveStep === 1 && hostile.probeFollow === 1 && hostile.probeWidth === Math.fround(6) && hostile.output === 4 &&
+      JSON.stringify(steps) === '[3,-3,2,-2]', `new link values are snapped: Barriers to a whole number, Drive to to a step (${steps.join(', ')})`);
+    check(encodeParams(START) === `v=${LINK_VERSION}`, 'the opening settings still encode to no settings at all');
   }
   const hdr = readFileSync(join(root, 'core/include/qs/engine.h'), 'utf8');
   const struct = hdr.slice(hdr.indexOf('struct Params {'), hdr.indexOf('};', hdr.indexOf('struct Params {')));
@@ -506,7 +589,7 @@ console.log('\n-- transposition (note mapping, link keys tk / to)');
   const junk = P.decodeTranspose('#v=1&tk=99&to=x');
   const none = P.decodeTranspose('#v=1&depth=2');
   check(junk.key === 12 && junk.oct === 0 && none.key === 0 && none.oct === 0, 'decodeTranspose clamps junk and defaults to 0');
-  check(!('tk' in backParams) && !('to' in backParams) && packParams(backParams).length === 31, 'tk / to are not engine params (decodeParams drops them; packed params stay 31 doubles)');
+  check(!('tk' in backParams) && !('to' in backParams) && packParams(backParams).length === 36, 'tk / to are not engine params (decodeParams drops them; packed params stay 36 doubles)');
 }
 
 let workletProcessor = null;  // the registered class, for the choir tests in 5c
@@ -613,6 +696,40 @@ console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
   }
   const more = node.port.sent.slice(before).filter((m) => m.type === 'snapshot').length;
   check(more >= 9 && more <= 11, `with the main thread returning buffers, ${more} snapshots in 160 ms of audio (~60/s)`);
+
+  {
+    // The drive pair travels with eRef. A Rabi note started before the pair is known adopts
+    // the first one; the choir's second engine, started later, is given the same pair.
+    const rabi = packParams(applyPreset(DEFAULTS, PRESETS.findIndex((pr) => pr.name === 'Rabi')));
+    const ar = qs.analyse(rabi);
+    const gap = Math.abs(ar.drive[1] - ar.drive[0]);
+    globalThis.currentFrame = 0;
+    const pr = new Processor({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+    for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+    const to = (m) => pr.port.onmessage({ data: m });
+    const gapOf = (h) => { pr.x.qs_snapshot(h, pr.sPtr); return pr.heapS[SNAP.driveGap]; };
+    let q = 0;
+    const runQ = (count) => { for (const end = q + count; q < end; ++q) { globalThis.currentFrame = q * 128; pr.process([], [[new Float32Array(128), new Float32Array(128)]]); } };
+    to({ type: 'params', values: rabi });
+    to({ type: 'eRef', value: ar.eRef });  // no drive yet
+    to({ type: 'choirMix', value: 0.5 });
+    to({ type: 'noteOn', note: 57, velocity: 0.8 });
+    runQ(20);
+    const before = gapOf(pr.h);
+    to({ type: 'eRef', value: ar.eRef, drive: ar.drive });
+    runQ(20);
+    const adopted = gapOf(pr.h);
+    to({ type: 'choirOctave', value: 1 });
+    to({ type: 'choir', on: true });
+    runQ(20);
+    const second = pr.h2Run && pr.h2Note ? gapOf(pr.h2) : -1;
+    check(before === 0 && Math.abs(adopted - gap) < 1e-6 && Math.abs(second - gap) < 1e-6 && ar.drive[2] > 0.5,
+      `worklet: the drive pair travels with eRef; a held note adopts it (gap ${before} -> ${adopted.toFixed(6)}, analysed ${gap.toFixed(6)}) and the choir's second engine runs the same (${second.toFixed(6)})`);
+    to({ type: 'eRef', value: ar.eRef, drive: [NaN, 1, 2] });
+    const junked = pr.drive.every((v) => v === 0);
+    to({ type: 'eRef', value: ar.eRef });
+    check(junked && pr.drive.every((v) => v === 0), 'worklet: an eRef without a drive pair, or with a non-finite one, sends no drive');
+  }
 
   // Live (untimed) taps sent before the engine renders land on one frame. A minimum
   // gate keeps them audible: the release waits until 30 ms after the note started.

@@ -67,6 +67,10 @@ public:
 
     double referenceEnergy() const noexcept { return eRef_.load(std::memory_order_relaxed); }
 
+    // Whether the latest analysis found a level the drive can reach (Drive to): +1 yes,
+    // -1 no (off the spectrum, or forbidden by symmetry), 0 not analysed yet. For the editor.
+    int drivePairState() const noexcept { return drivePair_.load(std::memory_order_relaxed); }
+
     // Voices producing sound, fading ones included. Reads audio-thread state: for the
     // headless render test, which calls it between processBlock() calls on one thread.
     int soundingVoices() const noexcept { return engine_.activeVoices(); }
@@ -76,6 +80,18 @@ public:
 
 private:
     class AnalysisThread;
+
+    // One analysis result for the engine: setReferenceEnergy(eRef) and setDrive(from, to,
+    // dipole). All 0 = not known (pending, or the analysis failed).
+    struct AnalysisOut {
+        double eRef = 0.0, driveFrom = 0.0, driveTo = 0.0, driveDipole = 0.0;
+    };
+    // A pair the drive can use. The engine's own test (qs::Engine::setDrive) scales its
+    // threshold with the grid; this one only has to fall between a forbidden step's dipole
+    // (about 1e-15) and an allowed one's (0.01 and up).
+    static bool drivePairUsable(const AnalysisOut& r) noexcept {
+        return r.driveDipole > 1.0e-5 && std::not_equal_to<double>{}(r.driveFrom, r.driveTo);
+    }
 
     void renderRange(float* left, float* right, int from, int to) noexcept;
     void handleMidi(const juce::MidiMessage& m) noexcept;
@@ -87,9 +103,15 @@ private:
     qs::PolyEngine engine_{qs::kMaxVoices, kGridPoints};
     int polyphony_ = 1;  // last value passed to engine_.setPolyphony (PolyEngine starts mono)
 
-    // Reference energy, written by the analysis thread, read at every block start.
+    // Reference energy, written by the analysis thread, for referenceEnergy(). The audio
+    // thread takes it, with the drive pair, from results_.
     std::atomic<double> eRef_{0.0};  // 0 = engine's classical estimate
     static_assert(std::atomic<double>::is_always_lock_free);
+    std::atomic<int> drivePair_{0};  // drivePairState()
+
+    // Analysis results, analysis thread -> audio thread; analysed_ is the audio thread's copy.
+    std::unique_ptr<qsp::TripleBuffer<AnalysisOut>> results_;
+    AnalysisOut analysed_;
 
     std::unique_ptr<AnalysisThread> analysis_;
 

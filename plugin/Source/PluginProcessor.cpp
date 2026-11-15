@@ -13,13 +13,17 @@
 // listener-driven wake-up, because parameterChanged() can arrive on the audio
 // thread, where signalling an event would take a lock). When the
 // analysis-relevant inputs differ from the last analysed set and have then held
-// still for kDebounceMs, it runs qs::Engine::analyse() and publishes eRef
-// through the processor's std::atomic<double>. The first analysis, at startup,
-// is not debounced.
+// still for kDebounceMs, it runs qs::Engine::analyse() and publishes the result:
+// eRef and the drive's level pair as one set through a triple buffer, which the audio
+// thread reads at every block start, and eRef again through the processor's
+// std::atomic<double> for referenceEnergy(). The first analysis, at startup, is not
+// debounced.
 class SchrodingerAudioProcessor::AnalysisThread final : public juce::Thread {
 public:
-    AnalysisThread(const qsp::ParamReader& reader, std::atomic<double>& eRefOut)
-        : juce::Thread("qs reference energy"), reader_(reader), eRefOut_(eRefOut) {}
+    AnalysisThread(const qsp::ParamReader& reader, std::atomic<double>& eRefOut,
+                   qsp::TripleBuffer<AnalysisOut>& resultsOut, std::atomic<int>& drivePairOut)
+        : juce::Thread("qs reference energy"), reader_(reader), eRefOut_(eRefOut),
+          resultsOut_(resultsOut), drivePairOut_(drivePairOut) {}
 
     ~AnalysisThread() override { stopThread(kStopTimeoutMs); }
 
@@ -54,7 +58,7 @@ private:
             if (!needed) {
                 // Back to the analysed inputs while a 0 was published for a pending
                 // change: that result is current again (web/analysis.js does the same).
-                if (havePending) eRefOut_.store(lastERef_, std::memory_order_relaxed);
+                if (havePending) publish(last_, true);
                 havePending = false;
                 wait(kPollMs);
                 continue;
@@ -66,12 +70,12 @@ private:
                 havePending = true;
                 // The published eRef belongs to other parameters now: until the new
                 // analysis lands, let the engine use its classical estimate.
-                if (!first) eRefOut_.store(0.0, std::memory_order_relaxed);
+                if (!first) publish(AnalysisOut{}, false);
             }
 
             if (first || now - pendingSince >= kDebounceMs) {
-                lastERef_ = analyse(pending);
-                eRefOut_.store(lastERef_, std::memory_order_relaxed);
+                last_ = analyse(pending);
+                publish(last_, true);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     analysed_ = pending;
@@ -85,23 +89,43 @@ private:
         }
     }
 
-    // 0 tells the engine to use its classical estimate.
-    static double analyse(const qs::Params& p) {
+    // eRef 0 tells the engine to use its classical estimate; a pair of zeros, that no
+    // drive pair is known.
+    static AnalysisOut analyse(const qs::Params& p) {
+        AnalysisOut out;
         try {
             const qs::Analysis a = qs::Engine::analyse(p, kGridPoints);
-            if (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) return a.eRef;
+            if (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) out.eRef = a.eRef;
+            if (a.valid && std::isfinite(a.driveFrom) && std::isfinite(a.driveTo) && std::isfinite(a.driveDipole)) {
+                out.driveFrom = a.driveFrom;
+                out.driveTo = a.driveTo;
+                out.driveDipole = a.driveDipole;
+            }
         } catch (const std::exception&) {
         }
-        return 0.0;
+        return out;
+    }
+
+    // Both hand-offs, before the caller records the analysed inputs, so that
+    // waitForAnalysis() returning means the result is visible to the audio thread.
+    // `analysed`: r is an analysis result (false: the zeros published while one is pending).
+    void publish(const AnalysisOut& r, bool analysed) {
+        resultsOut_.writeSlot() = r;
+        resultsOut_.publish();
+        eRefOut_.store(r.eRef, std::memory_order_relaxed);
+        // the editor's "Drive to" dimming keeps its last state while an analysis is pending
+        if (analysed) drivePairOut_.store(drivePairUsable(r) ? 1 : -1, std::memory_order_relaxed);
     }
 
     const qsp::ParamReader& reader_;
     std::atomic<double>& eRefOut_;
+    qsp::TripleBuffer<AnalysisOut>& resultsOut_;
+    std::atomic<int>& drivePairOut_;
 
     mutable std::mutex mutex_;  // analysis thread vs. waitForAnalysis(); never the audio thread
     qs::Params analysed_;
     bool haveAnalysed_ = false;
-    double lastERef_ = 0.0;  // the result published for analysed_ (thread-local to run())
+    AnalysisOut last_;  // the result published for analysed_ (thread-local to run())
 };
 
 //==============================================================================
@@ -109,11 +133,12 @@ SchrodingerAudioProcessor::SchrodingerAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "SchrodingerSynth", qsp::createLayout()),
       reader_(apvts),
+      results_(std::make_unique<qsp::TripleBuffer<AnalysisOut>>()),
       snapshots_(std::make_unique<qsp::TripleBuffer<qs::Snapshot>>()) {
     // A fresh instance starts on the Barrier box preset (a host restoring a saved
     // state overrides it); before the analysis thread starts, so it analyses this.
     applyPreset(presetNames().indexOf("Barrier box"));
-    analysis_ = std::make_unique<AnalysisThread>(reader_, eRef_);
+    analysis_ = std::make_unique<AnalysisThread>(reader_, eRef_, *results_, drivePair_);
     analysis_->startThread();
 }
 
@@ -169,7 +194,9 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
 
     engine_.setParams(reader_.read());
-    engine_.setReferenceEnergy(eRef_.load(std::memory_order_relaxed));
+    if (results_->update()) analysed_ = results_->readSlot();
+    engine_.setReferenceEnergy(analysed_.eRef);
+    engine_.setDrive(analysed_.driveFrom, analysed_.driveTo, analysed_.driveDipole);
 
     float* left = buffer.getWritePointer(0);
     float* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
@@ -279,7 +306,8 @@ bool SchrodingerAudioProcessor::waitForAnalysis(int timeoutMs) {
 
 //==============================================================================
 const juce::StringArray& SchrodingerAudioProcessor::presetNames() {
-    static const juce::StringArray names{"Harmonic", "Square well", "Double well", "Barrier box"};
+    static const juce::StringArray names{"Harmonic", "Square well", "Double well", "Barrier box",
+                                         "Lattice",  "Rabi",        "Tunnel pan",  "Split"};
     return names;
 }
 
@@ -291,12 +319,16 @@ void SchrodingerAudioProcessor::randomize() {
     auto pick = [&](int n) { return static_cast<float>(rng.nextInt(n)); };
     std::map<std::string, float> v{
         // free over the useful part of their ranges
-        {id::potential, pick(4)}, {id::mapping, pick(2)}, {id::output, pick(3)},
+        {id::potential, pick(4)}, {id::mapping, pick(2)}, {id::output, pick(5)},
         {id::mass, logUni(0.1f, 3.0f)}, {id::depth, logUni(0.5f, 30.0f)}, {id::width, uni(0.5f, 12.0f)},
         {id::boxWidth, uni(8.0f, 30.0f)}, {id::anharmonic, rng.nextFloat() < 0.5f ? 0.0f : logUni(0.001f, 0.05f)},
         {id::field, rng.nextFloat() < 0.5f ? 0.0f : uni(-0.5f, 0.5f)}, {id::lean, uni(-1.0f, 1.0f)},
         {id::packetPos, uni(-6.0f, 6.0f)}, {id::momentum, uni(-3.0f, 3.0f)}, {id::packetWidth, uni(0.3f, 2.0f)},
         {id::probePos, uni(-4.0f, 4.0f)}, {id::scanSpeed, logUni(0.5f, 20.0f)},
+        {id::barriers, rng.nextFloat() < 0.5f ? 1.0f : static_cast<float>(2 + rng.nextInt(7))},
+        {id::driveAmount, rng.nextFloat() < 0.7f ? 0.0f : logUni(0.01f, 0.2f)}, {id::driveStep, pick(qsp::kNumDriveSteps)},
+        {id::probeFollow, rng.nextFloat() < 0.3f ? 1.0f : 0.0f},
+        {id::probeWidth, rng.nextFloat() < 0.6f ? 0.0f : uni(0.5f, 3.0f)},
         {id::lfoTarget, pick(qs::kLfoTargetCount)}, {id::lfoAmount, uni(0.0f, 0.6f)},
         {id::lfoRate, logUni(0.05f, 8.0f)}, {id::lfoSync, pick(2)}, {id::lfoRatio, pick(qsp::kNumLfoRatios)},
         {id::lfo2Target, pick(qs::kLfoTargetCount)}, {id::lfo2Amount, uni(0.0f, 0.6f)},
@@ -337,6 +369,11 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
         {id::packetWidth, static_cast<float>(d.packetWidth)},
         {id::probePos, static_cast<float>(d.probePos)},
         {id::scanSpeed, static_cast<float>(d.scanSpeed)},
+        {id::barriers, static_cast<float>(d.barriers)},
+        {id::driveAmount, static_cast<float>(d.driveAmount)},
+        {id::driveStep, static_cast<float>(qsp::driveStepIndex(d.driveStep))},
+        {id::probeFollow, static_cast<float>(d.probeFollow)},
+        {id::probeWidth, static_cast<float>(d.probeWidth)},
     };
     auto choice = [](auto e) { return static_cast<float>(static_cast<int>(e)); };
 
@@ -381,6 +418,53 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
             v[id::mapping] = choice(qs::Mapping::Scan);
             v[id::scanSpeed] = 4.0f;
             v[id::output] = choice(qs::Output::ReIm);
+            break;
+        case 4:  // Lattice: five barriers, so every partial is a cluster of six (one per well)
+            v[id::potential] = choice(qs::Potential::BarrierBox);
+            v[id::mapping] = choice(qs::Mapping::Probe);
+            v[id::output] = choice(qs::Output::ReIm);
+            v[id::barriers] = 5.0f;
+            v[id::depth] = 10.0f;
+            v[id::width] = 0.5f;
+            v[id::boxWidth] = 30.0f;
+            v[id::packetPos] = -7.6f;
+            v[id::momentum] = 2.0f;
+            v[id::packetWidth] = 1.0f;
+            v[id::probePos] = 2.5f;
+            break;
+        case 5:  // Rabi: the drive swings the lowest level into the next (Drive to: 1 up, the default)
+            v[id::potential] = choice(qs::Potential::Harmonic);
+            v[id::mapping] = choice(qs::Mapping::Probe);
+            v[id::output] = choice(qs::Output::ReIm);
+            v[id::anharmonic] = 0.02f;
+            v[id::packetPos] = 0.0f;
+            v[id::momentum] = 0.0f;
+            v[id::packetWidth] = 0.707f;
+            v[id::probePos] = 1.0f;
+            v[id::driveAmount] = 0.05f;
+            break;
+        case 6:  // Tunnel pan: the ears on the two wells, so the tunnelling passes between them
+            v[id::potential] = choice(qs::Potential::DoubleWell);
+            v[id::mapping] = choice(qs::Mapping::Probe);
+            v[id::output] = choice(qs::Output::Position);
+            v[id::depth] = 3.0f;
+            v[id::width] = 4.0f;
+            v[id::packetPos] = -2.0f;
+            v[id::momentum] = 0.0f;
+            v[id::packetWidth] = 0.5f;
+            v[id::probePos] = 2.0f;
+            v[id::probeWidth] = 1.0f;
+            break;
+        case 7:  // Split: what the barrier lets through stays right, what it reflects goes left
+            v[id::potential] = choice(qs::Potential::BarrierBox);
+            v[id::mapping] = choice(qs::Mapping::Scan);
+            v[id::output] = choice(qs::Output::Direction);
+            v[id::depth] = 2.2f;
+            v[id::width] = 0.6f;
+            v[id::packetPos] = -8.0f;
+            v[id::momentum] = 2.0f;
+            v[id::packetWidth] = 1.5f;
+            v[id::scanSpeed] = 4.0f;
             break;
         default:
             return;

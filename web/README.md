@@ -86,7 +86,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   All four settings are remembered in this browser and are not part of the link.
   The choir is off by default: on the default Harmonic preset (Re / Im) the vowels hardly
   differ (power 300-600 Hz over 800-1100 Hz, ee against ah, is 1.0 to 1.2 times, against
-  280 to 9600 times on the other presets), and on all four presets the choir alone
+  280 to 9600 times on Square well, Double well and Barrier box), and on those four presets the choir alone
   (Mix 1) moves by -13 to +15 dB with the vowel and the note, with 14% of samples in the
   output saturation for "ah" at 220 Hz on Harmonic (measured 2026-11-14 at 220 and
   440 Hz). The voice costs about 1% of one core. The second engine
@@ -103,6 +103,12 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   octave and are not limited.
 - LFO 1 and LFO 2: with **Sync** off an LFO runs at Rate in Hz; with it on, at its Ratio
   to the note frequency (x 1/4 to x 8, the plugin's list). The control not in use is dimmed.
+- The controls are the plugin's, with its hover help and its rules for what each mode
+  shows (Barriers only on the Barrier box, Probe point and Probe width only in Probe,
+  Probe point not in Position output). **Drive to** is dimmed while the analysis finds no
+  level the drive can reach. Once audio has started, the plot follows the knobs with no
+  note held: it shows the landscape and, faint and marked `[preview]`, the packet the next
+  note starts from. Before Start audio there is no engine, so the plot waits.
 - The note highway is the page's background: a road from the horizon down to the
   piano, continuing under its see-through keys. A song's notes come down it as snowy
   mountains (3.5 s ahead) and reach their keys as they sound; notes you play grow from
@@ -137,7 +143,7 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 | `src/qs_wasm.cpp` | Flat C API over `qs::Engine` and the `qs::Voice` each engine owns; documents the params, snapshot, analysis and voice-frame layouts |
 | `worklet.js` | AudioWorkletProcessor: the engine and its voice, the choir's second engine an octave away, the choir mix, sample-accurate scheduled note events and voice frames, snapshots at about 60 per second |
 | `analysis-worker.js` | Web Worker with a second wasm instance that runs `analyse()` |
-| `analysis.js` | Debounce of the analysis, as the plugin's analysis thread (publishes 0 while pending) |
+| `analysis.js` | Debounce of the analysis, as the plugin's analysis thread (publishes 0 while pending); the drive's level pair travels to the worklet with each eRef |
 | `main.js` | UI, parameter state, note input, Web MIDI, song player wiring, frame loop |
 | `params.js` | Parameter ranges, defaults, groups and presets (mirrors the plugin) |
 | `qs-api.js` | JS wrapper over `qs.wasm`, used by the worker and the tests |
@@ -158,8 +164,9 @@ node test/node_test.mjs
 ```
 
 It rebuilds `qs.wasm`, builds `test/native_harness.cpp` with g++ from the same
-`engine.cpp`, compares wasm with native sample by sample and `analyse()` by value, checks
-presets and ranges against the plugin's sources, tests the MIDI parser, the scheduler, the
+`engine.cpp`, compares wasm with native sample by sample and `analyse()` by value (the
+drive's level pair included, and the drive running at its gap mid-note), checks
+presets, ranges, choice lists, help and which knobs each mode shows against the plugin's sources, tests the MIDI parser, the scheduler, the
 worklet (under stubbed AudioWorklet globals), the choir (embedded timelines against their
 JSON, the voice in wasm against native, voice frames landing on the sample
 `round(T * sampleRate)`, choir off bit-identical to the engine alone, mix 0 bit-identical

@@ -1,7 +1,10 @@
 // Canvas2D view of one snapshot, drawn as the plugin's WavefunctionView
 // (plugin/Source/PluginEditor.cpp): V filled grey and clipped to vDisplayMax, the
-// probe marker or the scanned band, Re and Im as thin lines about a baseline,
-// |psi|^2 as a thick line rising from it, and the grid ends as axis labels.
+// probe marker (two ears in Position output, each with its listening window, and the
+// packet's mean position when the probe follows it) or the scanned band, Re and Im as
+// thin lines about a baseline, |psi|^2 as a thick line rising from it, and the grid ends
+// as axis labels. With no note sounding, a preview snapshot shows the landscape and the
+// packet the next note starts from, drawn faint.
 import { SNAP, SNAP_HEADER } from './qs-api.js';
 
 // Christmas palette: pine potential, holly-red Re, ribbon-gold Im, snow-white |psi|^2
@@ -17,6 +20,8 @@ const C = {
   baseline: 'rgba(255, 255, 255, 0.12)',
   axis: '#a7b8a4',
 };
+
+const PREVIEW_ALPHA = 0.45;  // as the plugin's WavefunctionView
 
 export class PlotView {
   constructor(canvas) {
@@ -61,7 +66,9 @@ export class PlotView {
     return dpr;
   }
 
-  draw(mapping) {
+  // p: the params (mapping, output, probeFollow pick what the read-out marks show)
+  draw(p) {
+    const mapping = p.mapping;
     const dpr = this.resize();
     const g = this.g;
     const W = this.canvas.width, H = this.canvas.height;
@@ -110,10 +117,25 @@ export class PlotView {
 
     // readout region: the probe point, or the scanned band
     if (mapping === 0) {
-      const px = xToPx(s[SNAP.probeX]);
-      g.strokeStyle = C.probe;
-      g.lineWidth = 1.5;
-      g.beginPath(); g.moveTo(px, top); g.lineTo(px, bottom); g.stroke();
+      const dx = (xMax - xMin) / Math.max(1, n - 1);
+      const ears = s[SNAP.probeX2] !== s[SNAP.probeX] ? [s[SNAP.probeX], s[SNAP.probeX2]] : [s[SNAP.probeX]];
+      for (const ear of ears) {
+        if (s[SNAP.probeWidth] > 0) {  // the window's support: a triangle of half-width dx + width / 2
+          const half = dx + 0.5 * s[SNAP.probeWidth];
+          const x0 = xToPx(ear - half), x1 = xToPx(ear + half);
+          g.fillStyle = C.band;
+          g.fillRect(x0, top, Math.max(1, x1 - x0), ph);
+        }
+        const px = xToPx(ear);
+        g.strokeStyle = C.probe;
+        g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(px, top); g.lineTo(px, bottom); g.stroke();
+      }
+      if (p.probeFollow && p.output !== 3) {  // the packet's mean position, which the probe follows
+        const mx = xToPx(s[SNAP.meanX]);
+        g.fillStyle = C.probe;
+        g.beginPath(); g.moveTo(mx - 5, bottom); g.lineTo(mx + 5, bottom); g.lineTo(mx, bottom - 8); g.closePath(); g.fill();
+      }
     } else {
       const x0 = xToPx(Math.min(s[SNAP.scanLo], s[SNAP.scanHi]));
       const x1 = xToPx(Math.max(s[SNAP.scanLo], s[SNAP.scanHi]));
@@ -146,9 +168,11 @@ export class PlotView {
       g.stroke();
     };
     // with Fade on, the curves follow the envelope: they fade through the release with
-    // the sound (the wavefunction itself keeps its size: the envelope shapes only the output)
+    // the sound (the wavefunction itself keeps its size: the envelope shapes only the output).
+    // A preview has no envelope (it is 0 with no note): drawn at a fixed faint alpha.
     const env = this.snap ? this.snap[SNAP.env] : 1;
-    g.globalAlpha = this.fade ? Math.min(1, Math.max(0, Number.isFinite(env) ? env : 1)) : 1;
+    g.globalAlpha = s[SNAP.preview] ? PREVIEW_ALPHA
+      : this.fade ? Math.min(1, Math.max(0, Number.isFinite(env) ? env : 1)) : 1;
     line(re, amp, ampH, C.re, 1);
     line(im, amp, ampH, C.im, 1);
     line(pr, prob, probH, C.prob, 2.6);
@@ -169,5 +193,7 @@ export class PlotView {
 export function readoutText(s) {
   if (!s) return 'no snapshot yet';
   return `t ${s[SNAP.time].toFixed(2)}   norm ${s[SNAP.norm].toFixed(6)}   E ${s[SNAP.energy].toFixed(4)}   ` +
-    `substeps ${s[SNAP.substeps] | 0}   eRef ${s[SNAP.eRef].toFixed(4)}   ${s[SNAP.active] ? '[sounding]' : '[idle]'}`;
+    `substeps ${s[SNAP.substeps] | 0}   eRef ${s[SNAP.eRef].toFixed(4)}   ` +
+    (s[SNAP.driveGap] > 0 ? `drive gap ${s[SNAP.driveGap].toFixed(4)}   ` : '') +
+    (s[SNAP.active] ? '[sounding]' : s[SNAP.preview] ? '[preview]' : '[idle]');
 }

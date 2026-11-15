@@ -4,6 +4,7 @@
 // here once.
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
+  STEPS, DRIVE_STEPS, DRIVE_STEP_LABELS,
   toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN, TARGET_SHOWN_WHEN,
   TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, START_PRESET, LINK_VERSION,
 } from './params.js';
@@ -26,6 +27,7 @@ const $ = (id) => document.getElementById(id);
 // the engine defaults, rounded to float32 like the plugin's parameter atomics
 let params = { ...START };  // the page opens on the Barrier box (START_PRESET)
 let eRef = 0;
+let drive = [0, 0, 0];  // the drive's level pair, published with eRef: [driveFrom, driveTo, driveDipole]
 let wasmBytes = null;
 let ctx = null, node = null, masterGain = null;
 let startingAudio = null;
@@ -68,7 +70,13 @@ const analysis = new AnalysisScheduler({
   }),
   publish: (value, result) => {
     eRef = value;
-    post({ type: 'eRef', value });
+    // one set with eRef; zeros while an analysis is pending (result null) or when it failed
+    const d = result && result.valid && Array.isArray(result.drive) ? result.drive.map(Number) : null;
+    drive = d && d.length === 3 && d.every(Number.isFinite) ? d : [0, 0, 0];
+    post({ type: 'eRef', value, drive });
+    // "Drive to" is dimmed while the analysis finds no level the drive can reach (off the
+    // spectrum, or forbidden by symmetry); a pending analysis leaves it as it was
+    if (result && !result.error) controls.get('driveStep')?.wrap.classList.toggle('inactive', !(drive[2] > 1e-5 && drive[0] !== drive[1]));
     // the scene's lanes glow at the partials the physics plays: the analysed levels
     highway.setLevels?.(value > 0 && result && result.energy ? { eRef: value, energy: result.energy, population: result.population } : null);
     // the plot's readout line shows the eRef in use; only a failure is reported here
@@ -79,7 +87,8 @@ const analysis = new AnalysisScheduler({
 // ---------------------------------------------------------------- controls
 const controls = new Map();  // key -> { set(value), wrap }
 
-function formatValue(v) {
+function formatValue(v, f) {
+  if (f && f.int) return String(Math.round(v));
   return Math.abs(v) < 10 ? v.toFixed(3) : v.toFixed(2);
 }
 
@@ -147,7 +156,7 @@ function addKnob(fs, key) {
     wrap,
     set: (v, fromSlider = false) => {
       if (!fromSlider) range.value = String(Math.round(toNormalised(f, v) * 1000));
-      num.value = formatValue(v);
+      num.value = formatValue(v, f);
     },
   });
 }
@@ -163,6 +172,7 @@ function buildControls() {
     for (const key of ids) {
       if (key in CHOICES) addChoice(fs, key, CHOICE_NAMES[key], CHOICES[key], (i) => i, (v) => v | 0);
       else if (key in RATIOS) addChoice(fs, key, RATIOS[key].name, LFO_RATIO_LABELS, (i) => LFO_RATIOS[i], ratioIndex);
+      else if (key in STEPS) addChoice(fs, key, STEPS[key].name, DRIVE_STEP_LABELS, (i) => DRIVE_STEPS[i], (v) => Math.max(0, DRIVE_STEPS.indexOf(v)));
       else if (key in BOOLS) addToggle(fs, key);
       else addKnob(fs, key);
     }
@@ -277,7 +287,7 @@ function refreshControls() {
   updateVisibility();
 }
 
-// Hide knobs that do nothing in the current potential or mapping (SHOWN_WHEN).
+// Hide knobs that do nothing in the current potential, mapping or output (SHOWN_WHEN).
 function updateVisibility() {
   for (const [k, shown] of Object.entries(SHOWN_WHEN)) {
     const c = controls.get(k);
@@ -296,7 +306,7 @@ function updateVisibility() {
 function setParam(key, value, { fromSlider = false } = {}) {
   params[key] = roundParam(key, value);
   controls.get(key).set(params[key], fromSlider);
-  if (key === 'potential' || key === 'mapping') updateVisibility();
+  if (key === 'potential' || key === 'mapping' || key === 'output') updateVisibility();
   paramsChanged();
 }
 
@@ -344,7 +354,7 @@ async function startAudio() {
     // without it where there is no AnalyserNode
     try { highway.setAnalyser(node); } catch (err) { console.warn('no spectrum for the scene:', err); }
     node.port.postMessage({ type: 'params', values: packParams(params) });
-    node.port.postMessage({ type: 'eRef', value: eRef });
+    node.port.postMessage({ type: 'eRef', value: eRef, drive });
     sendVowel();
     sendChoirMix();
     sendChoirOctave();
@@ -433,7 +443,7 @@ function frame() {
     $('readout').textContent = readoutText(newest);
   }
   if (plotDirty) {
-    plot.draw(params.mapping);
+    plot.draw(params);
     plotDirty = false;
   }
   landscape.draw();  // at most 30 fps, and only when a snapshot arrived or the viewport or piano moved

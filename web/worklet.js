@@ -5,8 +5,11 @@
 // the wasm bytes in processorOptions.wasmBytes; the module is instantiated here.
 //
 // Messages in (port):
-//   { type: 'params', values: Float64Array(31) }   C field order (src/qs_wasm.cpp)
-//   { type: 'eRef', value }                         0 = engine's classical estimate
+//   { type: 'params', values: Float64Array(36) }   C field order (src/qs_wasm.cpp)
+//   { type: 'eRef', value, drive? }                 0 = engine's classical estimate; drive is
+//                                                   the analysis's [driveFrom, driveTo,
+//                                                   driveDipole], one set with value
+//                                                   (absent or [0, 0, 0] = not known)
 //   { type: 'noteOn', note, velocity, time?, source? }   velocity 0..1
 //   { type: 'noteOff', note, time?, source? }
 //   { type: 'allNotesOff', time?, source? }
@@ -73,7 +76,7 @@
 // scaled by Gain (relative to its default 0.5, at most 1) where frames enter the voice.
 //
 // Octave. In unison the voice shapes a copy of the engine's output. At -1, +1 or +2 it
-// shapes a second engine (h2: same params, and the eRef the held note latched) that plays
+// shapes a second engine (h2: same params, and the eRef and drive pair the held note latched) that plays
 // every note at freq * 2^octave: each qs_note_on, qs_set_pitch and qs_note_off is mirrored
 // to it on the same sample, and the quantum is split at the same frames. Snapshots come
 // from the first engine only. h2 runs only while the choir sounds at an octave other than
@@ -104,14 +107,14 @@
 // for bit, and in between nothing reaches the output's clip. A change of the gains ramps
 // across one quantum. The worklet starts at mix 1, unison (the page sends its own defaults).
 
-// Params and eRef are applied at the start of every quantum, before its events,
+// Params, eRef and the drive pair are applied at the start of every quantum, before its events,
 // as the plugin's processBlock does. Note handling is monophonic, last-note
 // priority, as SchrodingerAudioProcessor::handleMidi (which has no minimum gate).
 
-const SNAP_HEADER = 16;
+const SNAP_HEADER = 24;
 const MAX_GRID = 1024;
 const SNAP_FLOATS = SNAP_HEADER + 4 * MAX_GRID;
-const PARAM_COUNT = 31;  // src/qs_wasm.cpp; checked against qs_param_count() at init
+const PARAM_COUNT = 36;  // src/qs_wasm.cpp; checked against qs_param_count() at init
 const GRID_POINTS = 512;
 const MAX_BLOCK = 128;
 const MAX_SNAPSHOTS_IN_FLIGHT = 4;
@@ -131,6 +134,13 @@ const BAL_MAX = 8;        // the match scales the level ratio by at most this ei
 const BAL_FLOOR = 1e-8;   // a quantum quieter than this mean square (-80 dB) leaves the followers alone
 const KNEE_MIN = 0.5;     // the soft knee never starts lower
 
+// A pair the engine will drive (qs::Engine::setDrive), for mirroring its latch on the second
+// engine. The engine's threshold scales with its grid (1e-6 x its length, 6.5 to 40 x units);
+// this one lies between a forbidden step's dipole (about 1e-15) and an allowed one's (0.01 up).
+function drivePairValid(d) {
+  return d[2] > 1e-5 && d[0] !== d[1];
+}
+
 function midiToHz(note) {
   return 440 * Math.pow(2, (note - 69) / 12);
 }
@@ -143,6 +153,7 @@ class QsProcessor extends AudioWorkletProcessor {
     this.params = null;       // Float64Array(PARAM_COUNT)
     this.paramsDirty = false;
     this.eRef = 0;
+    this.drive = [0, 0, 0];     // the drive pair published with eRef
     this.held = [];
     this.bendMul = 1;           // pitch bend: every note's frequency times this
     // the envelope's level, mirrored from Engine::nextEnv (same segments, advanced once a
@@ -189,6 +200,7 @@ class QsProcessor extends AudioWorkletProcessor {
     this.pN = 0; this.pC = 0;   // slow mean squares of the note and the choir (0: none yet)
     this.bal = 1;               // the note's level over the choir's, clamped to BAL_MAX either way
     this.eNote = 0;             // the eRef the first engine latched for its note (0: its classical estimate)
+    this.dNote = [0, 0, 0];     // the drive pair it latched (zeros: none yet)
     this.h2Run = false;         // the second engine is driven this quantum
     this.h2Note = false;        // it holds a note started since it was driven
     this.h2Mul = 1;             // its pitch factor
@@ -260,9 +272,12 @@ class QsProcessor extends AudioWorkletProcessor {
         this.params = m.values;
         this.paramsDirty = true;
         break;
-      case 'eRef':
+      case 'eRef': {
         this.eRef = +m.value || 0;
+        const d = Array.isArray(m.drive) && m.drive.length === 3 ? m.drive.map((v) => +v) : null;
+        this.drive = d && d.every(Number.isFinite) ? d : [0, 0, 0];
         break;
+      }
       case 'noteOn':
       case 'noteOff':
       case 'allNotesOff':
@@ -347,6 +362,7 @@ class QsProcessor extends AudioWorkletProcessor {
         x.qs_note_on(h, hz, this.noteVel);
         this.envStage = 1; this.env = 0;
         this.eNote = this.eRef > 0 ? this.eRef : 0;  // as Engine::noteOn latches it
+        this.dNote = drivePairValid(this.drive) ? this.drive.slice() : [0, 0, 0];
         this.octCap = this.fitOctave(this.octave);   // a note from idle may take the choir back up
         this.capFor = this.octave;
       } else x.qs_set_pitch(h, hz);  // legato
@@ -584,9 +600,11 @@ class QsProcessor extends AudioWorkletProcessor {
     // the reference the held note latched, so the two stay an exact octave apart even if
     // eRef has moved since (0: the note is on its classical estimate, and so is this one)
     x.qs_set_reference_energy(h2, this.eNote);
+    x.qs_set_drive(h2, this.dNote[0], this.dNote[1], this.dNote[2]);
     this.h2Note = this.held.length > 0;
     if (this.h2Note) x.qs_note_on(h2, midiToHz(this.held[this.held.length - 1]) * this.h2Mul, this.noteVel);
     x.qs_set_reference_energy(h2, this.eRef);  // for the notes that start later (ignored by this one once latched)
+    x.qs_set_drive(h2, this.drive[0], this.drive[1], this.drive[2]);
   }
 
   // The voice shapes the choir's sound in wlPtr/wrPtr[0..n) of the quantum starting at
@@ -731,7 +749,9 @@ class QsProcessor extends AudioWorkletProcessor {
       x.qs_set_params(h, this.pPtr);
     }
     x.qs_set_reference_energy(h, this.eRef);
+    x.qs_set_drive(h, this.drive[0], this.drive[1], this.drive[2]);
     if (this.eNote === 0 && this.eRef > 0 && x.qs_active(h)) this.eNote = this.eRef;  // a note on the classical estimate takes the first one
+    if (!drivePairValid(this.dNote) && drivePairValid(this.drive) && x.qs_active(h)) this.dNote = this.drive.slice();  // and the first drive pair
     // the step budget: a new wanted octave is fitted afresh; otherwise the choir only moves
     // towards unison here (a legato note went up), and back up at a note from idle
     if (this.octave !== this.capFor) { this.capFor = this.octave; this.octCap = this.fitOctave(this.octave); }
@@ -748,6 +768,7 @@ class QsProcessor extends AudioWorkletProcessor {
     else {
       if (this.params) x.qs_set_params(this.h2, this.pPtr);
       x.qs_set_reference_energy(this.h2, this.eRef);
+      x.qs_set_drive(this.h2, this.drive[0], this.drive[1], this.drive[2]);
     }
 
     const start = currentFrame;

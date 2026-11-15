@@ -14,7 +14,7 @@ root="$(cd "$here/.." && pwd)"
 exports=(
   qs_param_count qs_snapshot_header qs_max_grid qs_analysis_count
   qs_malloc qs_free qs_create qs_destroy qs_prepare qs_set_params
-  qs_set_reference_energy qs_note_on qs_note_off qs_set_pitch qs_process
+  qs_set_reference_energy qs_set_drive qs_note_on qs_note_off qs_set_pitch qs_process
   qs_active qs_substeps qs_dt qs_sim_time qs_norm qs_step qs_snapshot qs_analyse
   qs_voice_fields qs_voice_capacity qs_voice_reset qs_voice_prepare qs_voice_enable
   qs_voice_enabled qs_voice_vowel qs_voice_set_vowel qs_voice_set_now qs_voice_schedule
