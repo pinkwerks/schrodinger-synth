@@ -26,6 +26,7 @@ struct Event {
     int note = 0;
     int vel = 0;
     uint32_t tempo = 0;  // microseconds per quarter
+    int rank = 1; // order within a tick: 0 = ends a note begun earlier, 1 = default, 2 = zero-length note's off
 };
 
 struct Reader {
@@ -46,12 +47,15 @@ bool parseMidi(const std::vector<uint8_t>& data, int& tpq, std::vector<Event>& o
         const uint32_t div = r.be(2);
         if (div & 0x8000) { std::fprintf(stderr, "SMPTE time division not supported\n"); return false; }
         tpq = static_cast<int>(div);
+        if (tpq <= 0) { std::fprintf(stderr, "invalid MIDI time division\n"); return false; }
         r.p += hlen - 6;
         int order = 0;
         for (int t = 0; t < ntrk; ++t) {
             if (r.be(4) != 0x4D54726B) return false;  // MTrk
             const size_t end = r.p + r.be(4);
             uint64_t tick = 0;
+            uint64_t lastOn[128];
+            for (auto& t0 : lastOn) t0 = UINT64_MAX;
             uint8_t status = 0;
             while (r.p < end) {
                 tick += r.varlen();
@@ -69,8 +73,16 @@ bool parseMidi(const std::vector<uint8_t>& data, int& tpq, std::vector<Event>& o
                 const int hi = status & 0xF0;
                 if (hi == 0xC0 || hi == 0xD0) continue;  // one data byte
                 const uint8_t d2 = r.u8();
-                if (hi == 0x90 && d2 > 0) out.push_back({tick, order++, 1, d1, d2, 0});
-                else if (hi == 0x80 || hi == 0x90) out.push_back({tick, order++, 0, d1, 0, 0});
+                if (hi == 0x90 && d2 > 0) {
+                    out.push_back({tick, order++, 1, d1, d2, 0, 1});
+                    lastOn[d1 & 0x7F] = tick;
+                } else if (hi == 0x80 || hi == 0x90) {
+                    // An off that ends a note begun on an earlier tick goes before any on at
+                    // this tick, so a note re-struck as the previous one ends is not cut off;
+                    // a zero-length note keeps on-then-off (web/midi.js does the same).
+                    const int rank = lastOn[d1 & 0x7F] == tick ? 2 : 0;
+                    out.push_back({tick, order++, 0, d1, 0, 0, rank});
+                }
             }
             r.p = end;
         }
@@ -78,7 +90,9 @@ bool parseMidi(const std::vector<uint8_t>& data, int& tpq, std::vector<Event>& o
         return false;
     }
     std::stable_sort(out.begin(), out.end(), [](const Event& a, const Event& b) {
-        return a.tick != b.tick ? a.tick < b.tick : a.order < b.order;
+        if (a.tick != b.tick) return a.tick < b.tick;
+        if (a.rank != b.rank) return a.rank < b.rank;
+        return a.order < b.order;
     });
     return true;
 }

@@ -52,6 +52,9 @@ private:
             }
 
             if (!needed) {
+                // Back to the analysed inputs while a 0 was published for a pending
+                // change: that result is current again (web/analysis.js does the same).
+                if (havePending) eRefOut_.store(lastERef_, std::memory_order_relaxed);
                 havePending = false;
                 wait(kPollMs);
                 continue;
@@ -67,7 +70,8 @@ private:
             }
 
             if (first || now - pendingSince >= kDebounceMs) {
-                eRefOut_.store(analyse(pending), std::memory_order_relaxed);
+                lastERef_ = analyse(pending);
+                eRefOut_.store(lastERef_, std::memory_order_relaxed);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     analysed_ = pending;
@@ -97,6 +101,7 @@ private:
     mutable std::mutex mutex_;  // analysis thread vs. waitForAnalysis(); never the audio thread
     qs::Params analysed_;
     bool haveAnalysed_ = false;
+    double lastERef_ = 0.0;  // the result published for analysed_ (thread-local to run())
 };
 
 //==============================================================================
