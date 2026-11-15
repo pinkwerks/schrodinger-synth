@@ -2,12 +2,16 @@
 //
 //   qs_render <preset> <out.wav> [key=value ...]
 //
-// presets: harmonic | square | double | barrier
+// presets: harmonic | square | double | barrier | lattice | rabi | tunnel | split
 // keys: note (MIDI, default 45 = 110 Hz), hold (s, 2), tail (s, 1), mapping (probe|scan),
-//       output (reim|prob|mono), lfo and lfo2 (depth|width|shift|tilt), lforate, lfoamount,
-//       lfo2rate, lfo2amount, lfosync=<ratio> and lfo2sync=<ratio> (rate = ratio x note), depth, width,
-//       packetpos, momentum, packetwidth, probepos, scanspeed, mass, gain,
-//       stepat (s) + stepdepth: jump `depth` to a new value mid-note (a sudden quench)
+//       output (reim|prob|mono|position|direction), lfo and lfo2 (a target name, see kTargets),
+//       lforate, lfoamount, lfo2rate, lfo2amount, lfosync=<ratio> and lfo2sync=<ratio> (rate =
+//       ratio x note), depth, width, boxwidth, barriers, anharmonic, field, leak, stretch,
+//       packetpos, momentum, packetwidth, probepos, follow (0|1), pwidth (Probe width),
+//       drive (amount), drivestep (+-1..3), scanspeed, mass, gain,
+//       stepat (s) + stepdepth / stepbarriers / steppacketpos / stepfield: jump that parameter
+//       to a new value mid-note (a sudden quench, a live lattice, a push)
+// The drive's level pair and the reference energy come from Engine::analyse.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +39,22 @@ static bool preset(const std::string& name, qs::Params& p) {
         p.potential = qs::Potential::BarrierBox;
         p.depth = 2.2; p.width = 0.6; p.packetPos = -8.0; p.momentum = 2.0; p.packetWidth = 1.5; p.probePos = -5.0;
         p.mapping = qs::Mapping::Scan; p.scanSpeed = 4.0;
+    } else if (name == "lattice") {  // 5 barriers: clusters of 6 close partials per band
+        p.potential = qs::Potential::BarrierBox;
+        p.barriers = 5; p.depth = 10.0; p.width = 0.5; p.boxWidth = 30.0;
+        p.packetPos = -7.6; p.momentum = 2.0; p.packetWidth = 1.0; p.probePos = 2.5;
+    } else if (name == "rabi") {  // the drive swings the ground state into the first level
+        p.potential = qs::Potential::Harmonic;
+        p.anharmonic = 0.02; p.packetPos = 0.0; p.momentum = 0.0; p.packetWidth = 0.707; p.probePos = 1.0;
+        p.driveAmount = 0.05; p.driveStep = 1;
+    } else if (name == "tunnel") {  // Position: the tunnelling double well pans between the ears
+        p.potential = qs::Potential::DoubleWell;
+        p.depth = 3.0; p.width = 4.0; p.packetPos = -2.0; p.momentum = 0.0; p.packetWidth = 0.5;
+        p.output = qs::Output::Position; p.probePos = 2.0; p.probeWidth = 1.0;
+    } else if (name == "split") {  // Direction: the reflection is in the other ear
+        p.potential = qs::Potential::BarrierBox;
+        p.depth = 2.2; p.width = 0.6; p.packetPos = -8.0; p.momentum = 2.0; p.packetWidth = 1.5;
+        p.mapping = qs::Mapping::Scan; p.scanSpeed = 4.0; p.output = qs::Output::Direction;
     } else {
         return false;
     }
@@ -60,14 +80,28 @@ static void writeWav(const char* path, const std::vector<float>& l, const std::v
     std::fclose(f);
 }
 
+// LFO target names, in qs::LfoTarget order
+static const char* const kTargets[] = {"depth", "width", "shift", "tilt", "mass", "box", "anharmonic", "field", "leak",
+                                       "stretch", "probe", "scanspeed", "packetpos", "momentum", "packetwidth", "gain",
+                                       "drive", "pwidth"};
+static_assert(sizeof(kTargets) / sizeof(kTargets[0]) == qs::kLfoTargetCount, "one name per LFO target");
+
+static bool target(const std::string& v, qs::LfoTarget& t) {
+    for (int i = 0; i < qs::kLfoTargetCount; ++i)
+        if (v == kTargets[i]) { t = static_cast<qs::LfoTarget>(i); return true; }
+    return false;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <harmonic|square|double|barrier> <out.wav> [key=value ...]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <harmonic|square|double|barrier|lattice|rabi|tunnel|split> <out.wav> [key=value ...]\n", argv[0]);
         return 2;
     }
     qs::Params p;
     if (!preset(argv[1], p)) { std::fprintf(stderr, "unknown preset %s\n", argv[1]); return 2; }
-    double note = 45, hold = 2.0, tail = 1.0, stepAt = -1.0, stepDepth = 0.0;
+    double note = 45, hold = 2.0, tail = 1.0, stepAt = -1.0;
+    std::string stepKey;
+    double stepValue = 0.0;
     for (int i = 3; i < argc; ++i) {
         std::string kv = argv[i];
         const auto eq = kv.find('=');
@@ -78,9 +112,12 @@ int main(int argc, char** argv) {
         else if (k == "hold") hold = d;
         else if (k == "tail") tail = d;
         else if (k == "mapping") p.mapping = v == "scan" ? qs::Mapping::Scan : qs::Mapping::Probe;
-        else if (k == "output") p.output = v == "prob" ? qs::Output::Prob : v == "mono" ? qs::Output::Mono : qs::Output::ReIm;
-        else if (k == "lfo") p.lfoTarget = v == "width" ? qs::LfoTarget::Width : v == "shift" ? qs::LfoTarget::Shift : v == "tilt" ? qs::LfoTarget::Tilt : qs::LfoTarget::Depth;
-        else if (k == "lfo2") p.lfo2Target = v == "width" ? qs::LfoTarget::Width : v == "shift" ? qs::LfoTarget::Shift : v == "tilt" ? qs::LfoTarget::Tilt : qs::LfoTarget::Depth;
+        else if (k == "output") p.output = v == "prob" ? qs::Output::Prob : v == "mono" ? qs::Output::Mono
+                                         : v == "position" ? qs::Output::Position : v == "direction" ? qs::Output::Direction
+                                         : qs::Output::ReIm;
+        else if (k == "lfo" || k == "lfo2") {
+            if (!target(v, k == "lfo" ? p.lfoTarget : p.lfo2Target)) { std::fprintf(stderr, "unknown LFO target %s\n", v.c_str()); return 2; }
+        }
         else if (k == "lfo2rate") p.lfo2Rate = d;
         else if (k == "lfo2amount") p.lfo2Amount = d;
         else if (k == "lfosync") { p.lfoSync = true; p.lfoRatio = d; }
@@ -89,6 +126,16 @@ int main(int argc, char** argv) {
         else if (k == "lfoamount") p.lfoAmount = d;
         else if (k == "depth") p.depth = d;
         else if (k == "width") p.width = d;
+        else if (k == "boxwidth") p.boxWidth = d;
+        else if (k == "barriers") p.barriers = static_cast<int>(std::lround(d));
+        else if (k == "anharmonic") p.anharmonic = d;
+        else if (k == "field") p.field = d;
+        else if (k == "leak") p.leak = d;
+        else if (k == "stretch") p.lean = d;
+        else if (k == "follow") p.probeFollow = static_cast<int>(std::lround(d));
+        else if (k == "pwidth") p.probeWidth = d;
+        else if (k == "drive") p.driveAmount = d;
+        else if (k == "drivestep") p.driveStep = static_cast<int>(std::lround(d));
         else if (k == "packetpos") p.packetPos = d;
         else if (k == "momentum") p.momentum = d;
         else if (k == "packetwidth") p.packetWidth = d;
@@ -97,7 +144,7 @@ int main(int argc, char** argv) {
         else if (k == "mass") p.mass = d;
         else if (k == "gain") p.gain = d;
         else if (k == "stepat") stepAt = d;
-        else if (k == "stepdepth") stepDepth = d;
+        else if (k == "stepdepth" || k == "stepbarriers" || k == "steppacketpos" || k == "stepfield") { stepKey = k.substr(4); stepValue = d; }
         else { std::fprintf(stderr, "unknown key %s\n", k.c_str()); return 2; }
     }
     const int sr = 48000;
@@ -106,6 +153,7 @@ int main(int argc, char** argv) {
     e.prepare(sr, 256);
     e.setParams(p);
     e.setReferenceEnergy(a.eRef);
+    e.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
     const double freq = 440.0 * std::pow(2.0, (note - 69.0) / 12.0);
     e.noteOn(freq, 1.0f);
     const size_t total = static_cast<size_t>((hold + tail) * sr), holdN = static_cast<size_t>(hold * sr);
@@ -113,13 +161,16 @@ int main(int argc, char** argv) {
     const size_t stepN = stepAt >= 0 ? static_cast<size_t>(stepAt * sr) : total + 1;
     for (size_t k = 0; k < total; k += 256) {
         if (k <= holdN && holdN < k + 256) e.noteOff();
-        if (stepAt >= 0 && k <= stepN && stepN < k + 256) {
+        if (stepAt >= 0 && !stepKey.empty() && k <= stepN && stepN < k + 256) {
             const double before = e.energy();
-            p.depth = stepDepth;
+            if (stepKey == "depth") p.depth = stepValue;
+            else if (stepKey == "barriers") p.barriers = static_cast<int>(std::lround(stepValue));
+            else if (stepKey == "packetpos") p.packetPos = stepValue;
+            else if (stepKey == "field") p.field = stepValue;
             e.setParams(p);
             float a[1], b[1];
             e.process(a, b, 1);  // apply at the next control tick
-            std::printf("  depth step at %.2f s: <H> %.4f -> %.4f\n", stepAt, before, e.energy());
+            std::printf("  %s step at %.2f s: <H> %.4f -> %.4f\n", stepKey.c_str(), stepAt, before, e.energy());
         }
         const int m = static_cast<int>(std::min<size_t>(256, total - k));
         e.process(l.data() + k, r.data() + k, m);
@@ -129,5 +180,7 @@ int main(int argc, char** argv) {
     writeWav(argv[2], l, r, sr);
     std::printf("%s: %.0f Hz, eRef %.5f, eMean %.4f, substeps %d, peak %.3f -> %s\n", argv[1], freq, a.eRef, a.eMean,
                 e.substeps(), peak, argv[2]);
+    if (p.driveAmount > 0.0)
+        std::printf("  drive pair %.5f -> %.5f (gap %.5f), dipole %.4f\n", a.driveFrom, a.driveTo, a.driveTo - a.driveFrom, a.driveDipole);
     return 0;
 }

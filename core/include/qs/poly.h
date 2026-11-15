@@ -94,6 +94,10 @@
 // a fade keeps that voice's cap until then: over the budget, the output depends on where
 // the host's blocks fall.
 //
+// The drive (Params::driveAmount) rebuilds each voice's coefficients at least 16 times per
+// drive cycle (every 7 samples at A4); a rebuild costs about 1.4 solver steps and is not in
+// the budget, which counts solver passes only.
+//
 // Measured 2026-11-14 by the test "poly cost" (Ryzen 9 9955HX3D, plain -O3, harmonic
 // preset, % of one core, per-voice stepping -> fused, best of 3 runs of the test):
 //   Probe A2, 8 voices (1 step each)             84% -> 39%
@@ -102,6 +106,7 @@
 //   Probe C5..E7 chord, 8 voices (want 2..6, get 1..2)  126% -> 59%    uncapped 368% -> 178%
 //   Probe C7, 8 voices (want 6, get 1..2)       125% -> 58%    uncapped 496% -> 235%
 //   Probe A4, 8 voices, absorber on (leak 0.2)  125% -> 65%
+//   Probe A4, 8 voices, drive 0.1               151% -> 84%
 //   Scan, 8 voices                             10.3% -> 9.7%
 #pragma once
 
@@ -133,6 +138,7 @@ public:
 
     void setParams(const Params& p);      // RT. Shared by every voice, forwarded as is
     void setReferenceEnergy(real eRef);   // RT. Forwarded; each voice latches it at its own noteOn
+    void setDrive(real eFrom, real eTo, real dipole);  // RT. Forwarded; each voice latches it likewise
     void setPolyphony(int voices);        // RT. 1 = mono, 2..maxVoices() = poly (clamped)
 
     void noteOn(int key, real freqHz, float velocity);  // RT
@@ -143,7 +149,9 @@ public:
     void process(float* left, float* right, int numSamples);  // RT, overwrites
 
     // RT. The most recently started voice that is still sounding, otherwise the last
-    // one started. serial counts snapshot() calls on this PolyEngine.
+    // one started, as silent: its frozen state, or the idle preview (Snapshot::preview) when
+    // the landscape has changed since it started. serial counts snapshot() calls on this
+    // PolyEngine.
     void snapshot(Snapshot& out) const;
 
     int activeVoices() const;  // RT. Voices producing sound, fading ones included

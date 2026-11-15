@@ -52,8 +52,9 @@ and regenerate its data with `uv run python python/reference_cn.py`.
 build-core/core/qs_render double out/double.wav note=48 hold=4 lfo=depth lforate=0.3 lfoamount=0.6
 ```
 
-Presets: `harmonic`, `square`, `double`, `barrier`. Keys are listed at the top of
-`tools/qs_render.cpp`. `uv run python tools/spectrograms.py <folder>` plots every WAV in a folder.
+Presets: `harmonic`, `square`, `double`, `barrier`, `lattice`, `rabi`, `tunnel`, `split`. Keys are
+listed at the top of `tools/qs_render.cpp`. `uv run python tools/spectrograms.py <folder>` plots every
+WAV in a folder.
 
 ## How the sound is made
 
@@ -72,6 +73,27 @@ Presets: `harmonic`, `square`, `double`, `barrier`. Keys are listed at the top o
 - **Pitch**: the note sets the time scale, so intervals track the keyboard, but the
   loudest partial is often not the played note: Re/Im of the harmonic well sits an
   octave down (levels at (n+1/2)w), and the square well's partials follow n^2.
+- **Barrier lattice**: Barriers 2 to 8 in the barrier box make N + 1 equal wells, so the
+  levels gather into bands of N + 1 with gaps between them, as in a small crystal. In Probe
+  each partial becomes a cluster of close partials that beat, a physical chorus whose detune
+  is the tunnelling splitting: deeper or wider barriers tighten it, and Depth, Width, Box
+  width and the count itself move the bands on a held note. The note's reference energy is
+  then the spacing between bands.
+- **Drive**: a field A sin(wt) x tuned to the gap between the packet's main level and the
+  level Drive to away from it (at the frequency the solver evolves them at), so the
+  probability swings between the two levels (Rabi oscillation) and the tone breathes, about
+  amount x f / 4 times a second in Probe. The field is capped at Tilt's full field
+  (eMean / half the grid), which binds above amount 0.06 on the `rabi` preset (3.3 Hz at A3).
+  A step of 2 between levels of the same symmetry has no dipole and does nothing.
+- **Stereo from the physics**: Position puts two ears at -/+ Probe pos (Probe) or pans the
+  scanned band left to right (Scan), so a tunnelling double well passes the sound between
+  the ears; Direction sends the left-moving part of the wave to the left ear and the
+  right-moving part to the right, so a reflection swaps ears.
+- **Listening**: Follow packet puts the probe at the packet's smoothed mean position plus
+  Probe pos; Probe width reads a window tuned to the packet's own ripple instead of a point,
+  keeping the level while partials whose wavenumber is far from the packet's fade.
+- **Idle**: with no note held, the snapshot shows the landscape and starting packet that a
+  note started now would have, so the plot follows the knobs.
 
 The solver is unitary, so a note never decays on its own: the ADSR shapes the output.
 

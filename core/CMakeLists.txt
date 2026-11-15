@@ -4,6 +4,7 @@ set_target_properties(qs_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(qs_core PRIVATE -Wall -Wextra)
 
 add_executable(qs_tests tests/tests.cpp)
+target_include_directories(qs_tests PRIVATE src)  # physics.h: the lattice tests build H themselves
 target_link_libraries(qs_tests PRIVATE qs_core)
 
 add_executable(qs_render ../tools/qs_render.cpp)

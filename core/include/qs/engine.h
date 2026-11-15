@@ -31,8 +31,10 @@ using cplx = std::complex<double>;
 //   Harmonic   [-20, 20]                V = 0.5 m x^2               (omega = 1)
 //   SquareWell [-(w/2+3), w/2+3]        walls of height `depth` at +-w/2, edge 0.15
 //   DoubleWell [-L/2, L/2], L = max(20, 2w+12)   V = depth ((x/a)^2 - 1)^2, a = w/2
-//   BarrierBox [-(b/2+1), b/2+1]        walls (height 40) at +-b/2, b = boxWidth, barrier of height
-//                                       `depth`, width w, smoothed edges 0.08
+//   BarrierBox [-(b/2+1), b/2+1]        walls (height 40) at +-b/2, b = boxWidth; N = barriers equal
+//                                       barriers of height `depth`, width w, smoothed edges 0.08,
+//                                       centred at (k - (N-1)/2) a, a = (b + w)/(N + 1), so the N + 1
+//                                       wells between the walls are all (b - N w)/(N + 1) long
 // The grid is rebuilt at noteOn only. Modulation (below) moves V on the existing grid.
 enum class Potential : int { Harmonic = 0, SquareWell = 1, DoubleWell = 2, BarrierBox = 3 };
 
@@ -43,9 +45,21 @@ enum class Mapping : int {
 };
 
 enum class Output : int {
-    ReIm = 0,  // L = Re psi, R = Im psi
-    Prob = 1,  // L = R = |psi|^2 (DC-blocked)
-    Mono = 2,  // L = R = Re psi
+    ReIm = 0,       // L = Re psi, R = Im psi
+    Prob = 1,       // L = R = |psi|^2 (DC-blocked)
+    Mono = 2,       // L = R = Re psi
+    // Stereo from where the particle is. Probe: L = Re psi at -d, R = Re psi at +d,
+    // d = max(|probePos + LFO|, dx), two ears fixed about x = 0 (Follow packet does not move
+    // them). Scan: the band is panned across the stereo field with equal-power weights,
+    // L = cos(pi s/2) Re psi and R = sin(pi s/2) Re psi at fraction s of the band.
+    Position = 3,
+    // Stereo from where it is going: L = Re of the left-moving part of psi, R = Re of the
+    // right-moving part. Scan: an exact split of each cycle's spectrum by the sign of the
+    // wavenumber. Probe: a local plane-wave split from psi and its central difference at the
+    // probe, with the wavenumber sqrt(2 m |E - V|) the packet has there; exact for one plane
+    // wave, a component of wavenumber k' leaks about |k' - k| / 2k into the other ear, and a
+    // standing wave or an evanescent tail sounds in both.
+    Direction = 4,
 };
 
 // Two LFOs can move any continuous parameter while a note sounds; with s = amount *
@@ -67,8 +81,10 @@ enum class LfoTarget : int {
     Momentum = 13,    // the state gets a momentum kick of the change in 3 s
     PacketWidth = 14, // the state is stretched by the change in (1 + 0.5 s)
     Gain = 15,        // gain * (1 + s), at least 0
+    DriveAmount = 16, // driveAmount + 0.5 s, within 0..1
+    ProbeWidth = 17,  // probeWidth + 3 s, within 0..6
 };
-constexpr int kLfoTargetCount = 16;
+constexpr int kLfoTargetCount = 18;
 
 // All fields are in simulation units. The plugin owns ranges, skew and presets.
 struct Params {
@@ -123,6 +139,21 @@ struct Params {
                              // 2^lean times its width (twice as wide at +1, half at -1), so the
                              // levels close up or spread at once and the tone moves. Field tilts.
                              // Web params index 30 (the ID stays "lean" for saved states and links).
+
+    // Web params indices 31-35. The defaults leave every sound exactly as without them.
+    int barriers = 1;        // BarrierBox: 1..8 equal barriers (see Potential); the levels gather
+                             // into bands of N + 1, one per well. Live on a held note, like Depth.
+    real driveAmount = 0.0;  // 0..1: a dipole drive A sin(omega t) x tuned to the gap between the
+                             // packet's main level and the level driveStep away (setDrive), so the
+                             // population swings between the two (Rabi oscillation) at
+                             // Omega = driveAmount x 0.25 x eRef, A capped at Tilt's full field
+    int driveStep = 1;       // +-1..3: the drive's target level, counted from the main level
+    int probeFollow = 0;     // Probe: 1 = the read point is the packet's smoothed mean position
+                             // <x> (two one-poles of 8 ms) plus probePos; not in Position output
+    real probeWidth = 0.0;   // 0..6 (x): Probe reads a window instead of a point, a triangle of
+                             // half-width dx + w/2 carrying the packet's local wavelength there, so
+                             // a plane wave of that wavelength keeps its level; 0 = a point
+                             // (linear interpolation between the two nearest grid points)
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static
@@ -137,6 +168,11 @@ struct Analysis {
     int levels = 0;                        // number of entries below
     std::array<real, 64> energy{};         // most populated levels, by population
     std::array<real, 64> population{};
+    // The drive's pair for setDrive(): the main level (the most populated; among levels
+    // within 2% of that population, the lowest) and the level driveStep above or below it,
+    // with |<to|x|from>| in x units. All 0 when that level is off the spectrum; the dipole
+    // is about 0 when parity forbids the step (a symmetric potential and an even step).
+    real driveFrom = 0, driveTo = 0, driveDipole = 0;
 };
 
 // Most solver steps one voice takes per audio sample (Probe) or per hop (Scan): its CPU
@@ -162,6 +198,14 @@ struct Snapshot {
     real eRef = 1;               // reference energy in use
     bool active = false;         // sounding or releasing
     std::uint64_t serial = 0;
+    real probeX2 = 0;            // Position (Probe): the left ear (probeX is the right); else probeX
+    real probeWidth = 0;         // the listening window in use (Probe), 0 = a point
+    real meanX = 0;              // <x> of the state shown
+    real driveGap = 0;           // |driveTo - driveFrom| of the drive in use, 0 = no drive
+    // While no note sounds and a parameter that shapes the landscape has changed since the
+    // last note started: the grid, V, scan band and probe that a note started now would
+    // have, and its starting packet (re, im, prob at t = 0). active is false.
+    bool preview = false;
 };
 
 class Engine {
@@ -176,21 +220,35 @@ public:
     // Not real-time: builds the grid, V and packet for `p` and finds the levels
     // the packet populates (tridiagonal eigenvalues + inverse iteration). Run it
     // off the audio thread whenever a parameter other than probePos, scanSpeed,
-    // LFO, gain or envelope changes, and pass eRef to setReferenceEnergy().
+    // LFO, gain, envelope, driveAmount, probeFollow or probeWidth changes; pass eRef to
+    // setReferenceEnergy() and driveFrom, driveTo, driveDipole to setDrive().
     static Analysis analyse(const Params& p, int gridPoints = 512);
 
-    void setParams(const Params& p);         // RT. depth/width/mass apply live (a quench)
+    void setParams(const Params& p);         // RT. depth/width/mass/barriers apply live (a quench)
     // RT. 0 = not known yet. Latched at noteOn: a held note keeps its pitch scale
     // while the potential moves; only a note that started without one (on the
     // classical estimate) adopts the first non-zero value that arrives.
     void setReferenceEnergy(real eRef);
+    // RT. The drive's levels from Analysis (driveFrom, driveTo, driveDipole); (0, 0, 0) = not
+    // known yet. Latched at noteOn like the reference energy: a held note keeps its pair (moving
+    // the potential under it detunes the drive: the swing gets faster and shallower), and a note
+    // that started without a valid pair (dipole > 1e-6 x grid length, eFrom != eTo) adopts the
+    // first valid one. The drive runs at the gap the solver evolves the pair at, so a capped or
+    // re-gauged note stays on resonance.
+    void setDrive(real eFrom, real eTo, real dipole);
     void noteOn(real freqHz, float velocity);  // RT. rebuilds grid + packet, sets pitch
     void noteOff();                            // RT. starts the release
     void setPitch(real freqHz);                // RT. new pitch without re-initialising
 
     void process(float* left, float* right, int numSamples);  // RT, overwrites
 
-    void snapshot(Snapshot& out) const;  // RT
+    // RT. While idle with the landscape changed since the last noteOn (Snapshot::preview),
+    // the same as previewSnapshot(); otherwise the state, frozen after the note ends.
+    void snapshot(Snapshot& out) const;
+    // RT. The grid, V (no LFO, no drive), starting packet at t = 0, vDisplayMax, scan band and
+    // probe point a note started now would have; preview = true, active = false. It recomputes
+    // only when those inputs change, into buffers allocated by the constructor.
+    void previewSnapshot(Snapshot& out) const;
 
     // Diagnostics and test hooks (RT, except psi(), which copies into a buffer it
     // allocates on first use).
@@ -232,6 +290,9 @@ private:
     // clamped to 1..kMaxSubsteps (the default, no cap). It applies at once: a lower cap
     // lowers substeps() and lengthens dt, as a note above kMaxSubsteps does.
     void setMaxSubsteps(int cap);
+    // The landscape changed since this voice's last noteOn (Snapshot::preview), for PolyEngine's
+    // snapshot of a voice that is no longer processed.
+    bool previewWanted() const;
 
     struct Impl;
     Impl* impl_;

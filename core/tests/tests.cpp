@@ -6,11 +6,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
+#include <string>
 #include <vector>
 
+#include "physics.h"
 #include "qs/engine.h"
 #include "qs/poly.h"
 #include "qs/voice.h"
@@ -39,6 +43,13 @@ static int gFailures = 0;
     } while (0)
 
 static double relErr(double a, double b) { return std::abs(a - b) / std::max(1e-300, std::abs(b)); }
+static constexpr double kPiTest = 3.14159265358979323846;
+static double maxDiff(const std::vector<float>& a, const std::vector<float>& b, int n) {
+    double d = 0;
+    for (int k = 0; k < n; ++k) d = std::max(d, double(std::abs(a[k] - b[k])));
+    return d;
+}
+static double midiHzTest(int key) { return 440.0 * std::pow(2.0, (key - 69) / 12.0); }
 
 static qs::Params paramsFor(const ref::Case& c) {
     qs::Params p;
@@ -46,6 +57,27 @@ static qs::Params paramsFor(const ref::Case& c) {
     p.mass = c.mass;
     p.depth = c.depth;
     p.width = c.width;
+    p.packetPos = c.packetPos;
+    p.momentum = c.momentum;
+    p.packetWidth = c.packetWidth;
+    p.attack = 0.002;
+    p.decay = 0.1;
+    p.sustain = 1.0;
+    p.release = 0.1;
+    p.gain = 0.5;
+    return p;
+}
+
+static qs::Params paramsForX(const ref::CaseX& c) {
+    qs::Params p;
+    p.potential = c.potential;
+    p.mass = c.mass;
+    p.depth = c.depth;
+    p.width = c.width;
+    p.boxWidth = c.boxWidth;
+    p.anharmonic = c.anharmonic;
+    p.barriers = c.barriers;
+    p.driveStep = c.driveStep;
     p.packetPos = c.packetPos;
     p.momentum = c.momentum;
     p.packetWidth = c.packetWidth;
@@ -68,6 +100,304 @@ static double dftMag(const std::vector<float>& x, double f, double sr) {
         im -= x[k] * win * std::sin(w * k);
     }
     return std::hypot(re, im);
+}
+
+// ---- golden: settings that use none of the barrier lattice (Barriers 1), the drive
+// (amount 0), the Position and Direction outputs, Follow packet, Probe width (0) or the
+// idle preview are pinned bit for bit: their output (FNV-1a 64 over the raw float32
+// samples), Snapshot fields and Analysis results equal kGolden. Each of those features
+// is off through a branch on its own parameter, so these bits may never move. The
+// constants hold for the default x86-64 -O3 build without FMA contraction, linked
+// against glibc's libm: contracting to FMA, or another libm (exp, sin, cos and tanh
+// round differently), changes the last bits. The test is skipped under __FMA__; read a
+// mismatch on another platform against the libm first.
+struct Fnv {
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    void bytes(const void* p, size_t n) {
+        const auto* b = static_cast<const unsigned char*>(p);
+        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 0x100000001b3ull; }
+    }
+    void f32(float v) { bytes(&v, sizeof v); }
+    void f64(double v) { bytes(&v, sizeof v); }
+    void i32(int v) { bytes(&v, sizeof v); }
+};
+
+struct GoldenEntry { const char* name; std::uint64_t hash; };
+static const GoldenEntry kGolden[] = {
+    {"harmonic probe reim 110", 0xbe2da81e9840a431ull},
+    {"harmonic probe reim 880", 0x5b00e22d3cfca23eull},
+    {"harmonic probe prob 110", 0xde26769325282a35ull},
+    {"harmonic probe prob 880", 0x2a51b7f6286f3e7dull},
+    {"harmonic probe mono 110", 0xef7ebe8fbc6af2e5ull},
+    {"harmonic probe mono 880", 0xfae91724bab8a7b1ull},
+    {"harmonic scan reim 110", 0x94f553451469fd6full},
+    {"harmonic scan reim 880", 0x7d4e0a5b98424c74ull},
+    {"harmonic scan prob 110", 0xf772b4d26d4459edull},
+    {"harmonic scan prob 880", 0xbdd66a919e8b725dull},
+    {"harmonic scan mono 110", 0x22c6525650c9784dull},
+    {"harmonic scan mono 880", 0xab046823d445d991ull},
+    {"square probe reim 110", 0x885d97e8af3db363ull},
+    {"square probe reim 880", 0xe9115c3309edb1ceull},
+    {"square probe prob 110", 0xb5e7273a294dc461ull},
+    {"square probe prob 880", 0x23346acd03380c61ull},
+    {"square probe mono 110", 0xc275bf4df6f381ddull},
+    {"square probe mono 880", 0x131b6d7b393df685ull},
+    {"square scan reim 110", 0x02d8f7ff78802965ull},
+    {"square scan reim 880", 0x6f467f551ace6dc4ull},
+    {"square scan prob 110", 0xe2498db1158ab4edull},
+    {"square scan prob 880", 0x14e76edc9ad18359ull},
+    {"square scan mono 110", 0xfedcf8680fa7b21dull},
+    {"square scan mono 880", 0x33a94166c6a4e5f1ull},
+    {"double probe reim 110", 0x082dcba13e3907e7ull},
+    {"double probe reim 880", 0x7717cdee3d526304ull},
+    {"double probe prob 110", 0x66ad523c38f2b59dull},
+    {"double probe prob 880", 0xa6ba617f4bbfac75ull},
+    {"double probe mono 110", 0x47ec1be7a7f3fb31ull},
+    {"double probe mono 880", 0x19a8d4d355fe9f01ull},
+    {"double scan reim 110", 0x5ba095e4b73204c5ull},
+    {"double scan reim 880", 0x258c36af725702beull},
+    {"double scan prob 110", 0x6d8a3a473d1c7241ull},
+    {"double scan prob 880", 0x7faacdedb4cf4489ull},
+    {"double scan mono 110", 0xe811e20f4789d235ull},
+    {"double scan mono 880", 0x31cebbeb5f84a4a5ull},
+    {"barrier probe reim 110", 0x6c337b3895fe1e0aull},
+    {"barrier probe reim 880", 0xa852b0c9155263c8ull},
+    {"barrier probe prob 110", 0x87d0b6756108d2a9ull},
+    {"barrier probe prob 880", 0xf577c21210dbdd05ull},
+    {"barrier probe mono 110", 0xf80a60b15b23539dull},
+    {"barrier probe mono 880", 0x47d7b1035b0a3c7dull},
+    {"barrier scan reim 110", 0x6f5cac3658674919ull},
+    {"barrier scan reim 880", 0xd552d3ea513d7d35ull},
+    {"barrier scan prob 110", 0xd3db774dd44480b5ull},
+    {"barrier scan prob 880", 0xe600d7c91586caa9ull},
+    {"barrier scan mono 110", 0x9ae88e411f5890e9ull},
+    {"barrier scan mono 880", 0x0053eb090d4b83b5ull},
+    {"lfo sync depth 4/3 + tilt probe", 0xb4be6e65d15b1186ull},
+    {"lfo sync depth 4/3 + tilt scan", 0x60ed2641044b873dull},
+    {"packet lfos probe", 0xb16c2dd344fd69bdull},
+    {"packet lfos scan", 0xdeeb8c8e92c52eb2ull},
+    {"box + probe lfos probe", 0x949dd6db35eb5df7ull},
+    {"box + probe lfos scan", 0xd6f21f93b9406c4cull},
+    {"square leak 0.5 probe", 0xecd1d114fde2d030ull},
+    {"poly chord probe", 0xfbd18e73447b06b5ull},
+    {"poly chord scan", 0xd4910e36eeaae85dull},
+    {"snapshot harmonic probe", 0x6084f7bc52987e88ull},
+    {"snapshot harmonic scan", 0x9d98fb85fb95c74dull},
+    {"snapshot square probe", 0x971fe55201b5ec83ull},
+    {"snapshot square scan", 0xcac4a7c2c0b36f91ull},
+    {"snapshot double probe", 0x50d6264ffff36231ull},
+    {"snapshot double scan", 0xbc9323e796af9d09ull},
+    {"snapshot barrier probe", 0xec2b4530c86546daull},
+    {"snapshot barrier scan", 0x94ef69ebb4e17283ull},
+    {"analysis harmonic", 0x9001d37d635124beull},
+    {"analysis square", 0xec300089b1b98db6ull},
+    {"analysis double", 0xd8557d7cc4ea8fb3ull},
+    {"analysis barrier", 0x0682e088cdcb1c56ull},
+};
+
+static void goldenSnapshot(Fnv& h, const qs::Snapshot& s) {
+    h.i32(s.n);
+    h.f64(s.xMin); h.f64(s.xMax);
+    for (int j = 0; j < s.n; ++j) { h.f32(s.re[j]); h.f32(s.im[j]); h.f32(s.prob[j]); h.f32(s.v[j]); }
+    h.f64(s.vDisplayMax); h.f64(s.time); h.f64(s.norm); h.f64(s.energy);
+    h.f64(s.probeX); h.f64(s.scanLo); h.f64(s.scanHi);
+    h.i32(s.substeps); h.f64(s.eRef); h.i32(s.active ? 1 : 0);
+}
+
+// 0.5 s of one note, noteOff at 0.3 s; blocks cycle through `blocks`.
+static std::uint64_t goldenRender(qs::Engine& e, const std::vector<int>& blocks) {
+    Fnv h;
+    const int total = 24000, off = 14400;
+    std::vector<float> l(512), r(512);
+    for (int k = 0, b = 0; k < total; ++b) {
+        int m = std::min(blocks[b % blocks.size()], total - k);
+        if (k < off && k + m > off) m = off - k;
+        if (k == off) e.noteOff();
+        e.process(l.data(), r.data(), m);
+        for (int j = 0; j < m; ++j) { h.f32(l[j]); h.f32(r[j]); }
+        k += m;
+    }
+    return h.h;
+}
+
+static std::vector<GoldenEntry> goldenCompute(std::vector<std::string>& names) {
+    std::vector<GoldenEntry> out;
+    auto add = [&](const std::string& name, std::uint64_t hash) {
+        names.push_back(name);
+        out.push_back({nullptr, hash});
+    };
+    const std::vector<int> b256{256}, odd{37, 256, 1, 511, 128, 64};
+    const char* mapName[2] = {"probe", "scan"};
+    const char* outName[3] = {"reim", "prob", "mono"};
+    for (const auto& c : ref::kCases) {
+        for (int m = 0; m < 2; ++m) {
+            for (int o = 0; o < 3; ++o) {
+                for (double note : {110.0, 880.0}) {
+                    auto p = paramsFor(c);
+                    p.mapping = static_cast<qs::Mapping>(m);
+                    p.output = static_cast<qs::Output>(o);
+                    qs::Engine e;
+                    e.prepare(48000.0, 512);
+                    e.setParams(p);
+                    e.setReferenceEnergy(c.eRef);
+                    e.noteOn(note, 1.0f);
+                    add(std::string(c.name) + " " + mapName[m] + " " + outName[o] + " " + std::to_string(int(note)),
+                        goldenRender(e, b256));
+                }
+            }
+        }
+    }
+    // both LFOs, one synced: depth at 4/3 x the note plus a slow tilt (web/test/node_test.mjs),
+    // in uneven blocks
+    for (int m = 0; m < 2; ++m) {
+        auto p = paramsFor(ref::kCases[0]);
+        p.mapping = static_cast<qs::Mapping>(m);
+        p.lfoTarget = qs::LfoTarget::Depth;
+        p.lfoAmount = 0.3;
+        p.lfoSync = true;
+        p.lfoRatio = 4.0 / 3.0;
+        p.lfo2Target = qs::LfoTarget::Tilt;
+        p.lfo2Rate = 0.5;
+        p.lfo2Amount = 0.4;
+        qs::Engine e;
+        e.prepare(48000.0, 512);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        e.noteOn(110.0, 0.8f);
+        add(std::string("lfo sync depth 4/3 + tilt ") + mapName[m], goldenRender(e, odd));
+    }
+    // packet LFOs (re-gauging), a box-width and probe LFO, a draining leak
+    for (int m = 0; m < 2; ++m) {
+        auto p = paramsFor(ref::kCases[0]);
+        p.mapping = static_cast<qs::Mapping>(m);
+        p.lfoTarget = qs::LfoTarget::PacketPos;
+        p.lfoAmount = 0.3;
+        p.lfoRate = 3.0;
+        p.lfo2Target = qs::LfoTarget::Momentum;
+        p.lfo2Amount = 0.2;
+        p.lfo2Rate = 0.7;
+        qs::Engine e;
+        e.prepare(48000.0, 512);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        e.noteOn(220.0, 1.0f);
+        add(std::string("packet lfos ") + mapName[m], goldenRender(e, odd));
+    }
+    for (int m = 0; m < 2; ++m) {
+        auto p = paramsFor(ref::kCases[3]);
+        p.mapping = static_cast<qs::Mapping>(m);
+        p.lfoTarget = qs::LfoTarget::BoxWidth;
+        p.lfoAmount = 0.4;
+        p.lfoRate = 2.0;
+        p.lfo2Target = qs::LfoTarget::ProbePos;
+        p.lfo2Amount = 0.5;
+        p.lfo2Rate = 1.5;
+        qs::Engine e;
+        e.prepare(48000.0, 512);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[3].eRef);
+        e.noteOn(220.0, 1.0f);
+        add(std::string("box + probe lfos ") + mapName[m], goldenRender(e, b256));
+    }
+    {
+        auto p = paramsFor(ref::kCases[1]);
+        p.depth = 1.0;
+        p.momentum = 2.0;
+        p.leak = 0.5;
+        qs::Engine e;
+        e.prepare(48000.0, 512);
+        e.setParams(p);
+        e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+        e.noteOn(220.0, 1.0f);
+        add("square leak 0.5 probe", goldenRender(e, odd));
+    }
+    // a 4-note chord on the fused path
+    for (int m = 0; m < 2; ++m) {
+        auto p = paramsFor(ref::kCases[0]);
+        p.mapping = static_cast<qs::Mapping>(m);
+        qs::PolyEngine pe;
+        pe.prepare(48000.0, 256);
+        pe.setPolyphony(8);
+        pe.setParams(p);
+        pe.setReferenceEnergy(ref::kCases[0].eRef);
+        for (int k : {45, 52, 57, 64}) pe.noteOn(k, 440.0 * std::pow(2.0, (k - 69) / 12.0), 1.0f);
+        Fnv h;
+        std::vector<float> l(256), r(256);
+        for (int b = 0; b < 24000 / 256; ++b) {
+            if (b == 56) pe.allNotesOff();
+            pe.process(l.data(), r.data(), 256);
+            for (int j = 0; j < 256; ++j) { h.f32(l[j]); h.f32(r[j]); }
+        }
+        auto* s = new qs::Snapshot;
+        pe.snapshot(*s);
+        goldenSnapshot(h, *s);
+        delete s;
+        add(std::string("poly chord ") + mapName[m], h.h);
+    }
+    // the Snapshot during a note (0.2 s) and after it has ended (frozen)
+    for (const auto& c : ref::kCases) {
+        for (int m = 0; m < 2; ++m) {
+            auto p = paramsFor(c);
+            p.mapping = static_cast<qs::Mapping>(m);
+            qs::Engine e;
+            e.prepare(48000.0, 256);
+            e.setParams(p);
+            e.setReferenceEnergy(c.eRef);
+            e.noteOn(220.0, 1.0f);
+            auto* s = new qs::Snapshot;
+            std::vector<float> l(256), r(256);
+            for (int k = 0; k < 9600; k += 240) e.process(l.data(), r.data(), 240);
+            Fnv h;
+            e.snapshot(*s);
+            goldenSnapshot(h, *s);
+            e.noteOff();
+            for (int k = 0; k < 9600; k += 240) e.process(l.data(), r.data(), 240);
+            e.snapshot(*s);
+            goldenSnapshot(h, *s);
+            delete s;
+            add(std::string("snapshot ") + c.name + " " + mapName[m], h.h);
+        }
+    }
+    for (const auto& c : ref::kCases) {
+        const auto a = qs::Engine::analyse(paramsFor(c));
+        Fnv h;
+        h.i32(a.valid ? 1 : 0);
+        h.f64(a.eMean); h.f64(a.eSpread); h.f64(a.eRef); h.f64(a.eClassical);
+        h.i32(a.levels);
+        for (int k = 0; k < a.levels; ++k) { h.f64(a.energy[k]); h.f64(a.population[k]); }
+        add(std::string("analysis ") + c.name, h.h);
+    }
+    return out;
+}
+
+static void testGolden() {
+    std::printf("golden: settings without the lattice, drive, stereo outputs, follow, window or preview, bit for bit\n");
+#ifdef __FMA__
+    std::printf("  skipped: this build contracts to FMA, so the last bits differ by design\n");
+    return;
+#else
+    std::vector<std::string> names;
+    const auto got = goldenCompute(names);
+    const size_t want = sizeof(kGolden) / sizeof(kGolden[0]);
+    if (want == 0) {
+        std::printf("  no constants yet; paste these into kGolden:\n");
+        for (size_t i = 0; i < got.size(); ++i)
+            std::printf("    {\"%s\", 0x%016llxull},\n", names[i].c_str(), static_cast<unsigned long long>(got[i].hash));
+        CHECK(false, "kGolden is empty");
+        return;
+    }
+    int bad = 0;
+    for (size_t i = 0; i < got.size() && i < want; ++i) {
+        if (names[i] != kGolden[i].name || got[i].hash != kGolden[i].hash) {
+            ++bad;
+            std::printf("  differs: %s (0x%016llx, want 0x%016llx for %s)\n", names[i].c_str(),
+                        static_cast<unsigned long long>(got[i].hash), static_cast<unsigned long long>(kGolden[i].hash),
+                        kGolden[i].name);
+        }
+    }
+    std::printf("  %zu scenarios, %d differ\n", got.size(), bad);
+    CHECK(got.size() == want && bad == 0, "%d of %zu golden scenarios differ (%zu expected)", bad, got.size(), want);
+#endif
 }
 
 static void testAnalysis() {
@@ -102,6 +432,825 @@ static void testSolverParity() {
         }
         std::printf("  %-8s max |q - q_ref| = %.3g\n", c.name, worst);
         CHECK(worst < 1e-9, "%s state differs by %.3g", c.name, worst);
+    }
+}
+
+// The barrier lattice and the drive's level pair against reference_cn.py (kExtraCases):
+// analysis (the lattice's eRef by the band rule), the pair and its dipole, and the
+// Crank-Nicolson state in the lattice and the anharmonic well.
+static void testExtraCases() {
+    std::printf("lattice and drive pair vs reference_cn.py (kExtraCases)\n");
+    for (const auto& c : ref::kExtraCases) {
+        const auto p = paramsForX(c);
+        const auto a = qs::Engine::analyse(p);
+        std::printf("  %-8s eRef %.6f (ref %.6f)  eMean %.6f  eSpread %.6f  drive %.6f -> %.6f (ref %.6f -> %.6f), dipole %.6f (ref %.6f)\n",
+                    c.name, a.eRef, c.eRef, a.eMean, a.eSpread, a.driveFrom, a.driveTo, c.driveFrom, c.driveTo, a.driveDipole,
+                    c.driveDipole);
+        CHECK(relErr(a.eMean, c.eMean) < 1e-9, "%s eMean %.12g vs %.12g", c.name, a.eMean, c.eMean);
+        CHECK(relErr(a.eSpread, c.eSpread) < 1e-9, "%s eSpread %.12g vs %.12g", c.name, a.eSpread, c.eSpread);
+        CHECK(relErr(a.eClassical, c.eClassical) < 1e-9, "%s eClassical", c.name);
+        CHECK(relErr(a.eRef, c.eRef) < 1e-6, "%s eRef %.12g vs %.12g", c.name, a.eRef, c.eRef);
+        CHECK(relErr(a.driveFrom, c.driveFrom) < 1e-9 && relErr(a.driveTo, c.driveTo) < 1e-9, "%s drive pair %.12g -> %.12g vs %.12g -> %.12g",
+              c.name, a.driveFrom, a.driveTo, c.driveFrom, c.driveTo);
+        CHECK(relErr(a.driveDipole, c.driveDipole) < 1e-6, "%s dipole %.12g vs %.12g", c.name, a.driveDipole, c.driveDipole);
+        qs::Engine e;
+        e.prepare(48000.0, 512);
+        e.setParams(p);
+        e.setReferenceEnergy(c.eRef);
+        e.noteOn(220.0, 1.0f);
+        CHECK(relErr(e.dt(), c.dt) < 1e-12, "%s dt %.17g vs %.17g", c.name, e.dt(), c.dt);
+        for (int s = 0; s < c.steps; ++s) e.stepOnce();
+        const qs::cplx* q = e.psi();
+        double worst = 0.0;
+        for (int k = 0; k < 7; ++k) worst = std::max(worst, std::abs(q[ref::kProbeIdx[k]] - qs::cplx(c.qr[k], c.qi[k])));
+        std::printf("  %-8s max |q - q_ref| after %d steps = %.3g\n", c.name, c.steps, worst);
+        CHECK(worst < 1e-9, "%s state differs by %.3g", c.name, worst);
+    }
+}
+
+// ---- barrier lattice
+// H of the engine's grid for p (static potential), as diagonal + constant off-diagonal.
+struct GridH {
+    std::vector<double> diag;
+    double off = 0;
+};
+static GridH gridH(const qs::Params& p, int n = 512) {
+    GridH h;
+    const double dx = qs::gridExtent(p) / n, inv = 1.0 / (p.mass * dx * dx);
+    h.diag.resize(n);
+    for (int j = 0; j < n; ++j) h.diag[j] = inv + qs::potentialAt(p, (j - n / 2) * dx, p.depth, p.width, 1.0);
+    h.off = -0.5 * inv;
+    return h;
+}
+// Sturm count: eigenvalues of H below E (negative pivots of LDL^T of H - E).
+static int levelsBelow(const GridH& h, double e) {
+    int count = 0;
+    double d = 1.0;
+    for (size_t j = 0; j < h.diag.size(); ++j) {
+        d = (h.diag[j] - e) - (j > 0 ? h.off * h.off / d : 0.0);
+        if (d == 0.0) d = -1e-300;
+        count += d < 0.0;
+    }
+    return count;
+}
+// The k-th eigenvalue (from 0), by bisection on the count, inside [lo, hi].
+static double levelAt(const GridH& h, int k, double lo, double hi) {
+    for (int it = 0; it < 80; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        (levelsBelow(h, mid) > k ? hi : lo) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+// Kronig-Penney: allowed bands of a periodic array of square barriers V0 (width w, period a)
+// below emax, where |cos k1 l cosh kw + (kappa^2 - k1^2) / (2 k1 kappa) sin k1 l sinh kw| <= 1.
+static std::vector<std::pair<double, double>> kpBands(double a, double w, double v0, double emax) {
+    const double l = a - w;
+    auto rhs = [&](double e) {
+        const double k1 = std::sqrt(2.0 * e), kap = std::sqrt(2.0 * (v0 - e));
+        return std::cos(k1 * l) * std::cosh(kap * w) + (kap * kap - k1 * k1) / (2.0 * k1 * kap) * std::sin(k1 * l) * std::sinh(kap * w);
+    };
+    auto allowed = [&](double e) { return std::abs(rhs(e)) <= 1.0; };
+    std::vector<std::pair<double, double>> bands;
+    const int steps = 40000;
+    double start = -1.0;
+    bool prev = allowed(1e-6);
+    if (prev) start = 1e-6;
+    for (int i = 1; i <= steps; ++i) {
+        const double e1 = 1e-6 + (emax - 1e-6) * i / steps, e0 = 1e-6 + (emax - 1e-6) * (i - 1) / steps;
+        const bool now = allowed(e1);
+        if (now != prev) {
+            double lo = e0, hi = e1;
+            for (int it = 0; it < 60; ++it) {
+                const double mid = 0.5 * (lo + hi);
+                (allowed(mid) == prev ? lo : hi) = mid;
+            }
+            const double edge = 0.5 * (lo + hi);
+            if (now) start = edge;
+            else bands.push_back({start, edge});
+        }
+        prev = now;
+    }
+    if (prev) bands.push_back({start, emax});
+    return bands;
+}
+
+// N barriers make N + 1 equal wells: between the gaps of the matching infinite crystal
+// (Kronig-Penney) the lattice has exactly N + 1 levels, and each band's levels centre on the
+// crystal's band. Deeper barriers tunnel less, so the bands narrow.
+static void testLatticeBands() {
+    std::printf("barrier lattice: levels per Kronig-Penney band, band centres, narrowing with depth\n");
+    struct L { int n; double depth, w, b; };
+    for (const L& c : {L{5, 10.0, 0.5, 30.0}, L{4, 8.0, 0.8, 30.0}, L{8, 12.0, 0.4, 30.0}, L{3, 10.0, 0.5, 20.0}}) {
+        qs::Params p;
+        p.potential = qs::Potential::BarrierBox;
+        p.barriers = c.n;
+        p.depth = c.depth;
+        p.width = c.w;
+        p.boxWidth = c.b;
+        const GridH h = gridH(p);
+        const double a = (c.b + c.w) / (c.n + 1);
+        const auto bands = kpBands(a, c.w, c.depth, 0.6 * c.depth);
+        std::vector<double> mids{0.0};
+        for (size_t i = 1; i < bands.size(); ++i) mids.push_back(0.5 * (bands[i - 1].second + bands[i].first));
+        bool counts = bands.size() >= 3;
+        double worstCentre = 0.0;
+        std::printf("  N %d, depth %.0f, width %.1f, box %.0f: levels per band", c.n, c.depth, c.w, c.b);
+        for (size_t i = 0; i + 1 < bands.size(); ++i) {
+            const int below = levelsBelow(h, mids[i]), upto = levelsBelow(h, mids[i + 1]);
+            std::printf(" %d", upto - below);
+            counts = counts && upto - below == c.n + 1;
+            if (i < 3 && upto - below == c.n + 1) {
+                double sum = 0.0;
+                for (int k = below; k < upto; ++k) sum += levelAt(h, k, mids[i], mids[i + 1]);
+                const double centre = 0.5 * (bands[i].first + bands[i].second);
+                const double gap = bands[i + 1].first - bands[i].second;
+                worstCentre = std::max(worstCentre, std::abs(sum / (c.n + 1) - centre) / gap);
+            }
+        }
+        std::printf(" (want %d each); band centroid off the crystal's by at most %.3f of the next gap\n", c.n + 1, worstCentre);
+        CHECK(counts, "N %d depth %.0f: a band region does not hold N + 1 levels", c.n, c.depth);
+        CHECK(worstCentre < 0.1, "N %d depth %.0f: a band's levels sit %.3f gaps off the crystal's band", c.n, c.depth, worstCentre);
+    }
+    // A band's N + 1 levels: N - 1 from the bulk of the crystal, whose spread is the tunnelling
+    // band width, and a near-degenerate pair from the two end wells (a hard wall confines more
+    // than a barrier), just above them. The bulk narrows fast with depth, the whole cluster less.
+    double bulk[2], whole[2];
+    for (int k = 0; k < 2; ++k) {
+        qs::Params p;
+        p.potential = qs::Potential::BarrierBox;
+        p.barriers = 5;
+        p.depth = k == 0 ? 8.0 : 16.0;
+        p.width = 0.5;
+        const GridH h = gridH(p);
+        const auto bands = kpBands(30.5 / 6, 0.5, p.depth, 0.6 * p.depth);
+        const double lo = 0.5 * (bands[0].second + bands[1].first), hi = 0.5 * (bands[1].second + bands[2].first);
+        const int first = levelsBelow(h, lo);
+        bulk[k] = levelAt(h, first + 3, lo, hi) - levelAt(h, first, lo, hi);
+        whole[k] = levelAt(h, first + 5, lo, hi) - levelAt(h, first, lo, hi);
+    }
+    std::printf("  second band of 5 barriers, depth 8 -> 16: bulk levels' spread %.4f -> %.4f (x %.2f), all 6 levels "
+                "%.4f -> %.4f (x %.2f)\n", bulk[0], bulk[1], bulk[1] / bulk[0], whole[0], whole[1], whole[1] / whole[0]);
+    CHECK(bulk[1] < 0.5 * bulk[0], "deeper barriers did not narrow the band (%.4f -> %.4f)", bulk[0], bulk[1]);
+    CHECK(whole[1] < whole[0], "deeper barriers did not tighten the cluster (%.4f -> %.4f)", whole[0], whole[1]);
+}
+
+// The barrier count moves live on a held note, like Depth: the potential is rebuilt with the
+// new lattice, the state stays unitary, and nothing allocates.
+static void testLatticeLive() {
+    std::printf("barrier lattice: Barriers 1 -> 5 on a held note\n");
+    auto p = paramsFor(ref::kCases[3]);
+    qs::Engine e;
+    e.prepare(48000.0, 256);
+    e.setParams(p);
+    e.setReferenceEnergy(ref::kCases[3].eRef);
+    e.noteOn(220.0, 1.0f);
+    auto* snap = new qs::Snapshot;
+    std::vector<float> l(256), r(256);
+    gAllocs = 0;
+    gArmed = true;
+    for (int b = 0; b < 20; ++b) e.process(l.data(), r.data(), 256);
+    p.barriers = 5;
+    e.setParams(p);
+    for (int b = 0; b < 20; ++b) e.process(l.data(), r.data(), 256);
+    e.snapshot(*snap);
+    gArmed = false;
+    const long allocs = gAllocs.load();
+    const double a = (p.boxWidth + p.width) / 6.0;
+    int bumps = 0;
+    double between = 0.0;
+    for (int k = 0; k < 5; ++k) {
+        auto vAt = [&](double x) {
+            const int j = static_cast<int>(std::lround((x - snap->xMin) / ((snap->xMax - snap->xMin) / (snap->n - 1))));
+            return double(snap->v[j]);
+        };
+        bumps += vAt((k - 2) * a) > 0.9 * p.depth;
+        between = std::max(between, vAt((k - 1.5) * a));
+    }
+    const double e0 = e.energy();
+    for (int s = 0; s < 20000; ++s) e.stepOnce();
+    std::printf("  snapshot V: %d of 5 barriers above 0.9 depth, largest V between them %.3g; after 20000 more steps "
+                "norm-1 = %.2e, energy drift %.2e; %ld allocations\n", bumps, between, e.norm() - 1.0, relErr(e.energy(), e0), allocs);
+    CHECK(bumps == 5 && between < 0.1 * p.depth, "the snapshot does not show the 5-barrier lattice");
+    CHECK(std::abs(e.norm() - 1.0) < 1e-9 && relErr(e.energy(), e0) < 1e-9, "the lattice is not unitary on a held note");
+    CHECK(allocs == 0, "%ld allocations changing the barrier count", allocs);
+    delete snap;
+}
+
+// ---- level-to-level drive (Rabi)
+static qs::Params rabiPreset() {
+    qs::Params p;
+    p.potential = qs::Potential::Harmonic;
+    p.anharmonic = 0.02;
+    p.packetPos = 0.0;
+    p.momentum = 0.0;
+    p.packetWidth = 0.707;
+    p.probePos = 1.0;
+    p.driveAmount = 0.05;
+    p.driveStep = 1;
+    p.attack = 0.002;
+    p.decay = 0.1;
+    p.sustain = 1.0;
+    p.release = 0.1;
+    p.gain = 0.5;
+    return p;
+}
+
+struct RabiRun { double firstMax = 0, swing = 0, omega = 0; };
+// A3, the drive on: <H0> per 32 samples over `seconds`; the first maximum's sim time and
+// the swing (max - min) over the first two cycles of the expected Rabi period.
+static RabiRun rabiRun(const qs::Params& p, const qs::Analysis& a, double toShift, double seconds) {
+    qs::Engine e;
+    e.prepare(48000.0, 256);
+    e.setParams(p);
+    e.setReferenceEnergy(a.eRef);
+    e.setDrive(a.driveFrom, a.driveTo + toShift, a.driveDipole);
+    e.noteOn(220.0, 1.0f);
+    std::vector<float> l(32), r(32);
+    RabiRun out;
+    double lo = 1e300, hi = -1e300, best = -1e300;
+    bool rising = true;
+    const int blocks = static_cast<int>(seconds * 48000 / 32);
+    for (int b = 0; b < blocks; ++b) {
+        e.process(l.data(), r.data(), 32);
+        const double en = e.energy();
+        lo = std::min(lo, en);
+        hi = std::max(hi, en);
+        if (rising && en > best) { best = en; out.firstMax = e.simTime(); }
+        else if (rising && en < best - 0.25 * (best - lo) && best - lo > 1e-3) rising = false;
+    }
+    out.swing = hi - lo;
+    return out;
+}
+
+static void testRabi() {
+    std::printf("drive: Rabi oscillation between two levels (anharmonic well, A3)\n");
+    auto p = rabiPreset();
+    const auto a = qs::Engine::analyse(p);
+    const double gap = a.driveTo - a.driveFrom;
+    double mainPop = 0.0;
+    for (int k = 0; k < a.levels; ++k) if (a.energy[k] == a.driveFrom) mainPop = a.population[k];
+    const double omega = 0.05 * 0.25 * a.eRef;
+    const auto r1 = rabiRun(p, a, 0.0, 0.5);
+    std::printf("  pair %.4f -> %.4f (gap %.4f, dipole %.4f), main population %.4f; first <H> maximum at t = %.1f "
+                "(pi / Omega = %.1f), swing %.4f = %.3f x gap x P(main)\n", a.driveFrom, a.driveTo, gap, a.driveDipole, mainPop,
+                r1.firstMax, kPiTest / omega, r1.swing, r1.swing / (gap * mainPop));
+    CHECK(std::abs(r1.firstMax * omega / kPiTest - 1.0) < 0.05, "first maximum at %.1f, not pi / Omega = %.1f", r1.firstMax, kPiTest / omega);
+    CHECK(std::abs(r1.swing / (gap * mainPop) - 1.0) < 0.10, "swing %.4f, not the gap x P(main) %.4f", r1.swing, gap * mainPop);
+    // Omega is linear in the amount until the field reaches the cap (Tilt's field at full
+    // amount, eMean / half grid): on this preset, from amount 0.06 on
+    const double cap = std::max(a.eMean, 1e-3) / (0.5 * 511 * 40.0 / 512);
+    auto p2 = p;
+    p2.driveAmount = 0.025;
+    const auto r2 = rabiRun(p2, a, 0.0, 1.0);
+    std::printf("  amount 0.025: first maximum at t = %.1f (%.3f x amount 0.05's)\n", r2.firstMax, r2.firstMax / r1.firstMax);
+    CHECK(std::abs(r2.firstMax / r1.firstMax - 2.0) < 0.1, "halving the amount did not double the Rabi period");
+    p2.driveAmount = 0.10;
+    const auto r4 = rabiRun(p2, a, 0.0, 0.3);
+    const double capped = kPiTest / (cap * a.driveDipole);
+    std::printf("  amount 0.10: the field is capped at %.4f; first maximum at t = %.1f (pi / (cap x dipole) = %.1f)\n", cap,
+                r4.firstMax, capped);
+    CHECK(std::abs(r4.firstMax / capped - 1.0) < 0.05, "amount 0.10 did not run at the capped field");
+    // detuned below the gap (above it, 3 Omega lands on the 1 -> 2 gap of this ladder, 1.10):
+    // the two-level swing is Omega^2 / (Omega^2 + delta^2) = 0.1 of the gap
+    const auto r3 = rabiRun(p, a, -3.0 * omega, 0.5);
+    std::printf("  detuned by -3 Omega: swing %.4f = %.3f x gap (two-level theory 0.100)\n", r3.swing, r3.swing / gap);
+    CHECK(r3.swing < 0.2 * gap, "a detuned drive still swings %.3f of the gap", r3.swing / gap);
+    // where the cap binds, per preset: amount = cap x dipole / (0.25 eRef)
+    std::printf("  amount where the field cap binds:");
+    auto capAmount = [](const qs::Params& q) {
+        const auto an = qs::Engine::analyse(q);
+        const double c = std::max(an.eMean, 1e-3) / (0.5 * 511 * qs::gridExtent(q) / 512);
+        return an.driveDipole > 0 ? c * an.driveDipole / (0.25 * an.eRef) : 0.0;
+    };
+    for (const auto& c : ref::kCases) std::printf(" %s %.3f,", c.name, capAmount(paramsFor(c)));
+    for (const auto& c : ref::kExtraCases) std::printf(" %s %.3f,", c.name, capAmount(paramsForX(c)));
+    std::printf(" Rabi preset %.3f\n", capAmount(p));
+    {
+        auto q = p;
+        q.driveStep = 2;
+        const auto a2 = qs::Engine::analyse(q);
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(q);
+        e.setReferenceEnergy(a2.eRef);
+        e.setDrive(a2.driveFrom, a2.driveTo, a2.driveDipole);
+        e.noteOn(220.0, 1.0f);
+        const double e0 = e.energy();
+        std::vector<float> l(256), r(256);
+        double worst = 0.0;
+        for (int b = 0; b < 48000 / 256 / 2; ++b) {
+            e.process(l.data(), r.data(), 256);
+            worst = std::max(worst, std::abs(e.energy() - e0));
+        }
+        std::printf("  step +2 on the symmetric well: dipole %.2e, energy drift %.2e\n", a2.driveDipole, worst);
+        CHECK(worst < 1e-6, "a parity-forbidden step moved the energy by %.3g", worst);
+    }
+    {   // latching, as setReferenceEnergy
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        auto* s = new qs::Snapshot;
+        std::vector<float> l(64), r(64);
+        e.setParams(p);
+        e.setReferenceEnergy(a.eRef);
+        e.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
+        e.noteOn(220.0, 1.0f);
+        e.setDrive(a.driveFrom, a.driveTo + 0.5, a.driveDipole);
+        e.process(l.data(), r.data(), 64);
+        e.snapshot(*s);
+        const double held = s->driveGap;
+        e.noteOff();
+        e.setDrive(0.0, 0.0, 0.0);
+        e.noteOn(220.0, 1.0f);
+        e.process(l.data(), r.data(), 64);
+        e.snapshot(*s);
+        const double unknown = s->driveGap;
+        e.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
+        e.setDrive(a.driveFrom, a.driveTo + 0.5, a.driveDipole);
+        e.process(l.data(), r.data(), 64);
+        e.snapshot(*s);
+        const double adopted = s->driveGap;
+        std::printf("  latch: held note keeps gap %.4f; a note started without a pair: %.4f, adopts the first: %.4f\n", held,
+                    unknown, adopted);
+        CHECK(held == gap && unknown == 0.0 && adopted == gap, "the drive pair does not latch like the reference energy");
+        qs::PolyEngine pe(2);
+        pe.prepare(48000.0, 256);
+        pe.setPolyphony(2);
+        pe.setParams(p);
+        pe.setReferenceEnergy(a.eRef);
+        pe.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
+        pe.noteOn(57, 220.0, 1.0f);
+        pe.noteOn(64, midiHzTest(64), 1.0f);
+        pe.process(l.data(), r.data(), 64);
+        double g0, g1;
+        pe.voice(0).snapshot(*s);
+        g0 = s->driveGap;
+        pe.voice(1).snapshot(*s);
+        g1 = s->driveGap;
+        std::printf("  PolyEngine: both voices drive the gap (%.4f, %.4f)\n", g0, g1);
+        CHECK(g0 == gap && g1 == gap, "PolyEngine did not forward setDrive to every voice");
+        delete s;
+    }
+}
+
+// ---- stereo outputs, follow, window, preview
+// Both channels of `seconds` of one held note, in blocks of `block`; `each` is called after
+// every block with the engine and the sample count so far.
+struct Stereo { std::vector<float> l, r; };
+template <class F>
+static Stereo renderStereo(qs::Engine& e, double seconds, int block, F&& each) {
+    Stereo out;
+    const size_t total = static_cast<size_t>(seconds * 48000);
+    out.l.resize(total);
+    out.r.resize(total);
+    for (size_t k = 0; k < total; k += block) {
+        const int m = static_cast<int>(std::min<size_t>(block, total - k));
+        e.process(out.l.data() + k, out.r.data() + k, m);
+        each(e, k + m);
+    }
+    return out;
+}
+static double energyOf(const std::vector<float>& a, size_t from, size_t to) {
+    double s = 0.0;
+    for (size_t k = from; k < std::min(to, a.size()); ++k) s += double(a[k]) * a[k];
+    return s;
+}
+static double leftWellShare(const qs::Engine& e) {
+    const qs::cplx* q = e.psi();
+    const double* x = e.x();
+    double left = 0, all = 0;
+    for (int j = 0; j < e.gridSize(); ++j) { all += std::norm(q[j]); if (x[j] < 0) left += std::norm(q[j]); }
+    return left / all;
+}
+static double meanXOf(const qs::Engine& e) {
+    const qs::cplx* q = e.psi();
+    const double* x = e.x();
+    double m = 0, w = 0;
+    for (int j = 0; j < e.gridSize(); ++j) { m += std::norm(q[j]) * x[j]; w += std::norm(q[j]); }
+    return m / w;
+}
+static qs::Params boxPreset(double depth) {  // the barrier box case, its barrier lowered
+    auto p = paramsFor(ref::kCases[3]);
+    p.depth = depth;
+    return p;
+}
+static void startNote(qs::Engine& e, const qs::Params& p, double hz) {
+    const auto a = qs::Engine::analyse(p);
+    e.prepare(48000.0, 256);
+    e.setParams(p);
+    e.setReferenceEnergy(a.eRef);
+    e.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
+    e.noteOn(hz, 1.0f);
+}
+
+// Position: the ears hear where the probability is. Probe on a tunnelling double well with
+// an ear on each minimum: the level difference between the ears follows the difference
+// between the wells' probabilities. Scan: the band is panned left to right, so a packet
+// crossing the box moves from the left ear to the right.
+static void testPosition() {
+    std::printf("Position output: the ears follow the probability\n");
+    {
+        auto p = paramsFor(ref::kCases[2]);  // Tunnel pan
+        p.packetPos = -2.0;
+        p.packetWidth = 0.5;
+        p.output = qs::Output::Position;
+        p.probePos = 2.0;
+        p.probeWidth = 1.0;
+        qs::Engine e;
+        startNote(e, p, 220.0);
+        std::vector<double> share;
+        const int frame = 960;  // 20 ms
+        const auto out = renderStereo(e, 0.8, frame, [&](qs::Engine& en, size_t) { share.push_back(leftWellShare(en)); });
+        std::vector<double> a, b;
+        for (size_t f = 0; f < share.size(); ++f) {
+            a.push_back(energyOf(out.l, f * frame, (f + 1) * frame) - energyOf(out.r, f * frame, (f + 1) * frame));
+            b.push_back(2.0 * share[f] - 1.0);
+        }
+        double ma = 0, mb = 0;
+        for (size_t f = 0; f < a.size(); ++f) { ma += a[f]; mb += b[f]; }
+        ma /= a.size(); mb /= b.size();
+        double sab = 0, saa = 0, sbb = 0, lo = 1, hi = -1;
+        for (size_t f = 0; f < a.size(); ++f) {
+            sab += (a[f] - ma) * (b[f] - mb); saa += (a[f] - ma) * (a[f] - ma); sbb += (b[f] - mb) * (b[f] - mb);
+            lo = std::min(lo, b[f]); hi = std::max(hi, b[f]);
+        }
+        const double corr = sab / std::sqrt(saa * sbb);
+        const double first = energyOf(out.l, 0, 1440) / energyOf(out.r, 0, 1440);
+        std::printf("  probe, tunnel pan (double well, ears at -+2, width 1): P_left - P_right swings %.2f .. %.2f; its "
+                    "correlation with L^2 - R^2 per 20 ms %.3f; first 30 ms L/R energy %.1f\n", lo, hi, corr, first);
+        CHECK(hi - lo > 1.5 && corr > 0.9, "the ears do not follow the tunnelling (correlation %.3f)", corr);
+        CHECK(first > 3.0, "the packet starting in the left well is not on the left (L/R %.2f)", first);
+    }
+    {
+        auto p = boxPreset(0.1);
+        p.mapping = qs::Mapping::Scan;
+        p.output = qs::Output::Position;
+        qs::Engine e;
+        startNote(e, p, 220.0);
+        double xBefore = 0, xAfter = 0;
+        const auto out = renderStereo(e, 2.2, 256, [&](qs::Engine& en, size_t k) {
+            if (k == 256 * 47) xBefore = meanXOf(en);
+            if (k == 256 * 356) xAfter = meanXOf(en);
+        });
+        const double before = energyOf(out.l, 4800, 19200) / energyOf(out.r, 4800, 19200);
+        const double after = energyOf(out.r, 76800, 105600) / energyOf(out.l, 76800, 105600);
+        std::printf("  scan, barrier box at depth 0.1: packet at <x> %.1f: L/R energy %.1f; at <x> %.1f: R/L %.1f\n", xBefore,
+                    before, xAfter, after);
+        CHECK(before > 2.0 && after > 2.0, "the scanned packet does not move from the left ear to the right");
+    }
+}
+
+// Direction: a packet heading for the wall is in one ear, its reflection in the other.
+// Probe at a 4 Hz note, so that one crossing of the box (30 sim units at speed 2) lasts
+// 250 ms and the passes at the probe (x = 5) are apart: in at t = 6.5, back at 16.5.
+static void testDirection() {
+    std::printf("Direction output: right-moving part right, left-moving part left\n");
+    for (double width : {0.0, 1.0}) {  // the point read, and a window (its sums of q and of q's difference)
+        auto p = boxPreset(0.1);
+        p.output = qs::Output::Direction;
+        p.probePos = 5.0;
+        p.probeWidth = width;
+        qs::Engine e;
+        startNote(e, p, 4.0);
+        std::vector<double> simT;
+        const auto out = renderStereo(e, 0.25, 64, [&](qs::Engine& en, size_t) { simT.push_back(en.simTime()); });
+        double inL = 0, inR = 0, backL = 0, backR = 0;
+        for (size_t b = 0; b < simT.size(); ++b) {
+            const double l = energyOf(out.l, 64 * b, 64 * b + 64), r = energyOf(out.r, 64 * b, 64 * b + 64);
+            if (simT[b] < 10.0) { inL += l; inR += r; }
+            else if (simT[b] < 22.0) { backL += l; backR += r; }
+        }
+        std::printf("  probe at x = 5, width %.0f: incoming pass R/L energy %.1f, reflected pass L/R %.1f\n", width, inR / inL,
+                    backL / backR);
+        CHECK(inR > 20.0 * inL && backL > 10.0 * backR, "Probe Direction (width %.0f) does not split the passes (%.1f, %.1f)", width,
+              inR / inL, backL / backR);
+    }
+    {
+        auto p = boxPreset(0.1);
+        p.mapping = qs::Mapping::Scan;
+        p.output = qs::Output::Direction;
+        p.packetWidth = 2.5;
+        qs::Engine e;
+        startNote(e, p, 220.0);
+        std::vector<double> simT;
+        const auto out = renderStereo(e, 5.5, 256, [&](qs::Engine& en, size_t) { simT.push_back(en.simTime()); });
+        double inL = 0, inR = 0, backL = 0, backR = 0;
+        for (size_t b = 0; b < simT.size(); ++b) {
+            const double l = energyOf(out.l, 256 * b, 256 * b + 256), r = energyOf(out.r, 256 * b, 256 * b + 256);
+            if (simT[b] > 0.3 && simT[b] < 5.0) { inL += l; inR += r; }
+            else if (simT[b] > 15.0 && simT[b] < 20.0) { backL += l; backR += r; }
+        }
+        std::printf("  scan (packet width 2.5): before the wall R/L energy %.1f, after the reflection L/R %.1f\n", inR / inL,
+                    backL / backR);
+        CHECK(inR > 5.0 * inL && backL > 5.0 * backR, "Scan Direction does not split by direction (%.1f, %.1f)", inR / inL, backL / backR);
+    }
+}
+
+// Idle landscape: with no note, a change to the potential, grid or packet shows at once in
+// the snapshot (preview); after a note with nothing changed, the frozen state stays.
+static void testIdleLandscape() {
+    std::printf("idle landscape: the snapshot follows the knobs with no note held\n");
+    auto* s = new qs::Snapshot;
+    auto* frozen = new qs::Snapshot;
+    qs::Engine e;
+    e.prepare(48000.0, 256);
+    e.snapshot(*s);
+    const bool fresh = s->preview && s->n == 512 && std::abs(s->xMax - s->xMin - (40.0 - 40.0 / 512)) < 1e-12 && !s->active;
+    auto p = paramsFor(ref::kCases[3]);
+    gAllocs = 0;
+    gArmed = true;
+    e.setParams(p);
+    e.snapshot(*s);
+    gArmed = false;
+    long allocs = gAllocs.load();
+    const double dx = 32.0 / 512;
+    bool vOk = s->preview;
+    for (int j = 0; j < s->n; ++j)
+        vOk = vOk && s->v[j] == static_cast<float>(qs::potentialAt(p, (j - 256) * dx, p.depth, p.width, 1.0));
+    const bool extent = std::abs(s->xMax - s->xMin - (p.boxWidth + 2.0 - dx)) < 1e-12;
+    const bool vmax = s->vDisplayMax >= 1.2 * p.depth;
+    p.boxWidth = 12.0;
+    e.setParams(p);
+    e.snapshot(*s);
+    const bool squeezed = std::abs(s->xMax - s->xMin - (14.0 - 14.0 / 512)) < 1e-12;
+    std::printf("  new engine: preview %s (harmonic grid); barrier box: extent %s, V = potentialAt %s, vDisplayMax %.2f; "
+                "box 12: extent %.4f\n", fresh ? "yes" : "NO", extent ? "ok" : "WRONG", vOk ? "exactly" : "NO", s->vDisplayMax,
+                s->xMax - s->xMin);
+    CHECK(fresh && extent && vOk && vmax && squeezed, "the idle snapshot does not show the landscape");
+    // a note, then nothing changed: the frozen state, also through a redundant setParams
+    p.boxWidth = 30.0;
+    e.setParams(p);
+    e.setReferenceEnergy(ref::kCases[3].eRef);
+    e.noteOn(220.0, 1.0f);
+    std::vector<float> l(256), r(256);
+    for (int b = 0; b < 20; ++b) e.process(l.data(), r.data(), 256);
+    e.noteOff();
+    for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+    e.snapshot(*frozen);
+    e.setParams(p);
+    e.snapshot(*s);
+    const bool same = !s->preview && !frozen->preview && s->time == frozen->time && s->re[200] == frozen->re[200] && !s->active;
+    p.depth = 5.0;
+    gAllocs = 0;
+    gArmed = true;
+    e.setParams(p);
+    e.snapshot(*s);
+    e.snapshot(*s);
+    gArmed = false;
+    allocs += gAllocs.load();
+    const bool deeper = s->preview && std::abs(s->v[256] - 5.0f) < 0.05f && s->time == 0.0;
+    std::printf("  after a note: frozen state kept through an unchanged setParams: %s; depth 5: preview with V(0) = %.3f\n",
+                same ? "yes" : "NO", s->v[256]);
+    CHECK(same, "an unchanged setParams after a note replaced the frozen state");
+    CHECK(deeper, "a depth change after a note did not show the preview");
+    {   // PolyEngine: a voice faded out with nothing to start next still holds its note
+        qs::PolyEngine pe;
+        pe.prepare(48000.0, 256);
+        pe.setPolyphony(8);
+        auto q = paramsFor(ref::kCases[0]);
+        pe.setParams(q);
+        pe.setReferenceEnergy(ref::kCases[0].eRef);
+        pe.noteOn(57, 220.0, 1.0f);
+        for (int b = 0; b < 4; ++b) pe.process(l.data(), r.data(), 256);
+        pe.setPolyphony(1);
+        for (int b = 0; b < 4; ++b) pe.process(l.data(), r.data(), 256);
+        pe.snapshot(*s);
+        const bool frozenPoly = !s->preview && !s->active;
+        q.depth = 1.5;  // harmonic: the curvature does not depend on it, but V's display range does
+        q.width = 6.0;
+        q.potential = qs::Potential::DoubleWell;
+        gAllocs = 0;
+        gArmed = true;
+        pe.setParams(q);
+        pe.snapshot(*s);
+        gArmed = false;
+        allocs += gAllocs.load();
+        const bool previewPoly = s->preview && !s->active && std::abs(s->xMax - s->xMin - (24.0 - 24.0 / 512)) < 1e-12;
+        std::printf("  PolyEngine, voice faded after a polyphony switch: frozen %s, then a potential change: preview %s\n",
+                    frozenPoly ? "yes" : "NO", previewPoly ? "yes" : "NO");
+        CHECK(frozenPoly && previewPoly, "the PolyEngine snapshot does not show the preview for a faded voice");
+    }
+    std::printf("  allocations in setParams/snapshot/previewSnapshot: %ld\n", allocs);
+    CHECK(allocs == 0, "%ld allocations in the idle snapshot", allocs);
+    delete s;
+    delete frozen;
+}
+
+// Follow packet: the probe rides on the packet's smoothed mean position. (a) The harmonic
+// well shaken sideways by a slow LFO carries the packet along; the follower averages the
+// bounce (110 Hz) and tracks the well's centre 2 sin(phase). (b) A double well with minima
+// at -+4 holds the packet in one well; Packet pos -4 -> +4 moves it to the other, and the
+// probe follows within 60 ms. (c) The output does not depend on the host's block size.
+static void testFollow() {
+    std::printf("Follow packet: the probe tracks the packet\n");
+    auto* s = new qs::Snapshot;
+    {
+        auto p = paramsFor(ref::kCases[0]);
+        p.probeFollow = 1;
+        p.probePos = 0.0;
+        p.lfoTarget = qs::LfoTarget::Shift;
+        p.lfoAmount = 1.0;
+        p.lfoRate = 0.5;
+        qs::Engine e;
+        startNote(e, p, 110.0);
+        double worst = 0.0, swing = 0.0;
+        renderStereo(e, 2.0, 240, [&](qs::Engine& en, size_t k) {
+            en.snapshot(*s);
+            if (k < 2400) return;
+            const double want = 2.0 * std::sin(2.0 * kPiTest * 0.5 * k / 48000.0);
+            worst = std::max(worst, std::abs(s->probeX - want));
+            swing = std::max(swing, std::abs(s->probeX));
+        });
+        std::printf("  harmonic well, Shift LFO 0.5 Hz: probe within %.3f of the well centre 2 sin(phase) (peak %.2f)\n", worst, swing);
+        CHECK(worst < 0.3 && swing > 1.8, "the probe does not track the shaken well (off by %.3f)", worst);
+    }
+    {
+        qs::Params p;
+        p.potential = qs::Potential::DoubleWell;
+        p.depth = 4.0;
+        p.width = 8.0;
+        p.packetPos = -4.0;
+        p.packetWidth = 0.54;
+        p.momentum = 0.0;
+        p.probePos = 0.0;
+        p.probeFollow = 1;
+        qs::Engine e;
+        startNote(e, p, 110.0);
+        std::vector<float> l(240), r(240);
+        double xBefore = 0.0;
+        for (int b = 0; b < 20; ++b) {
+            e.process(l.data(), r.data(), 240);
+            xBefore += meanXOf(e) / 20;
+        }
+        e.snapshot(*s);
+        const double before = s->probeX;
+        p.packetPos = 4.0;
+        e.setParams(p);
+        std::vector<double> probe, xs;
+        for (int b = 0; b < 40; ++b) {
+            e.process(l.data(), r.data(), 240);
+            e.snapshot(*s);
+            probe.push_back(s->probeX);
+            xs.push_back(meanXOf(e));
+        }
+        double xAfter = 0.0, worstAfter = 0.0;
+        for (int b = 11; b < 40; ++b) xAfter += xs[b] / 29;
+        for (int b = 11; b < 40; ++b) worstAfter = std::max(worstAfter, std::abs(probe[b] - xAfter));
+        // the packet sits near, not on, each minimum: the well is steeper outside than toward the barrier
+        std::printf("  double well, minima at -+4: <x> %.3f, probe %.3f; Packet pos -4 -> +4: <x> averages %.3f, the probe "
+                    "is %.3f after 60 ms and within %.3f of that from then on\n", xBefore, before, xAfter, probe[11], worstAfter);
+        CHECK(std::abs(before - xBefore) < 0.2 && xAfter > 3.5 && worstAfter < 0.2, "the probe did not follow the pushed packet");
+    }
+    {
+        auto p = paramsFor(ref::kCases[0]);
+        p.probeFollow = 1;
+        p.lfoTarget = qs::LfoTarget::Shift;
+        p.lfoAmount = 0.5;
+        p.lfoRate = 1.5;
+        auto render = [&](int block) {
+            qs::Engine e;
+            startNote(e, p, 220.0);
+            return renderStereo(e, 0.5, block, [](qs::Engine&, size_t) {});
+        };
+        const auto a = render(1), b = render(256);
+        double worst = 0.0;
+        for (size_t k = 0; k < a.l.size(); ++k) worst = std::max({worst, double(std::abs(a.l[k] - b.l[k])), double(std::abs(a.r[k] - b.r[k]))});
+        std::printf("  follow, blocks of 1 vs 256: max |diff| %.3g\n", worst);
+        CHECK(worst < 1e-6, "the followed probe depends on the block size (%.3g)", worst);
+    }
+    {   // Follow on, then Position on a held note: the follower glides back from the packet
+        // (held at -3.8 in a double well) to 0 while the ears stay at -+2. The read-out never
+        // changes the state, and before the switch both notes read where psi is about 0 (probe 15
+        // off the packet), so from the switch on this note must sound as one without Follow; with
+        // the right ear on the follower's glide instead, they differ by 0.025.
+        qs::Params p;
+        p.potential = qs::Potential::DoubleWell;
+        p.depth = 4.0;
+        p.width = 8.0;
+        p.packetPos = -4.0;
+        p.packetWidth = 0.54;
+        p.probePos = 15.0;
+        p.probeFollow = 1;
+        auto q = p;
+        q.probeFollow = 0;
+        qs::Engine a, b;
+        startNote(a, p, 110.0);
+        startNote(b, q, 110.0);
+        std::vector<float> la(64), ra(64), lb(64), rb(64);
+        double before = 0.0;
+        for (int k = 0; k < 40; ++k) {
+            a.process(la.data(), ra.data(), 64);
+            b.process(lb.data(), rb.data(), 64);
+            before = std::max({before, maxDiff(la, lb, 64), maxDiff(ra, rb, 64)});
+        }
+        p.output = q.output = qs::Output::Position;
+        p.probePos = q.probePos = 2.0;
+        a.setParams(p);
+        b.setParams(q);
+        double worst = 0.0, level = 0.0;
+        for (int k = 0; k < 60; ++k) {
+            a.process(la.data(), ra.data(), 64);
+            b.process(lb.data(), rb.data(), 64);
+            worst = std::max({worst, maxDiff(la, lb, 64), maxDiff(ra, rb, 64)});
+            for (int j = 0; j < 64; ++j) level = std::max(level, double(std::abs(lb[j])));
+        }
+        a.snapshot(*s);
+        std::printf("  Follow then Position on a held note: ears at %.3f and %.3f; against the note without Follow, "
+                    "max |diff| %.3g before and %.3g after the switch (left ear peak %.3f)\n", s->probeX, s->probeX2, before, worst, level);
+        CHECK(s->probeX == 2.0 && s->probeX2 == -2.0 && before < 1e-9 && worst < 1e-9 && level > 0.01,
+              "the Position ears moved with the follower (%.3g)", worst);
+    }
+    delete s;
+}
+
+// Power-spectrum centroid and spread (standard deviation) in Hz, last 2^15 samples, Hann.
+struct Spectrum { double centroid = 0, spread = 0; };
+static Spectrum spectrumOf(const std::vector<float>& x) {
+    const int n = 1 << 15;
+    std::vector<double> re(n), im(n, 0.0);
+    for (int k = 0; k < n; ++k) re[k] = x[x.size() - n + k] * (0.5 - 0.5 * std::cos(2 * kPiTest * k / (n - 1)));
+    for (int i = 1, j = 0; i < n; ++i) {  // in-place radix-2 FFT
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = -2 * kPiTest / len;
+        for (int i = 0; i < n; i += len)
+            for (int k = 0; k < len / 2; ++k) {
+                const double wr = std::cos(ang * k), wi = std::sin(ang * k);
+                const double tr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+                const double ti = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+                re[i + k + len / 2] = re[i + k] - tr; im[i + k + len / 2] = im[i + k] - ti;
+                re[i + k] += tr; im[i + k] += ti;
+            }
+    }
+    double all = 0, m1 = 0, m2 = 0;
+    for (int k = 1; k < n / 2; ++k) {
+        const double pw = re[k] * re[k] + im[k] * im[k], f = k * 48000.0 / n;
+        all += pw; m1 += pw * f; m2 += pw * f * f;
+    }
+    Spectrum out;
+    out.centroid = m1 / all;
+    out.spread = std::sqrt(std::max(m2 / all - out.centroid * out.centroid, 0.0));
+    return out;
+}
+
+// Probe width: at its minimum the window is the point read; it keeps the level of the
+// packet's own ripple, and it fades partials whose wavenumber is far from the packet's,
+// so the spectrum narrows about the packet's energy. That needs a packet whose wavenumbers
+// spread wider than the window's pass band (about 2 pi / width): the barrier box case's
+// packet (sigma 1.5, k spread 0.33) passes almost unchanged up to width 6; a narrow fast one
+// (sigma 0.5, k 4, k spread 1) loses its outer partials.
+static void testWindow() {
+    std::printf("Probe width: a listening window instead of a point\n");
+    auto render = [&](const qs::Params& p, double hz, double sec) {
+        qs::Engine e;
+        startNote(e, p, hz);
+        return renderStereo(e, sec, 256, [](qs::Engine&, size_t) {});
+    };
+    auto level = [](const Stereo& a) { return energyOf(a.l, 4800, a.l.size()) + energyOf(a.r, 4800, a.r.size()); };
+    {
+        auto p = paramsFor(ref::kCases[0]);  // harmonic, probe at 3
+        const auto a = render(p, 220.0, 0.5);
+        p.probeWidth = 1e-6;
+        const auto b = render(p, 220.0, 0.5);
+        double d2 = 0, s2 = 0;
+        for (size_t k = 0; k < a.l.size(); ++k) {
+            d2 += double(a.l[k] - b.l[k]) * (a.l[k] - b.l[k]) + double(a.r[k] - b.r[k]) * (a.r[k] - b.r[k]);
+            s2 += double(a.l[k]) * a.l[k] + double(a.r[k]) * a.r[k];
+        }
+        std::printf("  width 1e-6 against the point read (harmonic, probe 3): relative RMS difference %.3g\n", std::sqrt(d2 / s2));
+        CHECK(std::sqrt(d2 / s2) < 1e-6, "a vanishing window differs from the point read by %.3g", std::sqrt(d2 / s2));
+    }
+    {
+        auto p = paramsFor(ref::kCases[3]);  // barrier box, probe at 3
+        const auto a = render(p, 220.0, 1.0);
+        p.probeWidth = 3.0;
+        const auto b = render(p, 220.0, 1.0);
+        const double db = 10 * std::log10(level(b) / level(a));
+        std::printf("  barrier box: width 3 level %+.2f dB against the point\n", db);
+        CHECK(std::abs(db) < 1.5, "width 3 changed the level by %.2f dB", db);
+    }
+    {
+        auto p = paramsFor(ref::kCases[3]);
+        p.packetWidth = 0.5;
+        p.momentum = 4.0;
+        const auto a = render(p, 220.0, 1.0);
+        const auto s0 = spectrumOf(a.l);
+        double spread[2], db[2];
+        for (int k = 0; k < 2; ++k) {
+            p.probeWidth = k == 0 ? 3.0 : 6.0;
+            const auto b = render(p, 220.0, 1.0);
+            const auto s1 = spectrumOf(b.l);
+            spread[k] = s1.spread / s0.spread;
+            db[k] = 10 * std::log10(level(b) / level(a));
+            std::printf("  narrow fast packet (sigma 0.5, k 4), width %.0f: spectral centroid %.0f Hz (point %.0f), spread x %.2f, "
+                        "level %+.2f dB\n", p.probeWidth, s1.centroid, s0.centroid, spread[k], db[k]);
+            CHECK(std::abs(s1.centroid / s0.centroid - 1.0) < 0.1, "the window moved the spectral centroid");
+        }
+        CHECK(spread[0] < 0.85 && spread[1] < 0.6, "the window did not narrow the spectrum (x %.2f, x %.2f)", spread[0], spread[1]);
+        CHECK(std::abs(db[0]) < 1.5, "width 3 changed the level of the narrow packet by %.2f dB", db[0]);
     }
 }
 
@@ -213,8 +1362,62 @@ static void testRealtimeSafety() {
         for (int b = 0; b < 100; ++b) e.process(l.data(), r.data(), 256);
     }
     gArmed = false;
-    std::printf("  allocations: %ld\n", gAllocs.load());
-    CHECK(gAllocs.load() == 0, "%ld allocations on the audio path", gAllocs.load());
+    const long plain = gAllocs.load();
+    // every new feature on: a lattice whose count changes live, the drive (latched mid-note,
+    // with an LFO on its amount), Follow, a window with an LFO on its width, both new
+    // outputs in both mappings, and idle previews between the notes
+    auto q = rabiPreset();
+    q.potential = qs::Potential::BarrierBox;
+    q.barriers = 3;
+    q.depth = 4.0;
+    q.width = 0.5;
+    q.packetPos = -6.0;
+    q.momentum = 1.5;
+    q.packetWidth = 1.0;
+    q.probeFollow = 1;
+    q.probeWidth = 3.0;
+    q.lfoTarget = qs::LfoTarget::DriveAmount;
+    q.lfoAmount = 0.5;
+    q.lfoRate = 3.0;
+    q.lfo2Target = qs::LfoTarget::ProbeWidth;
+    q.lfo2Amount = 0.5;
+    q.lfo2Rate = 1.0;
+    const auto a = qs::Engine::analyse(q);
+    gAllocs = 0;
+    gArmed = true;
+    for (auto m : {qs::Mapping::Probe, qs::Mapping::Scan}) {
+        for (auto o : {qs::Output::Position, qs::Output::Direction}) {
+            q.mapping = m;
+            q.output = o;
+            q.barriers = 3;
+            e.setParams(q);
+            e.snapshot(*snap);  // the idle preview
+            e.setReferenceEnergy(a.eRef);
+            e.setDrive(0.0, 0.0, 0.0);
+            e.noteOn(330.0, 0.8f);
+            for (int b = 0; b < 100; ++b) {
+                if (b == 10) e.setDrive(a.driveFrom, a.driveTo, a.driveDipole);
+                if (b == 30) { q.barriers = 6; e.setParams(q); }
+                if (b == 60) { q.probeFollow = 0; e.setParams(q); }
+                e.process(l.data(), r.data(), 256);
+                e.snapshot(*snap);
+            }
+            e.noteOff();
+            q.probeFollow = 1;
+            for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+            q.depth += 0.5;
+            e.setParams(q);
+            e.snapshot(*snap);
+            e.previewSnapshot(*snap);
+        }
+    }
+    gArmed = false;
+    bool finite = true;
+    for (float v : l) finite = finite && std::isfinite(v);
+    std::printf("  allocations: %ld; with every new feature on (lattice, drive, follow, window, Position, Direction, "
+                "preview): %ld, output finite: %s\n", plain, gAllocs.load(), finite ? "yes" : "NO");
+    CHECK(plain == 0 && gAllocs.load() == 0, "%ld + %ld allocations on the audio path", plain, gAllocs.load());
+    CHECK(finite, "non-finite output with every feature on");
     delete snap;
 }
 
@@ -834,11 +2037,6 @@ struct PolyRef {
     }
 };
 
-static double maxDiff(const std::vector<float>& a, const std::vector<float>& b, int n) {
-    double d = 0;
-    for (int k = 0; k < n; ++k) d = std::max(d, double(std::abs(a[k] - b[k])));
-    return d;
-}
 
 // One held note in poly equals one Engine through the mix curve; a release tail keeps
 // sounding while a new note starts; 8 notes sound together, each as its own Engine.
@@ -1129,12 +2327,21 @@ static void testPolySnapshotSilent() {
 // blocks of 1 sample and blocks larger than maxBlock, both mappings and the absorber.
 static void testPolyFused() {
     std::printf("poly: fused stepping against per-voice stepping (same calls, sample by sample)\n");
-    struct Case { const char* name; int c; qs::Mapping mapping; double leak; bool sync; };
+    // the last four turn on the newer features: the drive (on the anharmonic well), Follow,
+    // a window, the lattice and both stereo outputs
+    struct Case {
+        const char* name; int c; qs::Mapping mapping; double leak; bool sync;
+        qs::Output output = qs::Output::ReIm; double drive = 0, width = 0, anharmonic = 0; int follow = 0, barriers = 1;
+    };
     const Case cases[] = {
         {"harmonic probe", 0, qs::Mapping::Probe, 0.0, false},
         {"square probe, leak 0.2, synced LFO", 1, qs::Mapping::Probe, 0.2, true},
         {"double scan", 2, qs::Mapping::Scan, 0.0, false},
         {"barrier scan, leak 0.2", 3, qs::Mapping::Scan, 0.2, true},
+        {"anharmonic probe, drive, follow, Position", 0, qs::Mapping::Probe, 0.0, false, qs::Output::Position, 0.1, 2.0, 0.02, 1, 1},
+        {"lattice probe, follow, width 3, Direction", 3, qs::Mapping::Probe, 0.0, true, qs::Output::Direction, 0.0, 3.0, 0.0, 1, 4},
+        {"lattice scan, drive, Position", 3, qs::Mapping::Scan, 0.0, false, qs::Output::Position, 0.2, 0.0, 0.0, 0, 5},
+        {"anharmonic scan, drive, Direction", 0, qs::Mapping::Scan, 0.2, false, qs::Output::Direction, 0.3, 0.0, 0.02, 0, 1},
     };
     const int blocks[] = {37, 256, 1000, 1, 300, 129};
     const int keys[8] = {45, 50, 55, 60, 64, 69, 74, 81};
@@ -1152,7 +2359,14 @@ static void testPolyFused() {
         p.lfo2Target = qs::LfoTarget::Momentum;
         p.lfo2Amount = 0.2;
         p.lfo2Rate = 0.7;
-        const double eRef = ref::kCases[c.c].eRef;
+        p.output = c.output;
+        p.driveAmount = c.drive;
+        p.probeWidth = c.width;
+        p.anharmonic = c.anharmonic;
+        p.probeFollow = c.follow;
+        p.barriers = c.barriers;
+        const auto an = qs::Engine::analyse(p);
+        const double eRef = c.drive > 0.0 || c.barriers > 1 ? an.eRef : ref::kCases[c.c].eRef;
         qs::PolyEngine fused(8, 256), serial(8, 256);
         serial.setFusedStepping(false);
         std::vector<float> l1(1000), r1(1000), l2(1000), r2(1000);
@@ -1168,6 +2382,7 @@ static void testPolyFused() {
                         e.setPolyphony(8);
                         e.setParams(p);
                         e.setReferenceEnergy(eRef);
+                        e.setDrive(an.driveFrom, an.driveTo, an.driveDipole);
                         for (int k : keys) e.noteOn(k, midiHz(k), 0.9f);
                     });
                     break;
@@ -1378,14 +2593,24 @@ static void testPolyBudget() {
 }
 
 // Nothing on the audio path allocates: notes, steals, retriggers, a release still
-// waiting for its fade, polyphony changes in both directions, mono, snapshots, and a high
-// chord over the CPU budget, whose voices share it.
+// waiting for its fade, polyphony changes in both directions, mono, snapshots, a high
+// chord over the CPU budget, whose voices share it, and a chord with the lattice, the
+// drive, Follow, a window and the Direction and Position outputs, with previews between.
 // PolyEngine's default is the fused path, so that is the path measured here.
 static void testPolyRealtime() {
     std::printf("poly: allocations across noteOn/noteOff/process/steal/snapshot/setPolyphony\n");
     auto p = paramsFor(ref::kCases[3]);
     p.lfoAmount = 0.4;
     p.lfoTarget = qs::LfoTarget::Shift;
+    auto feat = p;  // the newer features, for the chord at block 130
+    feat.barriers = 4;
+    feat.driveAmount = 0.1;
+    feat.probeFollow = 1;
+    feat.probeWidth = 2.0;
+    feat.output = qs::Output::Direction;
+    feat.lfo2Target = qs::LfoTarget::ProbeWidth;
+    feat.lfo2Amount = 0.4;
+    const auto featA = qs::Engine::analyse(feat);
     qs::PolyEngine pe;
     pe.prepare(48000.0, 256);
     auto* snap = new qs::Snapshot;
@@ -1396,7 +2621,7 @@ static void testPolyRealtime() {
     pe.setParams(p);
     pe.setReferenceEnergy(ref::kCases[3].eRef);
     pe.setPolyphony(8);
-    for (int b = 0; b < 160; ++b) {
+    for (int b = 0; b < 200; ++b) {
         if (b < 10) pe.noteOn(40 + b, midiHz(40 + b), 0.8f);   // 10 notes: two steals
         if (b == 12) {
             pe.noteOn(44, midiHz(44), 1.0f);  // retrigger
@@ -1413,6 +2638,19 @@ static void testPolyRealtime() {
         if (b == 95)
             for (int k : {84, 88, 91, 96, 100, 103, 106}) pe.noteOn(k, midiHz(k), 0.8f);
         if (b == 120) pe.allNotesOff();
+        if (b == 125) {  // the new features on the next chord, and a preview while it is silent
+            pe.setParams(feat);
+            pe.setDrive(featA.driveFrom, featA.driveTo, featA.driveDipole);
+        }
+        if (b == 130)
+            for (int k : {50, 57, 62}) pe.noteOn(k, midiHz(k), 1.0f);
+        if (b == 145) {
+            auto q = feat;
+            q.output = qs::Output::Position;
+            q.barriers = 7;
+            pe.setParams(q);
+        }
+        if (b == 150) pe.allNotesOff();
         pe.process(l.data(), r.data(), b % 3 == 0 ? 1000 : 256);  // 1000 > maxBlock: chunked
         pe.snapshot(*snap);
         if (b == 110)
@@ -1492,22 +2730,25 @@ static void testPolyMixLevel() {
 // The upper-register rows (C5..E7, C7) want more than the CPU budget, so their substeps
 // are what the budget gives them (both paths get the same). The "leak" rows run the
 // absorbing kernel (leak 0.2; the harmonic packet never reaches the absorber, so only the
-// cost changes).
+// cost changes); the "drive" rows the drive at amount 0.1, whose coefficient rebuilds run
+// outside the step budget.
 static void testPolyTiming() {
     std::printf("poly cost: %% of one core for 1 s of audio (harmonic, 48 kHz, blocks of 256; best of 3)\n");
     std::printf("  %-5s %-12s %6s %8s %9s %9s %8s\n", "map", "notes", "voices", "substeps", "per-voice", "fused", "speedup");
     const auto p0 = paramsFor(ref::kCases[0]);
     std::vector<float> l(256), r(256);
-    for (int variant = 0; variant < 3; ++variant) {
+    for (int variant = 0; variant < 4; ++variant) {
         const auto mapping = variant == 1 ? qs::Mapping::Scan : qs::Mapping::Probe;
         for (int notes = 0; notes < 5; ++notes) {
             for (int voices : {1, 4, 8}) {
                 if ((notes == 2 || notes == 3) && voices == 1) continue;  // a one-note chord is the A2 or C5 row
-                if (variant == 2 && notes != 1) continue;  // leak: A4 only
+                if (variant >= 2 && notes != 1) continue;  // leak, drive: A4 only
                 if (variant == 1 && notes >= 3) continue;  // scan: its cost does not depend on the pitch
                 auto p = p0;
                 p.mapping = mapping;
                 p.leak = variant == 2 ? 0.2 : 0.0;
+                p.driveAmount = variant == 3 ? 0.1 : 0.0;
+                const auto an = qs::Engine::analyse(p);
                 auto keyOf = [&](int i) {
                     if (notes == 0) return 45;
                     if (notes == 1) return 69;
@@ -1525,6 +2766,7 @@ static void testPolyTiming() {
                         pe.setPolyphony(8);
                         pe.setParams(p);
                         pe.setReferenceEnergy(ref::kCases[0].eRef);
+                        pe.setDrive(an.driveFrom, an.driveTo, an.driveDipole);
                         // distinct keys, so repeated pitches get voices of their own
                         for (int i = 0; i < voices; ++i) pe.noteOn(100 * i + keyOf(i), midiHz(keyOf(i)), 1.0f);
                         pe.process(l.data(), r.data(), 256);  // past the first control tick
@@ -1542,10 +2784,83 @@ static void testPolyTiming() {
                 std::snprintf(sub, sizeof sub, subLo == subHi ? "%d" : "%d..%d", subLo, subHi);
                 const char* label = notes == 0 ? "A2 (110 Hz)" : notes == 1 ? "A4 (440 Hz)" : notes == 2 ? "A2..A4"
                                   : notes == 3 ? "C5..E7" : "C7 (2093 Hz)";
-                std::printf("  %-5s %-12s %6d %8s %8.1f%% %8.1f%% %7.2fx\n", variant == 0 ? "probe" : variant == 1 ? "scan" : "leak",
+                std::printf("  %-5s %-12s %6d %8s %8.1f%% %8.1f%% %7.2fx\n",
+                            variant == 0 ? "probe" : variant == 1 ? "scan" : variant == 2 ? "leak" : "drive",
                             label, voices, sub, 100.0 * best[0], 100.0 * best[1], best[0] / best[1]);
             }
         }
+    }
+}
+
+// Fraction of one core for 1 s of audio of one note (best of 3 runs of 0.5 s, after a
+// first block past the first control tick), each setting timed in turn within a run.
+static std::vector<double> coreFractions(const std::vector<qs::Params>& ps, double hz) {
+    std::vector<double> best(ps.size(), 1e9);
+    std::vector<float> l(256), r(256);
+    for (int rep = 0; rep < 3; ++rep) {
+        for (size_t i = 0; i < ps.size(); ++i) {
+            qs::Engine e;
+            startNote(e, ps[i], hz);
+            e.process(l.data(), r.data(), 256);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int b = 0; b < 24000 / 256; ++b) e.process(l.data(), r.data(), 256);
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            best[i] = std::min(best[i], sec * 48000.0 / (24000 / 256 * 256));
+        }
+    }
+    return best;
+}
+
+// The newer features against the same note without them (Probe A4 unless noted).
+static void testFeatureCost() {
+    std::printf("cost of the newer features: %% of one core for 1 s of audio (best of 3)\n");
+    {
+        auto off = rabiPreset();
+        off.driveAmount = 0.0;
+        auto on = rabiPreset();
+        on.driveAmount = 0.1;
+        // a coefficient rebuild (about 1.4 solver steps: its forward sweep is a serial divide
+        // chain) at least 16 times per drive cycle: every 15 samples at A3, every 7 at A4
+        const auto c3 = coreFractions({off, on}, 220.0);
+        const auto c = coreFractions({off, on}, 440.0);
+        std::printf("  drive 0.1 (Rabi preset), A3:         %5.1f%% -> %5.1f%%  (x %.2f)\n", 100 * c3[0], 100 * c3[1], c3[1] / c3[0]);
+        std::printf("  drive 0.1 (Rabi preset), A4:         %5.1f%% -> %5.1f%%  (x %.2f, bound 1.35)\n", 100 * c[0], 100 * c[1], c[1] / c[0]);
+        CHECK(c[1] <= 1.35 * c[0], "the drive costs x %.2f", c[1] / c[0]);
+    }
+    {
+        auto point = paramsFor(ref::kCases[3]);
+        auto wide = point;
+        wide.probeWidth = 6.0;
+        wide.output = qs::Output::Direction;
+        const auto c = coreFractions({point, wide}, 440.0);
+        std::printf("  width 6 + Direction (barrier box):   %5.1f%% -> %5.1f%%  (x %.2f, bound 1.2)\n", 100 * c[0], 100 * c[1], c[1] / c[0]);
+        CHECK(c[1] <= 1.2 * c[0], "width 6 + Direction costs x %.2f", c[1] / c[0]);
+    }
+    {
+        auto one = paramsFor(ref::kCases[3]);
+        one.lfoTarget = qs::LfoTarget::Depth;
+        one.lfoAmount = 0.3;
+        one.lfoSync = true;
+        one.lfoRatio = 8.0;
+        auto eight = one;
+        eight.barriers = 8;
+        // the LFO at 3.5 kHz rebuilds V every 2 samples; 8 barriers evaluate about 2 bumps per
+        // grid point where 1 evaluates one, which doubles the cost of that rebuild
+        const auto c = coreFractions({one, eight}, 440.0);
+        std::printf("  8 barriers, Depth LFO synced x 8:    %5.1f%% -> %5.1f%%  (x %.2f against 1 barrier, bound 1.4)\n", 100 * c[0],
+                    100 * c[1], c[1] / c[0]);
+        CHECK(c[1] <= 1.4 * c[0], "8 barriers under a fast LFO cost x %.2f", c[1] / c[0]);
+    }
+    {
+        auto reim = paramsFor(ref::kCases[3]);
+        reim.mapping = qs::Mapping::Scan;
+        auto pos = reim, dir = reim;
+        pos.output = qs::Output::Position;
+        dir.output = qs::Output::Direction;
+        const auto c = coreFractions({reim, pos, dir}, 440.0);
+        std::printf("  scan Position, Direction:            %5.2f%% -> %5.2f%%, %5.2f%%  (x %.2f, x %.2f, bound 1.1)\n", 100 * c[0],
+                    100 * c[1], 100 * c[2], c[1] / c[0], c[2] / c[0]);
+        CHECK(c[1] <= 1.1 * c[0] && c[2] <= 1.1 * c[0], "the scan stereo outputs cost x %.2f, x %.2f", c[1] / c[0], c[2] / c[0]);
     }
 }
 
@@ -1571,35 +2886,55 @@ static void testCost() {
     }
 }
 
-int main() {
-    testAnalysis();
-    testSolverParity();
-    testConservation();
-    testPitch();
-    testScanBandLimit();
-    testRealtimeSafety();
-    testLiveChanges();
-    testParametricResonance();
-    testEdgeCases();
-    testBoxWidth();
-    testExtraPhysics();
-    testVoice();
-    testLiveModulation();
-    testPacketGauge();
-    testLeakLatch();
-    testLeakPacketChange();
-    testPolyMonoIdentity();
-    testPolyVoices();
-    testPolySteal();
-    testPolyModeSwitch();
-    testPolySnapshotSilent();
-    testPolyFadingFreeFirst();
-    testPolyFused();
-    testPolyBudget();
-    testPolyRealtime();
-    testPolyMixLevel();
-    testPolyTiming();
-    testCost();
+int main(int argc, char** argv) {
+    // qs_tests [name ...]: only the tests whose name contains one of the arguments
+    struct Test { const char* name; void (*run)(); };
+    const Test tests[] = {
+        {"testGolden", testGolden},
+        {"testAnalysis", testAnalysis},
+        {"testSolverParity", testSolverParity},
+        {"testExtraCases", testExtraCases},
+        {"testLatticeBands", testLatticeBands},
+        {"testLatticeLive", testLatticeLive},
+        {"testRabi", testRabi},
+        {"testPosition", testPosition},
+        {"testDirection", testDirection},
+        {"testIdleLandscape", testIdleLandscape},
+        {"testFollow", testFollow},
+        {"testWindow", testWindow},
+        {"testConservation", testConservation},
+        {"testPitch", testPitch},
+        {"testScanBandLimit", testScanBandLimit},
+        {"testRealtimeSafety", testRealtimeSafety},
+        {"testLiveChanges", testLiveChanges},
+        {"testParametricResonance", testParametricResonance},
+        {"testEdgeCases", testEdgeCases},
+        {"testBoxWidth", testBoxWidth},
+        {"testExtraPhysics", testExtraPhysics},
+        {"testVoice", testVoice},
+        {"testLiveModulation", testLiveModulation},
+        {"testPacketGauge", testPacketGauge},
+        {"testLeakLatch", testLeakLatch},
+        {"testLeakPacketChange", testLeakPacketChange},
+        {"testPolyMonoIdentity", testPolyMonoIdentity},
+        {"testPolyVoices", testPolyVoices},
+        {"testPolySteal", testPolySteal},
+        {"testPolyModeSwitch", testPolyModeSwitch},
+        {"testPolySnapshotSilent", testPolySnapshotSilent},
+        {"testPolyFadingFreeFirst", testPolyFadingFreeFirst},
+        {"testPolyFused", testPolyFused},
+        {"testPolyBudget", testPolyBudget},
+        {"testPolyRealtime", testPolyRealtime},
+        {"testPolyMixLevel", testPolyMixLevel},
+        {"testPolyTiming", testPolyTiming},
+        {"testFeatureCost", testFeatureCost},
+        {"testCost", testCost},
+    };
+    for (const auto& t : tests) {
+        bool run = argc < 2;
+        for (int i = 1; i < argc; ++i) run = run || std::strstr(t.name, argv[i]) != nullptr;
+        if (run) t.run();
+    }
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;
 }
