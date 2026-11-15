@@ -110,6 +110,9 @@ SchrodingerAudioProcessor::SchrodingerAudioProcessor()
       apvts(*this, nullptr, "SchrodingerSynth", qsp::createLayout()),
       reader_(apvts),
       snapshots_(std::make_unique<qsp::TripleBuffer<qs::Snapshot>>()) {
+    // A fresh instance starts on the Barrier box preset (a host restoring a saved
+    // state overrides it); before the analysis thread starts, so it analyses this.
+    applyPreset(presetNames().indexOf("Barrier box"));
     analysis_ = std::make_unique<AnalysisThread>(reader_, eRef_);
     analysis_->startThread();
 }
