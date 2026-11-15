@@ -17,12 +17,11 @@
 //     of distance): |psi|^2 its height; plain snow (the phase's tint and V's ice and rock
 //     only with their settings on); plus far mountains and drifts, read filtered over each
 //     vertex's patch so the distance does not alias.
-//   - Light ribbons: each partial of every sounding note (its energy levels, as the engine
-//     plays them: levelPartials) deposits, a row per 1 / ROWS_PER_Z of distance in a texture
-//     ring, just ahead of the eye: where it wanders around its note's axis (on its key's
-//     line, Sleigh drop below the eye; wanderOffset), brightness, width and tint; nothing
-//     deposited changes after, and the ribbons are drawn between consecutive deposits,
-//     streaming away from under the sleigh with the ground.
+//   - Light ribbons: one from each of the sleigh's runners, laid a row per 1 / ROWS_PER_Z of
+//     distance in a texture ring at the runner (on the snow under the eye): its height (the
+//     real or imaginary part of the sounding partials' phasor: runnerHeights), brightness,
+//     width and tint; nothing laid changes after, and each ribbon is drawn between
+//     consecutive rows, streaming away behind the sleigh with the ground.
 //   - Note tracks on the road (off by default): each sounding note sprays parallel stripes
 //     into the snow of its own key's lane, one per chosen partial (paintTracks), a ring of
 //     rows read through a lane lookup texture built from keyLayout(), static once laid.
@@ -37,6 +36,7 @@
 // test/highway_gl_test.mjs; nothing here touches the DOM at module load.
 import { RING, POINTS } from './landscape.js';
 import { TREE_MODELS, WOOD, triangleEdges } from './tree-models.js';
+import { SLEIGH, SLEIGH_PART, SLEIGH_GAUGE, SLEIGH_TAIL } from './sleigh-model.js';
 
 export { POINTS };
 
@@ -476,32 +476,22 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
   }
   return k;
 }
-// The light ribbons stream from under the sleigh (the eye): each sounding note's partials
-// wander around an axis set by its place on the keyboard (ribbonAxisX), Sleigh drop below
-// the eye. Each partial moves
-// left-right and up-down at its own two rates, both from its ratio r to the note's
-// frequency: across A sin(Omega r t + a), up A v sin(Omega k r t + b) (Omega: Wander speed;
-// k: Vertical rate, about 0.809, so the two never lock into a circle; A from its population,
-// Wander size min..max; v: Up-down size), from phases a, b set by its index so a note's
-// partials start spread. Figure-eights, loops and wandering lines: a harmonic partial's
-// pattern repeats, an inharmonic one's drifts.
-export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // partials at once; rows (12.8 units of distance)
-export const TRAIL_NEAR = 0.15;   // a deposit's depth (in the view, so times the eye's height in true lengths): just ahead of the eye
+// The light ribbons: one from each of the sleigh's runners, the sound's phasor split in two:
+// each chosen partial of each sounding note turns at Ribbon wave speed times its ratio to its
+// note (wanderStep, from a start set by its index: wanderStart); summed as w exp(i theta),
+// the left runner's ribbon rides at the real part and the right's at the imaginary part
+// (runnerHeights), a quarter-cycle apart for one partial, interweaving for many.
+export const TRAIL_SLOTS = 2, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // the two runners; rows (12.8 units of distance)
+export const RUNNER_Z = SLEIGH_TAIL / 1.8;   // the runners lay their ribbons where they end, this far ahead of the point under the eye (true lengths)
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-// The starting phases [across, up] of the partial with this index in its note.
+// The starting phases [first, second] of the partial with this index in its note.
 export function wanderStart(index, out = [0, 0]) { out[0] = GOLDEN_ANGLE * index; out[1] = GOLDEN_ANGLE * (2 * index + 1); return out; }
-// How far a phase turns in dt seconds at speed (radians a second) times rate (the ratio, or k times it).
+// How far a phase turns in dt seconds at speed (radians a second) times rate (its ratio).
 export function wanderStep(rate, speed, dt) { return (Number.isFinite(rate) ? rate : 0) * speed * Math.max(0, dt); }
-// The offset [across, up] of a partial with population share w (0..1) at phases px, py.
-export function wanderOffset(w, px, py, aMin, aMax, upDown, out = [0, 0]) {
-  const A = inRange(w, Math.min(aMin, aMax), Math.max(aMin, aMax), false);
-  out[0] = A * Math.sin(px); out[1] = A * upDown * Math.sin(py);
-  return out;
-}
-// Which of a note's partials get ribbons: the identities of its strongest top (Ribbons per
-// note), none below floor of its strongest. ids, weights: k of each (info's identities, the
-// partials' weights). Decided at the note-on and when the analysed levels change, not each
-// frame, so a held note's ribbons do not come and go as the weights wobble.
+// Which of a note's partials feed the ribbons: the identities of its strongest top (Ribbons
+// per note), none below floor of its strongest. ids, weights: k of each (info's identities,
+// the partials' weights). Decided at the note-on and when the analysed levels change, not
+// each frame, so a held note's partials do not come and go as the weights wobble.
 export const RIBBON_FLOOR = 0.05;
 export function strongestPartials(ids, weights, k, top, floor = RIBBON_FLOOR) {
   let most = 0;
@@ -512,15 +502,15 @@ export function strongestPartials(ids, weights, k, top, floor = RIBBON_FLOOR) {
   order.sort((a, b) => weights[b] - weights[a] || a - b);
   return order.slice(0, Math.max(0, Math.round(top))).map((j) => ids[j]);
 }
-// A note's ribbon bundle's axis across (true lengths): Ribbon spread times its place on the
-// keyboard lo..hi, -1 at the lowest key to +1 at the highest (smoothstepped), about the
-// camera's axis (X 0: the vanishing point), whatever the lanes.
-export function ribbonAxisX(note, lo, hi, spread) {
-  const t = Math.min(1, Math.max(0, (note - lo) / Math.max(1, hi - lo)));
-  return spread * (2 * t * t * (3 - 2 * t) - 1);
+// The two runners' ribbon heights above the snow [left, right] (true lengths) from the summed
+// phasor re + i im of total weight W: base + swing (1 + part / W) / 2, so each swings between
+// base and base + swing and never under the snow.
+export function runnerHeights(re, im, W, base, swing, out = [0, 0]) {
+  const w = Math.max(W, 1e-9);
+  out[0] = base + swing * 0.5 * (1 + Math.max(-1, Math.min(1, re / w)));
+  out[1] = base + swing * 0.5 * (1 + Math.max(-1, Math.min(1, im / w)));
+  return out;
 }
-// The axis's height above the snow (true lengths): Sleigh drop below the eye c, never under floor.
-export function ribbonAxis(c, drop, floor) { return Math.max(c - drop, floor); }
 
 // Paints a ring row (SPEC_W bytes) with the note tracks: each sounding note a set of
 // parallel stripes in its own key's lane, one per chosen partial (list rows of stride: the
@@ -1431,6 +1421,74 @@ void main() {
 `;
 
 
+// The sleigh we ride (sleigh-model.js), on the snow under the eye: following the land there,
+// pitched to its slope between its rear and its front (seatAt), its runners Runner spacing
+// apart; moonlit with a dusting of snow, its iron and gold with a sheen. The camera is not
+// where the eye stands: tilt() pitches the world about the ground one eye height ahead, so a
+// camera looking up sits low and behind the eye, down at the snow at the low crane and in
+// the sleigh's own tub at the middle one. So SLEIGH_FS sees through whatever of it is nearer
+// the camera than about a metre, or higher than the camera: it never rises over the
+// view, only the sleigh below the camera shows.
+const SLEIGH_VS = COMMON + FOG + HEIGHT + LIGHT + `
+layout(location = 0) in vec3 aPos;    // metres, the sleigh's frame (sleigh-model.js)
+layout(location = 1) in vec3 aNrm;
+layout(location = 2) in float aPart;
+uniform vec4 uSleigh;  // across scale (Runner spacing over the built gauge), 0, 0, 0
+out vec3 vCol;
+out vec3 vFogC;
+out float vFog;
+out vec3 vSeen;     // where the camera sees it, true lengths
+out float vBelow;   // how far below the camera, true lengths
+void main() {
+  float s = uLook2.y;
+  vec3 q = aPos / 1.8;                  // true lengths
+  q.x *= uSleigh.x;
+  // the snow under its rear and its front: its height there, and its pitch between
+  float zr = 0.2 / 1.8, zf = -1.3 / 1.8;
+  float hr = seatAt(0.0, zr * s) / s, hf = seatAt(0.0, zf * s) / s;
+  float pitch = atan(hr - hf, zr - zf), cp = cos(pitch), sp = sin(pitch), cz = 0.5 * (zr + zf), hc = 0.5 * (hr + hf);
+  float yy = q.y * cp + (q.z - cz) * sp, zz = -q.y * sp + (q.z - cz) * cp + cz;
+  vec3 n = vec3(aNrm.x / max(uSleigh.x, 1e-3), aNrm.y * cp + aNrm.z * sp, -aNrm.y * sp + aNrm.z * cp);
+  vec3 p = vec3(q.x * s, (hc + yy) * s - 1.0, zz * s);
+  vec4 cpos = project(p);
+  gl_Position = cpos;
+  vec3 N = normalize(n);
+  if (dot(N, uEyeS.xyz - p) < 0.0) N = -N;   // two-sided
+  int part = int(aPart + 0.5);
+  vec3 alb = part == ${SLEIGH_PART.BODY} ? vec3(0.42, 0.035, 0.05) : part == ${SLEIGH_PART.TRIM} ? vec3(0.78, 0.55, 0.16) : part == ${SLEIGH_PART.IRON} ? vec3(0.09, 0.09, 0.1) : vec3(0.22, 0.13, 0.07);
+  float snow = smoothstep(0.75, 0.95, N.y) * (part == ${SLEIGH_PART.TRIM} ? 0.15 : part == ${SLEIGH_PART.IRON} ? 0.2 : 0.35);   // a dusting on what faces up
+  float dist = length(tilt(p)) / s;
+  vec3 sheen = part == ${SLEIGH_PART.TRIM} ? moonSheen(p, N, 40.0, vec3(0.8, 0.6, 0.25), 1.4, dist)
+             : part == ${SLEIGH_PART.IRON} ? moonSheen(p, N, 60.0, vec3(0.5), 1.2, dist)
+             : moonSheen(p, N, 18.0, vec3(0.04), 0.9, dist) * (0.3 + snow);
+  vCol = moonlit(mix(alb, SNOW * 0.9, snow), N, max(p.z, 0.02)) + sheen;
+  vFogC = fogColour(vec2((cpos.x / cpos.w + 1.0) * 0.5 * uView.x, (1.0 - cpos.y / cpos.w) * 0.5 * uView.y));
+  vFog = fogAt(max(p.z, 0.0));
+  vSeen = tilt(p) / s;
+  vBelow = (cos(uTilt.x) - sin(uTilt.x) - 1.0 - p.y) / s;   // the camera's height: tilt() inverted at the origin
+}
+`;
+
+const SLEIGH_FS = `#version 300 es
+precision highp float;
+in vec3 vCol;
+in vec3 vFogC;
+in float vFog;
+in vec3 vSeen;
+in float vBelow;
+uniform vec4 uWire;    // 1: drawing the edges (the Wireframe switch)
+out vec4 o;
+void main() {
+  // seen through near the camera and above it (a fixed dither, so no sorting), per pixel:
+  // a panel's corners can be far off while its middle passes the camera
+  float clear = smoothstep(0.6 / 1.8, 1.1 / 1.8, length(vSeen)) * smoothstep(0.0, 0.1 / 1.8, vBelow);
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  if (clear < 0.999 && clear <= dither) discard;
+  if (uWire.x > 0.0) { o = vec4(mix(vec3(1.0, 0.75, 0.2), vec3(0.3, 0.22, 0.06), vFog), 1.0); return; }
+  o = vec4(mix(vCol, vFogC, vFog), 1.0);
+}
+`;
+
 const TRI_VS = `#version 300 es
 void main() {
   vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1));
@@ -1684,7 +1742,7 @@ function compile(gl, type, src) {
 // Debug switches (GLScene options.off, the Debug panel, ?gloff=): parts of the scene left
 // out, read by the shaders as uniforms (setOn), so they change live. (15 at most: the
 // fourth uniform's last place is the debug view.)
-export const SWITCHES = ['filter', 'moon', 'mountains', 'spectrum', 'trails', 'detail', 'displace', 'light', 'snow', 'stars', 'fog', 'pines', 'aurora'];
+export const SWITCHES = ['filter', 'moon', 'mountains', 'spectrum', 'trails', 'detail', 'displace', 'light', 'snow', 'stars', 'fog', 'pines', 'aurora', 'sleigh'];
 // The Debug panel's views of the ground (0: the scene as it is).
 export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase of psi', 'potential V'];
 function switches(off) {
@@ -1732,6 +1790,7 @@ export class GLScene {
     const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uSpecC', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
+    this.sleighProg = program(gl, SLEIGH_VS, SLEIGH_FS, [...U_VIEW, ...U_HEIGHT, 'uSleigh', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB', 'uAurD'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
 
@@ -1784,6 +1843,19 @@ export class GLScene {
     gl.bindVertexArray(this.groundVao);
 
     this.emptyVao = gl.createVertexArray();
+
+    // the sleigh: its triangles, and its edges for the Wireframe switch
+    this.sleighVao = gl.createVertexArray();
+    gl.bindVertexArray(this.sleighVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, SLEIGH.data, gl.STATIC_DRAW);
+    for (const [loc, n, off] of [[0, 3, 0], [1, 3, 12], [2, 1, 24]]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 28, off);
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangleEdges(SLEIGH.verts), gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
 
 
     // the forest: a ring pool per tree model, each tree written once, instanced; and each
@@ -2161,6 +2233,24 @@ export class GLScene {
           this.drawForest(k, T.u, gl.LINES, k.edgeCount, true);
           gl.depthFunc(gl.LESS);
         }
+      }
+      gl.bindVertexArray(null);
+    }
+
+    // the sleigh we ride, on the snow under us
+    if (v.sleighOn && !this.off.has('sleigh')) {
+      const P = this.sleighProg;
+      gl.useProgram(P.p); this.setOn(P);
+      this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy);
+      gl.uniform4f(P.u.uSleigh, (v.runnerSpacing || SLEIGH_GAUGE / 1.8) * 1.8 / SLEIGH_GAUGE, 0, 0, 0);
+      gl.bindVertexArray(this.sleighVao);
+      gl.uniform4f(P.u.uWire, 0, 0, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, SLEIGH.verts);
+      if (v.wire) {
+        gl.uniform4f(P.u.uWire, 1, 0, 0, 0);
+        gl.depthFunc(gl.LEQUAL);
+        gl.drawElements(gl.LINES, SLEIGH.verts * 2, gl.UNSIGNED_SHORT, 0);
+        gl.depthFunc(gl.LESS);
       }
       gl.bindVertexArray(null);
     }

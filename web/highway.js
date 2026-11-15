@@ -18,17 +18,19 @@
 // In the WebGL scene each signal drives exactly one thing, through one range from a MIN to
 // a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
 // speeds):
-//   Each note leaves a bundle of light ribbons, streaming from under the sleigh (Sleigh drop
-//   below the eye), one per partial of its energy levels (the engine's, as it plays them):
-//   note key -> where its ribbon bundle runs (its place on the keyboard about the camera's
-//   axis, out to Ribbon spread either side: low notes left, the middle ahead); note pitch ->
-//   which partials (and, with the other notes', the crane: below); each partial's
-//   frequency ratio to the note -> how its ribbon wanders around the bundle's axis, left-right
-//   at Wander speed times the ratio and up-down at Vertical rate times that (figure-eights
-//   and loops: a harmonic partial's repeat, an inharmonic one's drift); population -> how far
-//   it wanders (Wander size min..max; Up-down size); envelope (times population) -> its brightness as it is laid; velocity -> its
-//   thickness (Ribbon thickness min..max); key colour -> its tint (a white key's holly red, a
-//   black key's gold, with a little of the partial's own hue). |psi|^2 -> the land's height (0..|psi|² height); the land
+//   We ride a sleigh facing backward (sleigh-model.js; Show sleigh: drawn on the snow under
+//   the eye, seen through near the camera and above it, so only what is below the camera
+//   shows: its rear rail and runner tails at the bottom of the view from a middling crane,
+//   nothing of it at the lowest or the highest), and each of its two runners leaves a light ribbon on the
+//   snow behind us (Runner spacing apart). The sounding notes' chosen partials (their energy
+//   levels, as the engine plays them; Ribbons per note) are summed as a phasor, each turning
+//   at Ribbon wave speed times its ratio to its note: its real part -> the left runner's
+//   ribbon's height, its imaginary part -> the right's (Ribbon height .. + Ribbon swing; as
+//   the synth's Re / Im output, left and right); their loudness together (population times
+//   envelope) -> the ribbons' brightness; velocity (the hardest sounding) -> their thickness
+//   (Ribbon thickness min..max); the loudest note's key colour -> their tint (a white key's
+//   holly red, a black key's gold). Note pitch -> which partials (and, with the other notes',
+//   the crane: below). |psi|^2 -> the land's height (0..|psi|² height); the land
 //   is plain snow (V and the phase tint nothing on it); the phase of psi along the box -> the northern lights' folds (its
 //   unwrapped path: a gentle sideways waviness); the energy levels sounding (each note's
 //   ribbons' partials) -> the northern lights' rays too, laid along each curtain like a
@@ -63,7 +65,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, wanderStart, wanderStep, runnerHeights, RUNNER_Z, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
@@ -324,9 +326,9 @@ const FLAKES = 220;             // the 2D road's flakes: half of them fall in a 
 const MIN_ROAD = 40;     // px from horizon to near edge below which no road is drawn (piano scrolled up)
 const UNDER_KEYS = 0.4;  // the road continues under the piano for this fraction of its height
 const LIVE_VELOCITY = 0.8; // live notes reach the highway without their velocity
-const SOUND_STRIDE = 5, PART_STRIDE = 10;
+const SOUND_STRIDE = 5, PART_STRIDE = 10;   // numbers per note sounding (soundNotes), per partial (partialList)
 const EMIT_BEHIND_M = 3;   // the history is emitted this far behind where the trees are planted (metres)
-const RIBBON_FLOOR_M = 0.1, RIBBON_SKIM_M = 0.03;   // a ribbon bundle's axis never lower above the snow; nor a ribbon itself   // numbers per note sounding (soundNotes), per partial (partialList)
+const PHASE_SLOTS = 64;   // partials (per note instance) whose phases the ribbons' phasor keeps at once
 const NOTE_TRAVEL = 1.3;   // the WebGL scene keeps a note this many TRAVELs after it (at 1x): its release
 const NOTE_DEPTH = BASE_SPEED * TRAVEL * NOTE_TRAVEL;   // world Z: how far back that is
 const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
@@ -404,24 +406,22 @@ export class NoteHighway {
     this.partials = new Float64Array(2 * 64);
     this.scanW = new Float64Array(12);
     this.specRow = new Uint8Array(SPEC_W);
-    // the partials sounding this frame, and the light trails' slots
+    // the partials sounding this frame, and the phases of the ribbons' phasor
     this.partialList = new Float64Array(PART_STRIDE * 256);
     this.partialInfo = new Float64Array(2 * 64);
-    // each slot's partial: its note (-1 free), its identity, its note's note-on time
-    this.trailNote = new Float64Array(TRAIL_SLOTS).fill(-1);
-    this.trailId = new Float64Array(TRAIL_SLOTS);
-    this.trailOn = new Float64Array(TRAIL_SLOTS);
-    this.trailGen = new Float64Array(TRAIL_SLOTS);
-    this.trailPhase = new Float64Array(TRAIL_SLOTS);    // each slot's phase across
-    this.trailPhaseY = new Float64Array(TRAIL_SLOTS);   // ... and up
+    // each slot's partial: its note (-1 free), its identity, its note's note-on time, its phase
+    this.trailNote = new Float64Array(PHASE_SLOTS).fill(-1);
+    this.trailId = new Float64Array(PHASE_SLOTS);
+    this.trailOn = new Float64Array(PHASE_SLOTS);
+    this.trailPhase = new Float64Array(PHASE_SLOTS);
     this.wanderOut = [0, 0];
-    this.trailSeen = new Uint8Array(TRAIL_SLOTS);
-    this.trailSlotOf = new Int32Array(256);
+    this.trailSeen = new Uint8Array(PHASE_SLOTS);
     this.trailGens = 0;
     this.trailIdx = -Infinity;
     this.trailSpan = new Float64Array(2);
     this.trailRow = new Float32Array(4 * (1 + 2 * TRAIL_SLOTS));
-    this.wanderOff = [0, 0];
+    this.runnerH = [0, 0];
+    this.trailSounding = false;
     this.trailLit = -Infinity;
     this.synthParams = START;   // the page's starting preset, until setEnvelope brings the live parameters
     this.specIdx = -Infinity;      // the last spectrum row written
@@ -1085,61 +1085,66 @@ export class NoteHighway {
     for (let j = 0; j < 3; ++j) v.auroraDrift[j] = still ? 0 : auroraDrift(t + 17.3 * j, set.auroraPeriod * AURORA_PERIODS[j], set.auroraDrift);
   }
 
-  // The light ribbons, streaming from under the sleigh: each partial of each note keeps its
-  // slot while it sounds (a new one at its note's note-on: a key struck again while its last
-  // note still releases starts ribbons of its own). Its two phases, across and up, start by
-  // its index (wanderStart) and turn at Wander speed times its ratio to the note, the up one
-  // times Vertical rate too (wanderStep). Each row of distance it deposits, just ahead of the
-  // eye: where it has wandered around its note's axis (ribbonAxisX: its place on the
-  // keyboard about the camera's axis, Ribbon spread out; Sleigh drop
-  // below the eye; A sin of each phase, A from its population: wanderOffset), its brightness (population times
-  // envelope), its width (the velocity, Ribbon thickness min..max), its key's colour and its
-  // own hue. Nothing deposited changes after: it stays where it was laid and recedes.
+  // The light ribbons: one from each of the sleigh's runners, the two halves of the sound's
+  // phasor. Each sounding note's chosen partials (Ribbons per note) turn, each a phase of
+  // its own from its note-on (a slot per partial per note instance: wanderStart, then
+  // wanderStep at Ribbon wave speed times its ratio to the note); summed as w exp(i theta)
+  // (w: population times envelope), the left runner's ribbon rides at the real part and the
+  // right's at the imaginary part, between Ribbon height and Ribbon height + Ribbon swing
+  // above the snow (runnerHeights), a quarter-cycle apart for one partial. Each row of
+  // distance both are laid at their runners (Runner spacing apart, just ahead of the point
+  // under the eye), as bright as the partials are loud together, as wide as the hardest
+  // note sounding, tinted by the loudest note's key. Nothing laid changes after; in silence
+  // nothing is laid.
   updateTrails(list, n, d, dt) {
-    const v = this.glView, set = this.settings, L = this.layout, S = PART_STRIDE;
-    const kNote = this.trailNote, kId = this.trailId, kOn = this.trailOn, gen = this.trailGen, ph = this.trailPhase, phY = this.trailPhaseY, seen = this.trailSeen;
+    const v = this.glView, set = this.settings, S = PART_STRIDE;
+    const kNote = this.trailNote, kId = this.trailId, kOn = this.trailOn, ph = this.trailPhase, seen = this.trailSeen;
     const wMax = Math.max(set.ribbonMaxCm, 1e-3), wMin = Math.min(set.ribbonMinCm, wMax);
     seen.fill(0);
-    const slotOf = this.trailSlotOf;
+    let re = 0, im = 0, W = 0, vel = 0, loud = -1, loudW = 0;
     for (let i = 0; i < n; ++i) {
       const q = S * i, note = list[q], id = list[q + 1], on0 = list[q + 7];
       let k = -1;
-      for (let j = 0; j < TRAIL_SLOTS; ++j) if (kNote[j] === note && kId[j] === id && Math.abs(kOn[j] - on0) < 1e-3) { k = j; break; }
+      for (let j = 0; j < PHASE_SLOTS; ++j) if (kNote[j] === note && kId[j] === id && Math.abs(kOn[j] - on0) < 1e-3) { k = j; break; }
       const fresh = k < 0;
-      if (fresh) {   // its note-on: a free slot, a new tag, its starting phases
+      if (fresh) {   // its note-on: a free slot, its starting phase
         k = kNote.indexOf(-1);
-        if (k < 0) { slotOf[i] = -1; continue; }
-        kNote[k] = note; kId[k] = id; kOn[k] = on0; gen[k] = ++this.trailGens;
-        wanderStart(list[q + 9], this.wanderOut); ph[k] = this.wanderOut[0]; phY[k] = this.wanderOut[1];
+        if (k < 0) continue;
+        kNote[k] = note; kId[k] = id; kOn[k] = on0;
+        ph[k] = wanderStart(list[q + 9], this.wanderOut)[0];
       }
       seen[k] = 1;
-      slotOf[i] = k;
-      if (!fresh) { ph[k] += wanderStep(list[q + 2], set.wanderSpeed, dt); phY[k] += wanderStep(list[q + 2] * set.verticalRate, set.wanderSpeed, dt); }
+      if (!fresh) ph[k] += wanderStep(list[q + 2], set.wanderSpeed, dt);
+      const w = list[q + 4];
+      re += w * Math.cos(ph[k]); im += w * Math.sin(ph[k]); W += w;
+      vel = Math.max(vel, list[q + 5]);
+      if (w > loudW) { loudW = w; loud = i; }
     }
-    for (let k = 0; k < TRAIL_SLOTS; ++k) if (!seen[k]) kNote[k] = -1;   // its partial is gone: free (its ribbon ends)
+    for (let k = 0; k < PHASE_SLOTS; ++k) if (!seen[k]) kNote[k] = -1;   // its partial is gone: free
     const span = specAdvance(this.trailIdx, d, ROWS_PER_Z, TRAIL_ROWS, this.trailSpan);
     v.trailPos = (((d * ROWS_PER_Z) % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS;
     v.trailGain = 1;
     if (span[0] > span[1]) return false;
     this.trailIdx = span[1];
-    if (n > 0) this.trailLit = d;
+    const sounding = W > 1e-6;
+    if (sounding) { if (!this.trailSounding) this.trailGens++; this.trailLit = d; }   // after a silence, new ribbons (not joined across it)
+    this.trailSounding = sounding;
     // silent for longer than the ring holds: its rows are all dark already (a row left
-    // unwritten would show what was deposited there a lap ago)
-    else if (!(d - this.trailLit < TRAIL_ROWS / ROWS_PER_Z || this.trailLit > d)) return false;
-    const row = this.trailRow, ce = 1 / v.look[5], off = this.wanderOff;
-    const axis = ribbonAxis(ce, set.sleighDropM / EYE_M, RIBBON_FLOOR_M / EYE_M), aMin = set.wanderMinM / EYE_M, aMax = set.wanderMaxM / EYE_M;
+    // unwritten would show what was laid there a lap ago)
+    if (!sounding && !(d - this.trailLit < TRAIL_ROWS / ROWS_PER_Z || this.trailLit > d)) return false;
+    const row = this.trailRow, h = this.runnerH;
     row.fill(0);
-    row[0] = TRAIL_NEAR * ce;   // the depth this row is laid at (true lengths): just ahead of the eye
-    for (let i = 0; i < n; ++i) {
-      const k = slotOf[i], q = S * i, note = list[q], ki = note - (L ? L.lo : 0);
-      if (k < 0 || !L || ki < 0 || note > L.hi) continue;   // no key for it
-      const keyX = ribbonAxisX(note, L.lo, L.hi, set.ribbonSpreadM / EYE_M);   // its bundle's axis: its place on the keyboard about the camera's axis
-      wanderOffset(list[q + 8], ph[k], phY[k], aMin, aMax, set.upDownSize, off);
-      const o = 4 * (1 + 2 * k), pitch = 69 + 12 * Math.log2(list[q + 3] / 440);
-      row[o] = keyX + off[0]; row[o + 1] = Math.max(axis + off[1], RIBBON_SKIM_M / EYE_M); row[o + 2] = Math.min(1, list[q + 4]); row[o + 3] = gen[k];
-      row[o + 4] = inRange(list[q + 5], wMin, wMax, wMin > 0) / 100 / EYE_M;   // its width, true lengths
-      row[o + 5] = list[q + 6];                                                // its key: 0 white, 1 black
-      row[o + 6] = ((pitch / 12) % 1 + 1) % 1;                                 // its own hue: its pitch class
+    row[0] = RUNNER_Z;   // the depth this row is laid at (true lengths): the runners, just ahead of the point under the eye
+    if (sounding) {
+      runnerHeights(re, im, W, set.ribbonBaseM / EYE_M, set.ribbonSwingM / EYE_M, h);
+      const half = 0.5 * set.runnerSpacingM / EYE_M, q = S * loud, pitch = 69 + 12 * Math.log2(list[q + 3] / 440);
+      for (let r = 0; r < 2; ++r) {
+        const o = 4 * (1 + 2 * r);
+        row[o] = r === 0 ? -half : half; row[o + 1] = h[r]; row[o + 2] = Math.min(1, W); row[o + 3] = this.trailGens * 2 + r;
+        row[o + 4] = inRange(vel, wMin, wMax, wMin > 0) / 100 / EYE_M;   // its width, true lengths
+        row[o + 5] = list[q + 6];                                           // the loudest note's key: 0 white, 1 black
+        row[o + 6] = ((pitch / 12) % 1 + 1) % 1;                           // and its hue
+      }
     }
     this.scene.writeTrails(row, span[0], span[1]);
     return true;
@@ -1420,6 +1425,8 @@ export class NoteHighway {
     v.auroraDir = set.auroraDirDeg * DEG; v.auroraWidth = set.auroraWidthDeg * DEG;   // the northern lights' arc
     v.specGain = set.spectrum;
     v.treesOn = set.trees;
+    v.sleighOn = set.sleigh;
+    v.runnerSpacing = set.runnerSpacingM / EYE_M;
     v.wire = !!set.wire;
     v.snowTime = t;
     v.audioNow = now;
