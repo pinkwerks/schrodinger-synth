@@ -27,7 +27,9 @@
 //   12 active (0/1) 13 serial (low 24 bits exact)  14, 15 reserved (0)
 //
 // Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
-//    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels
+//    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels (n, at most 64)
+//    6 .. 69   the n most populated levels' energies (by population; 0 past n)
+//   70 .. 133  their populations
 //
 // Voice (the choir, qs::Voice in core/include/qs/voice.h): each engine handle owns
 // one formant voice that shapes the engine's output in place. A voice frame is
@@ -65,7 +67,8 @@ namespace {
 
 constexpr int kParamCount = 31;
 constexpr int kSnapHeader = 16;
-constexpr int kAnalysisCount = 6;
+constexpr int kAnalysisLevels = 64;  // qs::Analysis::energy / population
+constexpr int kAnalysisCount = 6 + 2 * kAnalysisLevels;
 
 struct Handle {
     qs::Engine engine;
@@ -226,6 +229,11 @@ QS_API double qs_analyse(const double* params, int gridPoints, double* out) {
         out[3] = a.eSpread;
         out[4] = a.eClassical;
         out[5] = a.levels;
+        for (int i = 0; i < kAnalysisLevels; ++i) {
+            const bool in = i < a.levels;
+            out[6 + i] = in ? a.energy[i] : 0.0;
+            out[6 + kAnalysisLevels + i] = in ? a.population[i] : 0.0;
+        }
     }
     return (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) ? a.eRef : 0.0;
 }

@@ -69,6 +69,8 @@ const analysis = new AnalysisScheduler({
   publish: (value, result) => {
     eRef = value;
     post({ type: 'eRef', value });
+    // the scene's lanes glow at the partials the physics plays: the analysed levels
+    highway.setLevels?.(value > 0 && result && result.energy ? { eRef: value, energy: result.energy, population: result.population } : null);
     // the plot's readout line shows the eRef in use; only a failure is reported here
     if (result && result.error) setStatus(`analysis failed: ${result.error}`, true);
   },

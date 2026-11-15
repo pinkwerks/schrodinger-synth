@@ -4,7 +4,7 @@
 //   in:  { type: 'init', bytes }            wasm bytes from the main thread
 //        { type: 'analyse', id, params }    params: Float64Array(31), C field order
 //   out: { type: 'ready' }
-//        { type: 'result', id, eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, ms }
+//        { type: 'result', id, eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, energy, population, ms }
 //        { type: 'error', id?, message }
 import { instantiateQs } from './qs-api.js';
 

@@ -87,12 +87,16 @@ export class QsWasm {
     return this.paramPtr;
   }
 
-  // Returns { eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels }. eRef is the
-  // value to publish: 0 unless the analysis is valid, finite and positive.
+  // Returns { eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, energy, population }.
+  // eRef is the value to publish: 0 unless the analysis is valid, finite and positive.
+  // energy and population (Float64Array(levels), copies) are the most populated
+  // eigenlevels of the initial packet, by population: the partials the Probe read-out plays.
   analyse(params, gridPoints = 512) {
     const eRef = this.x.qs_analyse(this.writeParams(params), gridPoints, this.analysisPtr);
-    const a = this.f64(this.analysisPtr, 6);
-    return { eRef, valid: a[0] === 1, eRefRaw: a[1], eMean: a[2], eSpread: a[3], eClassical: a[4], levels: a[5] };
+    const a = this.f64(this.analysisPtr, this.x.qs_analysis_count());
+    const n = Math.max(0, Math.min(64, a[5] | 0));
+    return { eRef, valid: a[0] === 1, eRefRaw: a[1], eMean: a[2], eSpread: a[3], eClassical: a[4], levels: a[5],
+      energy: a.slice(6, 6 + n), population: a.slice(70, 70 + n) };
   }
 
   createEngine(gridPoints = 512) {
