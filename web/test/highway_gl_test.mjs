@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, RIBBON_FLOOR, hillHeight, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -398,8 +398,6 @@ console.log('\n-- one signal, one job: gifts and the ground');
   check(tumbleAt(5, 1.2, 7) === tumbleAt(1.2, 1.2, 7) && tumbleAt(0.6, 1.2, 7) === 4.2 && tumbleAt(-1, 1.2, 7) === 0, 'it tumbles at a constant rate until contact and keeps that pose after');
   check(giftYaw(0) === 0 && near(giftYaw(P_SCALE), Math.PI / 2) && near(giftYaw(-10 * P_SCALE), -Math.PI / 2) && near(giftYaw(P_SCALE / 2), Math.PI / 4),
     'a gift turns towards the way the packet moves, in proportion to <p>, up to 90 degrees');
-  check(vMaterial(0) === 0 && vMaterial(0.15) === 0 && near(vMaterial(0.5), 0.5) && vMaterial(0.85) === 1 && vMaterial(1) === 1 && vMaterial(0.3) < vMaterial(0.6),
-    'V turns the snow to ice and rock as it rises: none in the well, all of it up the walls, smoothly between');
 }
 
 console.log('\n-- scene settings: stored, clamped, defaulted');
@@ -408,7 +406,7 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   const d = defaultSettings();
   check(d.sway === 1 && d.terrain === 1 && d.trees && d.gifts && d.snow && d.trails, 'defaults: everything at 1 and on');
-  check(d.spectrum === 0 && d.vSurface === 0 && d.phaseTint === 0, 'and plain snow: no paint on the road (the light ribbons carry the energy levels), no V surface, no phase colour');
+  check(d.spectrum === 0 && !('vSurface' in d) && !('phaseTint' in d), 'and plain snow: no paint on the road (the light ribbons carry the energy levels), no V surface, no phase colour');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d) && JSON.stringify(loadSettings(null)) === JSON.stringify(d), 'nothing stored (or no storage): the defaults');
   const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, gifts: 'no', snow: false, extra: 1 });
   check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.gifts === true && c.snow === false && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
@@ -596,8 +594,8 @@ console.log('\n-- the eye moves: the land keeps its heights in true lengths');
   for (let i = 0; i <= 60; ++i) log.record(100 + i / 30, 1.5 * (i / 30));
   const heightAt = (eyeM, X, w) => {
     const me = {
-      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02 },
-      settings: { bandFlat: 0.6, detail: 1 }, distLog: log, roadOk: true, dist: 3, lastNow: 102, background: { ring },
+      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02, emitZ: -10 / 1.8 },
+      settings: { bandFlat: 0.6, detail: 1, mountains: 1 }, distLog: log, roadOk: true, dist: 3, lastNow: 102, background: { ring },
     };
     const ctx = NoteHighway.prototype.mirrorAt.call(me, 1.7);
     return NoteHighway.prototype.groundMirror.call(me, X, w, ctx);
@@ -665,8 +663,7 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   };
   const a = plant(0.4), b = plant(1.8), c = plant(20);
   check(a.length > 0 && a === b && b === c, `every tree's world X is the same with the eye at 0.4, 1.8 and 20 m (${b.split(',').length} trees)`);
-  // which way each faces, set once at planting: a signal tree by the phase of psi where it
-  // grows (its twin mirrored), a background tree by its hash
+  // which way each faces, set once at planting: a way of its own (random), signal and background trees alike
   const planted = [];
   const me = {
     glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
@@ -679,19 +676,8 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   };
   NoteHighway.prototype.plantTrees.call(me, 0, ring, false);
   const sig = planted.filter((t) => !t.background), bg = planted.filter((t) => t.background);
-  // the newest snapshot's phase across the grid (the ring's, as plantTrees reads it; psi ~ exp(2ix))
-  const phases = new Set(Array.from(ring.phase.subarray(ring.slot(0) * ring.points, (ring.slot(0) + 1) * ring.points)));
-  // (a tree may be refused for standing too near another, so pair each with its mirror by place)
-  const c0 = me.glView.roadX0 + 0.5 * me.glView.roadW;
-  let fromPhase = sig.length > 0, twins = 0;
-  for (const t of sig) {
-    fromPhase &&= phases.has(t.yaw) || phases.has(-t.yaw);
-    const tw = sig.find((u) => u !== t && near(u.X, mirrorX(t.X, c0), 1e-9));
-    if (tw) { fromPhase &&= tw.yaw === -t.yaw; twins++; }
-  }
-  twins /= 2;
-  const spread = new Set(sig.map((t) => t.yaw.toFixed(3))).size;
-  check(fromPhase && spread > 2, `a signal tree faces the phase of psi where it is planted, its twin the mirrored way (${twins} pairs, ${spread} directions)`);
+  const sigYaws = sig.map((t) => t.yaw);
+  check(sig.length > 2 && sigYaws.every((y) => y >= 0 && y < 2 * Math.PI) && new Set(sigYaws.map((y) => y.toFixed(9))).size === sig.length, `a signal tree faces a way of its own, its twin too (${sig.length} trees, all different)`);
   const bgYaws = bg.map((t) => t.yaw);
   check(bg.length > 4 && bgYaws.every((y) => y >= 0 && y < 2 * Math.PI) && new Set(bgYaws.map((y) => y.toFixed(9))).size === bg.length, `a background tree faces a way of its own, from its hash (${bg.length} trees)`);
   const o1 = new Float64Array(4), o2 = new Float64Array(4);
@@ -774,9 +760,17 @@ console.log('\n-- moonlight, the throw, the spectrum');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   store.set(SETTINGS_KEY, JSON.stringify({ v: 8, spectrum: 1, vSurface: 1, sway: 1.2 }));
-  check(loadSettings(storage).spectrum === 0 && loadSettings(storage).vSurface === 0 && loadSettings(storage).sway === 1.2, 'a browser that saved the paint on and V\'s surface (version 8) gets the new defaults, keeping the rest');
-  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, spectrum: 1.5, vSurface: 0.5 }));
-  check(loadSettings(storage).spectrum === 1.5 && loadSettings(storage).vSurface === 0.5, 'and a choice saved since is kept');
+  check(loadSettings(storage).spectrum === 0 && !('vSurface' in loadSettings(storage)) && loadSettings(storage).sway === 1.2, 'a browser that saved the paint on and V\'s surface (version 8) gets the new defaults, keeping the rest');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, spectrum: 1.5, vSurface: 0.5, phaseTint: 1 }));
+  check(loadSettings(storage).spectrum === 1.5 && !('vSurface' in loadSettings(storage)) && !('phaseTint' in loadSettings(storage)), 'and a choice saved since is kept; a saved V surface or phase tint is ignored (the land is plain snow)');
+  const tinted = decodeScene('sV=1&sPhase=1');
+  check(tinted === null, 'an old link with V surface or Phase colour on the land loads with nothing from them');
+  {
+    const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+    const gvs = src.slice(src.indexOf('const GROUND_VS'), src.indexOf('const GROUND_FS'));
+    const normal = gvs.slice(0, gvs.indexOf('int dv = DEBUG_VIEW'));
+    check(/vec3 alb = SNOW;/.test(normal) && !/phaseColour|psi\.w|uLand/.test(normal), 'the land is plain snow: nothing but the debug views reads the phase or V for its colour');
+  }
 }
 
 console.log('\n-- the energy levels on the lanes');
@@ -951,6 +945,7 @@ console.log('\n-- spray paint and light ribbons');
     trailNote: new Float64Array(TRAIL_SLOTS).fill(-1), trailId: new Float64Array(TRAIL_SLOTS), trailOn: new Float64Array(TRAIL_SLOTS), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS), trailPhaseY: new Float64Array(TRAIL_SLOTS), wanderOut: [0, 0],
     trailSeen: new Uint8Array(TRAIL_SLOTS), trailSlotOf: new Int32Array(256), trailGens: 0, trailIdx: -Infinity, trailSpan: new Float64Array(2),
     trailRow: new Float32Array(4 * (1 + 2 * TRAIL_SLOTS)), trailLit: -Infinity, wanderOff: [0, 0],
+    ribbonPicks: new Map(), pickIds: new Float64Array(64), pickW: new Float64Array(64), levelsGen: 0,
     scene: {
       writeSpectrum(row, from, to) { for (let i = Math.max(from, to - SPEC_ROWS + 1); i <= to; ++i) paint.set(((i % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, Uint8Array.from(row)); },
       writeTrails(row, from, to) { for (let i = Math.max(from, to - TRAIL_ROWS + 1); i <= to; ++i) trail.set(((i % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, Float32Array.from(row)); },
@@ -983,7 +978,7 @@ console.log('\n-- spray paint and light ribbons');
   // rate times that
   const slots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (trailBefore[4 * (1 + 2 * k) + 2] > 0) slots.push(k);
   check(slots.length === 3, `three partials, three ribbons (${slots.length})`);
-  const c = 1.2, set = hw.settings, ki = 60 - L.lo, keyX = (hw.glView.roadX0 + hw.glView.roadW * (L.left[ki] + 0.5 * L.width[ki])) * c;
+  const c = 1.2, set = hw.settings, keyX = ribbonAxisX(60, L.lo, L.hi, set.ribbonSpreadM / 1.8);
   const axis = ribbonAxis(c, set.sleighDropM / 1.8, 0.1 / 1.8);
   check(near(trailBefore[0], TRAIL_NEAR * c, 1e-6), 'each row laid just ahead of the eye (its depth then: TRAIL_NEAR times the eye\'s height)');
   let placed = true, rates = true, notCircle = true, laid = 0;
@@ -1024,11 +1019,11 @@ console.log('\n-- spray paint and light ribbons');
   // two notes: each its own bundle, on its own key's line (a low note's to the left)
   hw.soundNotes.set([40, 1, 0.8, 0, t + dt, 88, 1, 0.8, 0, t + dt], 0);
   hw.dist += step; t += dt; hw.soundCount = 2; hw.updateSpectrum(0, dt);
-  const two = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS), lineOf = (note) => (hw.glView.roadX0 + hw.glView.roadW * (L.left[note - L.lo] + 0.5 * L.width[note - L.lo])) * c;
+  const two = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS), lineOf = (note) => ribbonAxisX(note, L.lo, L.hi, set.ribbonSpreadM / 1.8);
   const rMaxT = set.wanderMaxM / 1.8;
   const xsTwo = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (two[4 * (1 + 2 * k) + 2] > 0) xsTwo.push(two[4 * (1 + 2 * k)]);
   const nearLow = xsTwo.filter((x) => Math.abs(x - lineOf(40)) <= rMaxT + 1e-6).length, nearHigh = xsTwo.filter((x) => Math.abs(x - lineOf(88)) <= rMaxT + 1e-6).length;
-  check(xsTwo.length === 6 && nearLow === 3 && nearHigh === 3 && lineOf(40) < lineOf(88), 'two notes: each its own bundle of three, around its own key\'s line (E2 left of E6)');
+  check(xsTwo.length === 6 && nearLow === 3 && nearHigh === 3 && lineOf(40) < lineOf(88), 'two notes: each its own bundle of three, around its own axis (E2 left of E6)');
   onset = t;
   // silent for longer than the ring: no more writes at all
   env = 0;
@@ -1191,6 +1186,116 @@ console.log('\n-- the crane follows the notes');
   me.settings.craneNotes = false; me.pointerY = 800;   // the bottom
   const mouse = run(4);
   check(near(mouse[mouse.length - 1], 0, 1e-3), 'Crane follows the notes off: the pointer\'s height moves it (the bottom: low)');
+}
+
+console.log('\n-- the northern lights');
+{
+  // a snapshot: a packet at x = -2 moving right (phase 2x), nothing beyond x = 4
+  const P = 128, ph = new Float64Array(P), ht = new Float64Array(P), xs = (k) => -10 + (20 * k) / (P - 1);
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const fill = (alpha, noise = 0) => { for (let k = 0; k < P; ++k) { const x = xs(k); ht[k] = x < 4 ? Math.exp(-((x + 2) ** 2) / 8) : 0; ph[k] = wrap(2 * x + alpha + (x >= 4 ? noise * Math.sin(k * 12.9898) * 43758.5453 % 3 : 0)); } };
+  const s1 = new Float64Array(AURORA_N), b1 = new Float64Array(AURORA_N), s2 = new Float64Array(AURORA_N), b2 = new Float64Array(AURORA_N);
+  fill(0); auroraTarget(ph, ht, 0, P, s1, b1);
+  let gauge = 0;
+  for (const alpha of [0.7, 2.9, -1.3, 100.1]) { fill(alpha); auroraTarget(ph, ht, 0, P, s2, b2); for (let i = 0; i < AURORA_N; ++i) gauge = Math.max(gauge, Math.abs(s2[i] - s1[i]), Math.abs(b2[i] - b1[i])); }
+  check(gauge < 1e-9, `the whole snapshot's psi times exp(i alpha), any alpha: the curtains are the same (${gauge.toExponential(1)})`);
+  // where psi is nearly nothing (x >= 4: index past 0.7 of the box), noise in its phase draws nothing: the path runs flat
+  fill(0, 1); auroraTarget(ph, ht, 0, P, s2, b2);
+  let flat = true, quiet = true;
+  for (let i = 0; i < AURORA_N; ++i) { const x = -10 + 20 * i / (AURORA_N - 1); if (x > 5) { flat &&= Math.abs(s2[i] - s2[AURORA_N - 1]) < 1e-9; quiet &&= b2[i] < 1e-6; } }
+  check(flat && quiet, 'where psi is nearly nothing the curtain runs flat and dark, whatever noise its phase holds');
+  let winds = 0; for (let i = 0; i < AURORA_N; ++i) winds = Math.max(winds, b1[i]);
+  check(winds > 0.4, `where psi winds (phase 2x across the packet) the curtain glows (${winds.toFixed(2)})`);
+  const none = new Float64Array(P);
+  check(auroraTarget(ph, none, 0, P, s2, b2) === false && auroraWeight(0.01) === 0 && auroraWeight(0.2) === 1, 'psi nowhere: nothing to follow');
+  // the follow: about half a second to the target; with none, a slow relax to flat and dim
+  const sh = new Float64Array(AURORA_N), br = new Float64Array(AURORA_N).fill(0.15);
+  for (let i = 0; i < 30; ++i) auroraFollow(sh, br, s1, b1, 1 / 60);   // half a second
+  const frac = sh[3] / s1[3];
+  check(frac > 0.55 && frac < 0.7, `it follows over about half a second (${(100 * frac).toFixed(0)}% there after 0.5 s): it flows, not jitters`);
+  for (let i = 0; i < 600; ++i) auroraFollow(sh, br, s1, b1, 1 / 60);
+  const held = sh[3];
+  for (let i = 0; i < 60; ++i) auroraFollow(sh, br, null, null, 1 / 60);
+  check(near(sh[3], held * Math.exp(-1 / 8), 1e-6) && Math.abs(sh[3]) > 0.8 * Math.abs(held), 'in silence it holds, relaxing slowly (an eighth of the way to flat a second)');
+  // the palette: no hue outside it (green, violet and the blues between them on the hem, red at the top)
+  const hue = ([r, g, b]) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (d < 1e-4) return null; let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; return h < 0 ? h + 360 : h; };
+  let bad = 0, seen = new Set();
+  for (let t = -0.05; t <= 1.0; t += 0.0025) for (const b of [0, 0.25, 0.5, 0.75, 1]) {
+    const c = auroraColour(t, b), h = hue(c);
+    if (h === null || Math.max(...c) < 0.003) continue;
+    if ((h > 10 && h < 125) || (h > 275 && h < 320)) bad++;
+    seen.add(h < 125 || h > 320 ? (h > 320 || h < 10 ? 'red' : 'other') : h < 170 ? 'green' : 'violet-blue');
+  }
+  check(bad === 0 && seen.has('green') && seen.has('red') && seen.has('violet-blue'), `the colours stay in the aurora's palette: oxygen green, oxygen red at the top, nitrogen violet on the hem (no yellow, orange or magenta: ${bad} outside)`);
+  check(GL_SWITCHES.includes('aurora') && GL_SWITCHES.length <= 15, 'and the debug checks can turn it off (?gloff=aurora)');
+  const ds = defaultSettings();
+  check(ds.aurora === true && ds.auroraGain === 1 && ds.auroraHeight === 1 && LINK_NAMES.aurora && LINK_NAMES.auroraGain, 'Northern lights on by default, in the link');
+}
+
+console.log('\n-- a ground point is final before anything stands on it');
+{
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const hwSrc = readFileSync(new URL('../highway.js', import.meta.url), 'utf8');
+  // the history is emitted behind where the trees are planted (2 to 15 m behind the eye)
+  const emitM = /const EMIT_BEHIND_M = ([\d.]+)/.exec(hwSrc);
+  check(emitM && +emitM[1] >= 2 && /v\.emitZ = -\(set\.treesBehindM \+ EMIT_BEHIND_M\) \/ EYE_M/.test(hwSrc) && /emit = uProbe\.x > 0\.5 \? c : uRidgeB\.z/.test(src),
+    `the land's history is emitted ${emitM ? emitM[1] : '?'} m behind where the trees are planted, so the land under a tree is written before the tree is there`);
+  // the band's level: per history row (its .w, the mean over the band's grid points when the row was written), not per mesh row
+  const row = new Float32Array(4 * 6); for (let k = 0; k < 6; ++k) row[4 * k] = k;
+  const out = bandRow(row, 2, 4);
+  check(out.every((x, i) => (i % 4 === 3 ? x === 3 : x === row[i])) && /float bandLand = psi\.w \* uRidgeB\.y;/.test(src) && !/uBand\b|bandLevel\(/.test(src),
+    'the band\'s level is kept with each history row as it is written (the mean of its |psi|^2 over the band), so it never changes under a ground point');
+  // a seat reads a fixed patch, the same at any distance
+  const seat = src.slice(src.indexOf('float seatAt('), src.indexOf('return groundAt(X, Z, f, f, psi);', src.indexOf('float seatAt(')) + 40);
+  check(/float f = \$\{SEAT_FOOT\.toFixed\(3\)\} \* uLook2\.y;/.test(seat) && /groundAt\(X, Z, f, f, psi\)/.test(seat) && !/footX|footZ|gridRow/.test(seat),
+    `a tree's (or a resting present's) seat reads the snow over a fixed ${(SEAT_FOOT * 1.8 * 100).toFixed(0)} cm patch, never the mesh's distance-widened one`);
+  // the near hills are in the world: no distance from the eye in them
+  const hills = src.slice(src.indexOf('// the near hills either side'), src.indexOf('// drifts and wind-cut'));
+  check(!/trueZ|Zf|uTilt/.test(hills) && /w \* \$\{HILL_W\[0\]/.test(hills), 'the near hills travel with the ground (no distance from the eye in their shape)');
+  let same = true;
+  for (const [x, w] of [[3, 1], [-5, 7.3], [8, 40]]) same &&= hillHeight(x, w, Math.abs(x), 1) === hillHeight(x, w + 2 * SCROLL_PERIOD * 0, Math.abs(x), 1);
+  const wrap = Math.abs(hillHeight(4, 5, 4, 1) - hillHeight(4, 5 + SCROLL_PERIOD, 4, 1));
+  check(same && wrap < 1e-6 && hillHeight(0.5, 3, 0.5, 1) === 0, `and repeat over the travel's period (${wrap.toExponential(1)}), the band clear of them`);
+  // the forest goes no farther than the land is final
+  check(/landFinalZ\(-\(set\.treesBehindM \+ EMIT_BEHIND_M\) \/ EYE_M, set\.terrainM \/ EYE_M\)/.test(hwSrc) && near(landFinalZ(-2, 40), -2 + LAND_FINAL * 40) && new RegExp(`smoothstep\\(\\$\\{LAND_FINAL`).test(src),
+    'the trees are kept only out to where the land is still final (it eases flat beyond)');
+}
+
+console.log('\n-- the ribbons: each note\'s strongest, spread about the middle');
+{
+  const ids = [10, 11, 12, 13, 14, 15, 16, 17], w = [0.2, 1, 0.03, 0.5, 0.6, 0.04, 0.3, 0.1];
+  const top3 = strongestPartials(ids, w, 8, 3), all = strongestPartials(ids, w, 8, 12);
+  check(top3.join() === '11,14,13' && all.length === 6 && !all.includes(12) && !all.includes(15) && RIBBON_FLOOR === 0.05,
+    'a note keeps its strongest partials (Ribbons per note), none under a twentieth of its strongest');
+  // the axis: the keyboard's middle straight ahead, its ends at the spread either side, symmetric
+  const sp = 1.5 / 1.8;
+  let sym = true; for (let n = 36; n <= 96; ++n) sym &&= near(ribbonAxisX(n, 36, 96, sp), -ribbonAxisX(132 - n, 36, 96, sp), 1e-12);
+  check(ribbonAxisX(66, 36, 96, sp) === 0 && near(ribbonAxisX(36, 36, 96, sp), -sp) && near(ribbonAxisX(96, 36, 96, sp), sp) && sym && ribbonAxisX(40, 36, 96, sp) < ribbonAxisX(41, 36, 96, sp),
+    'the bundle\'s axis: the keyboard\'s middle key straight ahead (X 0, the vanishing point), its lowest and highest at -/+ Ribbon spread, symmetric, rising with pitch');
+  // through the highway: a held note keeps its choice while the weights wobble; new levels choose again
+  const L = keyLayout(36, 96), sets = [];
+  const hw = Object.create(NoteHighway.prototype);
+  Object.assign(hw, {
+    glView: { look: new Float64Array([0, 0, 0, 0, 0, 1]), roadX0: -0.5, roadW: 1 }, dist: 0, layout: L,
+    settings: { ...defaultSettings(), ribbonsPerNote: 2 }, synthParams: { mapping: 0, output: 0 },
+    soundNotes: new Float64Array(5 * 128), soundCount: 1, partials: new Float64Array(128), partialInfo: new Float64Array(128), partialList: new Float64Array(10 * 256),
+    levelsRef: 0.5, levelsE: new Float64Array([0.5, 1.5, 2.5, 3.5]), levelsP: new Float64Array([0.5, 0.4, 0.38, 0.01]), levelsN: 4, levelsGen: 0,
+    ribbonPicks: new Map(), pickIds: new Float64Array(64), pickW: new Float64Array(64),
+    updateTrails(list, n) { const ids = []; for (let i = 0; i < n; ++i) ids.push(list[10 * i + 1]); sets.push(ids.sort().join()); return false; },
+  });
+  hw.soundNotes.set([60, 1, 0.8, 0, 5]);
+  hw.updateSpectrum(0, 1 / 60);
+  hw.levelsP.set([0.38, 0.4, 0.5, 0.01]);   // the weights wobble: the third now strongest, without new levels
+  hw.updateSpectrum(0, 1 / 60);
+  const held = sets[0] === sets[1] && sets[0] === '0,1';
+  hw.setLevels({ eRef: 0.5, energy: new Float64Array([0.5, 1.5, 2.5, 3.5]), population: new Float64Array([0.38, 0.4, 0.5, 0.01]) });
+  hw.updateSpectrum(0, 1 / 60);
+  check(held && sets[2] === '1,2', `a held note keeps its ribbons while its weights wobble (${sets[0]} then ${sets[1]}); new analysed levels choose again (${sets[2]})`);
+  hw.soundNotes.set([60, 1, 0.8, 0, 9]);   // a new note-on of the same key
+  hw.updateSpectrum(0, 1 / 60);
+  check(sets[3] === '1,2' && hw.ribbonPicks.size === 1, 'a note-on chooses for itself; a finished note\'s choice is forgotten');
+  const ds = defaultSettings();
+  check(ds.ribbonsPerNote === 6 && ds.ribbonSpreadM === 1.5 && LINK_NAMES.ribbonsPerNote === 'sRibbons' && LINK_NAMES.ribbonSpreadM, 'six ribbons a note by default, 1.5 m of spread, in the link (sRibbons)');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);

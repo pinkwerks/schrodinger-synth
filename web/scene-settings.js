@@ -28,6 +28,8 @@ export const RANGES = {
   wanderSpeed: [1.5, 0.1, 10],  // how fast the ribbons wander: radians a second for the note's own frequency, times each partial's ratio (a log slider)
   verticalRate: [0.809, 0.2, 2],  // the up-down motion's rate over the left-right one (about half the golden ratio: the two never lock into a circle)
   upDownSize: [1, 0, 2],        // how far the ribbons wander up and down, times how far left and right
+  ribbonsPerNote: [6, 1, 12],    // how many ribbons a note streams: its strongest partials
+  ribbonSpreadM: [1.5, 0, 5],    // how far either side of straight ahead the lowest and highest notes' ribbons run, metres
   ribbonMinCm: [1, 0.2, 20],   // a light ribbon's width at the softest velocity, centimetres
   ribbonMaxCm: [6, 0.5, 40],   // ... at the hardest
 };
@@ -36,8 +38,6 @@ export const RANGES = {
 // subject (SECTIONS)
 export const ADVANCED = {
   psiM: [0.5, 0, 0.9],            // |psi|^2 terrain height at its peak, metres
-  vSurface: [0, 0, 1],            // how far the potential V turns the snow to ice and rock up its walls (0: plain snow)
-  phaseTint: [0, 0, 1],           // how far the wavefunction's phase tints the snow (0: plain snow)
   bandFlat: [0.6, 0, 1],          // how far the land smooths to its own level under the notes' band (1: fully)
   leanMaxDeg: [12, 0, 30],        // how far the trees lean with the strongest probability flow, degrees
   throwMinMs: [2.3, 0.5, 10],     // how fast a present is thrown with the packet still, metres a second
@@ -63,15 +63,18 @@ export const ADVANCED = {
   moonHeight: [9, 2, 60],         // degrees above the horizon: the moon, and the light on the snow
   moonSide: [-8, -180, 180],      // degrees to the side (negative: left; 180 behind)
   terrainM: [81, 15, 90],         // how far out the wavefunction's history reaches, metres (the ring holds 92)
+  auroraGain: [1, 0, 3],          // the northern lights' brightness, times the usual
+  auroraHeight: [1, 0.4, 2],      // how tall their curtains hang, times the usual
   sheen: [1, 0, 2],               // the moon's sheen on the snow, the trees and the presents, times the usual
   treeDensity: [1, 0.25, 2],      // how thick the forests grow, times the default (trees still keep apart)
   treeVariety: [1, 0, 2],         // how much the pines differ: width, taper, a few degrees off upright
   treesBehindM: [7, 2, 15],       // metres behind the viewer trees are planted, to come into view from the edges
   treeFadeM: [4, 0, 15],          // trees nearer the eye than this are seen through (fully within 3/8 of it), metres (0: never)
 };
-export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'trails', 'craneNotes'];
+export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'trails', 'craneNotes', 'aurora'];
+const INT = new Set(['ribbonsPerNote']);   // whole-number sliders
 const LOG = new Set(['wanderSpeed', 'speedKmh', 'treeMax', 'treeMinM', 'presentMinM', 'presentMaxM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', wanderMinM: ' m', wanderMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°', lookUpDeg: '°', lookDownDeg: '°', rollDeg: '°' };
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', ribbonSpreadM: ' m', wanderMinM: ' m', wanderMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°', lookUpDeg: '°', lookDownDeg: '°', rollDeg: '°' };
 
 export function defaultSettings() {
   const s = {};
@@ -117,7 +120,7 @@ export function loadSettings(storage) {
       if (x.moonSide === -35) delete x.moonSide;   // still the old default: the new one
     }
     if (x && typeof x === 'object' && (x.v === undefined || x.v < 8)) delete x.spectrum;   // 8: the energy levels, on by default
-    if (x && typeof x === 'object' && (x.v === undefined || x.v < 9)) { delete x.vSurface; delete x.spectrum; }
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 9)) { delete x.spectrum; }
     if (x && typeof x === 'object' && (x.v === undefined || x.v < 10)) {
       // 10: the tilts and the roll in degrees, under new names (the old radians converted; the
       // old defaults give way to the new ones)
@@ -156,8 +159,8 @@ export function saveSettings(storage, s) {
 export const LINK_NAMES = {
   speedKmh: 'sSpeed', tempo: 'sTempo', sway: 'sSway', handheld: 'sHand', bendRoll: 'sBend', treeMax: 'sTree', presentMinM: 'sGiftMin', presentMaxM: 'sGiftMax', treeMinM: 'sTreeMin', leanMaxDeg: 'sLean', throwMinMs: 'sThrowMin', throwMaxMs: 'sThrowMax', snowMin: 'sSnowMin', snowMax: 'sSnowMax', speedMinKmh: 'sSpeedMin', speedMaxKmh: 'sSpeedMax',
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
-  highAboveM: 'sHigh', psiM: 'sPsi', vSurface: 'sV', phaseTint: 'sPhase', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
-  fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUpDeg: 'sUpDeg', craneNotes: 'sCraneNotes', craneTau: 'sCraneTau', lookDownDeg: 'sDownDeg', rollDeg: 'sRollDeg',
+  highAboveM: 'sHigh', psiM: 'sPsi', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
+  fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUpDeg: 'sUpDeg', craneNotes: 'sCraneNotes', ribbonsPerNote: 'sRibbons', ribbonSpreadM: 'sRibbonSpread', aurora: 'sAurora', auroraGain: 'sAuroraGain', auroraHeight: 'sAuroraHeight', craneTau: 'sCraneTau', lookDownDeg: 'sDownDeg', rollDeg: 'sRollDeg',
   swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeFadeM: 'sTreeFade', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', sleighDropM: 'sDrop', wanderMinM: 'sWanderMin', wanderMaxM: 'sWanderMax', wanderSpeed: 'sWander', verticalRate: 'sVRate', upDownSize: 'sUpDown', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
 };
 const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
@@ -261,8 +264,6 @@ const HELP = {
   bgTrees: 'How thick the background forest is: pines no signal planted, scattered either side',
   bendRoll: 'How far the view leans into a pitch bend, like into a turn: 0 keeps it level',
   psiM: 'How high |psi|² raises the snow where it peaks',
-  vSurface: 'Where the potential rises, the snow gives way to dark ice and then bare rock: 0 keeps it all snow',
-  phaseTint: 'Tints the snow with the wavefunction\'s phase where |psi|² is high: 0 keeps it all snow',
   bandFlat: 'How smooth the land runs in front of the keys, following its own level, so the light ribbons run over an even road: 1 smooths it fully',
 
   mountains: 'How tall the far mountains on the horizon stand',
@@ -272,6 +273,11 @@ const HELP = {
   highAboveM: 'How far above the tallest trees the eye rises, looking down over the forest, with the pointer at the top',
   horizon: 'Where the horizon sits, from the window\'s top: lower widens the view down to the keys',
   lookUpDeg: 'How far the view tilts up with the eye low (the pointer at the bottom), showing the trees and the sky above you; the horizon stays just above the keys, so the window may cap it (the mark on the slider)',
+  ribbonsPerNote: 'How many light ribbons each note streams: its strongest energy levels, chosen as it starts (faint ones, under a twentieth of its strongest, never)',
+  ribbonSpreadM: 'How far left and right the lowest and highest notes\' ribbons run from straight ahead (the middle of the keyboard runs straight ahead)',
+  aurora: 'Curtains of northern lights far off in the sky, away from the moon: they fold with the phase of the wavefunction across the box and glow where it winds fastest',
+  auroraGain: 'How bright the northern lights glow (0: off)',
+  auroraHeight: 'How tall the northern lights\' curtains hang',
   craneNotes: 'The eye rises with the music: low notes bring it down, looking up; high notes lift it, looking down. Untick: the pointer\'s height moves it instead',
   craneTau: 'How slowly the eye glides to where the notes take it: longer is calmer',
   lookDownDeg: 'How far the view tilts down with the eye high (the pointer at the top), over the forest; the horizon never leaves the window',
@@ -289,7 +295,7 @@ const HELP = {
   giftsFly: 'Presents are thrown in from behind you, tumbling, and rest wherever they land (otherwise they just appear on the road)',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
-const LABEL = { craneNotes: 'Crane follows the notes', craneTau: 'Crane smoothing (s)', ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', sleighDropM: 'Sleigh drop', wanderMinM: 'Wander size min', wanderMaxM: 'Wander size max', wanderSpeed: 'Wander speed', verticalRate: 'Vertical rate', upDownSize: 'Up-down size', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
+const LABEL = { ribbonsPerNote: 'Ribbons per note', ribbonSpreadM: 'Ribbon spread', aurora: 'Northern lights', auroraGain: 'Aurora brightness', auroraHeight: 'Aurora height', craneNotes: 'Crane follows the notes', craneTau: 'Crane smoothing (s)', ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', trails: 'Light trails', sleighDropM: 'Sleigh drop', wanderMinM: 'Wander size min', wanderMaxM: 'Wander size max', wanderSpeed: 'Wander speed', verticalRate: 'Vertical rate', upDownSize: 'Up-down size', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUpDeg: 'Low tilt', lookDownDeg: 'High tilt',
   rollDeg: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
@@ -328,11 +334,11 @@ const CSS = `
 export const SECTIONS = [
   { name: 'Travel', help: 'How fast the sleigh carries you through the night, and whether a song\'s tempo sets it', keys: ['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh'] },
   { name: 'Camera', help: 'Where the eye goes: low and looking up for low notes (or the pointer at the bottom), high and looking down for high ones; the pointer\'s side rolls it', keys: ['craneNotes', 'craneTau', 'lowEyeM', 'lookUpDeg', 'highAboveM', 'lookDownDeg', 'rollDeg', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon'] },
-  { name: 'Ribbons (notes)', help: 'The light ribbons each note streams from under the sleigh, one per energy level', keys: ['trails', 'ribbonMinCm', 'ribbonMaxCm', 'sleighDropM', 'wanderMinM', 'wanderMaxM', 'wanderSpeed', 'verticalRate', 'upDownSize', 'spectrum'] },
+  { name: 'Ribbons (notes)', help: 'The light ribbons each note streams from under the sleigh, one per energy level', keys: ['trails', 'ribbonsPerNote', 'ribbonSpreadM', 'ribbonMinCm', 'ribbonMaxCm', 'sleighDropM', 'wanderMinM', 'wanderMaxM', 'wanderSpeed', 'verticalRate', 'upDownSize', 'spectrum'] },
   { name: 'Presents', help: 'The present each note leaves when it ends', keys: ['gifts', 'giftsFly', 'presentMinM', 'presentMaxM', 'throwMinMs', 'throwMaxMs'] },
   { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM', 'treeFadeM'] },
-  { name: 'Land', help: 'The snow\'s shape: the wavefunction\'s history as hills, the road\'s band, drifts and mountains', keys: ['terrain', 'psiM', 'terrainM', 'bandFlat', 'detail', 'mountains', 'mountainM', 'phaseTint', 'vSurface'] },
-  { name: 'Snow and sky', help: 'The falling snow, the fog and the moon', keys: ['snow', 'snowMin', 'snowMax', 'fogM', 'moonHeight', 'moonSide', 'sheen'] },
+  { name: 'Land', help: 'The snow\'s shape: the wavefunction\'s history as hills, the road\'s band, drifts and mountains', keys: ['terrain', 'psiM', 'terrainM', 'bandFlat', 'detail', 'mountains', 'mountainM'] },
+  { name: 'Snow and sky', help: 'The falling snow, the fog and the moon', keys: ['snow', 'snowMin', 'snowMax', 'fogM', 'aurora', 'auroraGain', 'auroraHeight', 'moonHeight', 'moonSide', 'sheen'] },
 ];
 export const SECTIONS_KEY = 'qs.scene.sections';
 // Whether section i is open: as remembered, else the first two.
@@ -390,7 +396,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     const input = document.createElement('input');
     const log = LOG.has(k);
     input.type = 'range';
-    input.min = String(log ? Math.log2(lo) : lo); input.max = String(log ? Math.log2(hi) : hi); input.step = log ? '0.01' : String((hi - lo) / 200);
+    input.min = String(log ? Math.log2(lo) : lo); input.max = String(log ? Math.log2(hi) : hi); input.step = log ? '0.01' : INT.has(k) ? '1' : String((hi - lo) / 200);
     const val = document.createElement('span');
     val.className = 'val';
     input.addEventListener('input', () => {
@@ -475,7 +481,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     box('Wireframe', 'Draws the edges of the meshes (snow, trees, presents) over them', !!settings.wire, (on) => { settings.wire = on; onChange(settings); });
     if (debug) {
       const names = { filter: 'Terrain filter', moon: 'Moon', mountains: 'Far mountains', gifts: 'Presents', spectrum: 'Energy lines (paint)', trails: 'Light trails', detail: 'Drifts', displace: 'Ground shape',
-        ridge: 'Phase colour on the land (when on)', light: 'Lighting', snow: 'Falling snow', stars: 'Stars', fog: 'Fog', pines: 'Trees' };
+        aurora: 'Northern lights', light: 'Lighting', snow: 'Falling snow', stars: 'Stars', fog: 'Fog', pines: 'Trees' };
       for (const n of debug.switches) box(`Show: ${names[n] || n}`, `Untick to leave ${names[n] || n} out of the scene (?gloff=${n})`, !debug.off(n), (on) => debug.setOff(n, !on));
       const label = document.createElement('label');
       label.title = 'Look at one part of the ground\'s shading alone';
@@ -506,6 +512,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
 
   function fmt(k, x) {
     const u = UNITS[k];
+    if (INT.has(k)) return String(Math.round(x));
     if (u) return `${x >= 10 ? x.toFixed(0) : x.toFixed(x >= 1 ? 1 : 2)}${u}`;
     return x.toFixed(Math.abs(x) < 0.1 && x !== 0 ? 3 : 2);
   }

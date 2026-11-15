@@ -66,6 +66,41 @@ export const SCROLL_PERIOD = 26 * 315;   // world Z the shaders' travel runs bef
 // The drifts' rates along the ground, each a whole number of turns over SCROLL_PERIOD, so the
 // drifts are the same after the travel starts over.
 export const DRIFT_W = [1.3, 1.9, 5.0, 0.6].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
+// The near hills' height (true lengths) at ground point Xt, w (true lengths: w the ground's
+// own depth, travelling with it) ax from the band's middle: the shader's (HEIGHT groundAt),
+// so a present's flight meets the same snow. amount: Near hills.
+export function hillHeight(Xt, w, ax, amount) {
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const pass = ss(1.4, 4.0, ax);
+  if (!(pass > 0)) return 0;
+  let n = 0.5 + 0.3 * Math.sin(Xt * 0.55 + w * HILL_W[0] + 0.7) * Math.sin(Xt * 0.23 - w * HILL_W[1] + 2.1)
+    + 0.2 * Math.sin(Xt * 0.41 + w * HILL_W[2] + 4.0);
+  n = Math.min(1, Math.max(0, n));
+  return pass * (0.3 + 0.05 * Math.min(ax, 24)) * n * n * 2.4 * amount;
+}
+// The depth (true lengths ahead of the eye; negative behind) out to which the land is final:
+// emitted at emit, unfaded out to LAND_FINAL of the history it holds (terrain, true lengths).
+export function landFinalZ(emit, terrain) { return emit + LAND_FINAL * terrain; }
+// A history row (RGBA per grid point, |psi|^2 in .r) with its band's level (the mean |psi|^2
+// over grid points k0..k1) written into every point's .w: the row as it goes into the texture.
+export function bandRow(row, k0, k1, out = new Float32Array(row.length)) {
+  const P = row.length / 4;
+  let sum = 0, n = 0;
+  for (let k = Math.max(0, k0); k <= Math.min(P - 1, k1); ++k) { sum += row[4 * k]; n++; }
+  const lvl = n ? sum / n : 0;
+  out.set(row);
+  for (let k = 0; k < P; ++k) out[4 * k + 3] = lvl;
+  return out;
+}
+// The near hills' rates along the ground, quantised the same way (they travel with it).
+export const HILL_W = [0.45, 0.31, 0.62].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
+// A ground point's height where something stands on it (a tree's seat, a resting present, the
+// ribbons' ground) is read over this fixed patch (true lengths), the same at any distance:
+// so it never changes as the point recedes (the drawn mesh reads wider patches farther off).
+export const SEAT_FOOT = 0.15;
+// The land is final (unfaded) out to this share of the history it holds (the Terrain
+// distance), easing flat after; the forest is gone by then (landFinalZ).
+export const LAND_FINAL = 0.85;
 // The snowfall's: its travel repeats every SNOW_TRAVEL (each flake's rate a whole number of
 // its turns over it) and its clock every SNOW_CLOCK s (rates quantised the same way).
 export const SNOW_TRAVEL = 1024, SNOW_CLOCK = 3600;
@@ -144,6 +179,76 @@ export function skyRay(sx, sy, v) {
 // by Zn. The projection x = f X / Z is the same either way: this is the eye moved, not the
 // world resized (tested: a tree projects as a pinhole at that height predicts).
 export function toView(p, eye) { return [p[0] / eye, p[1] / eye, p[2] / eye]; }
+
+// ---------------------------------------------------------------- the northern lights (pure)
+// A few curtains hang far off in the sky, away from the moon (SKY_FS). Their folds and their
+// brightness come from the phase of psi across the box, in gauge-free quantities only (the
+// engine's global phase spins freely, sampled at random points by the snapshots):
+//   - the path: the phase unwrapped across x from its steps between neighbouring points (each
+//     step weighted by |psi|^2 there, so where psi is nearly nothing the path runs flat and
+//     no noise is scribbled), less its |psi|^2-weighted mean: the global phase cancels;
+//   - the brightness: the size of those steps (the local wavenumber), so where psi winds
+//     fastest the curtain glows brightest.
+// AURORA_N samples of each, followed in time (auroraFollow), relaxing in silence.
+export const AURORA_N = 32;
+const wrapPi = (x) => x - 2 * Math.PI * Math.round(x / (2 * Math.PI));
+// |psi|^2 weight: nothing below lo, whole from hi (heights as the ring keeps them, 0..1.5)
+export function auroraWeight(h) { const t = Math.min(1, Math.max(0, (h - 0.02) / 0.13)); return t * t * (3 - 2 * t); }
+// The target shape (-1..1) and brightness (0..1), AURORA_N each, from one snapshot's phase and
+// height (P points from base). Returns false when psi is nowhere (nothing to follow).
+export function auroraTarget(phase, height, base, P, shape, bright, scratch = new Float64Array(P)) {
+  if (P < 2) return false;
+  let acc = 0, sw = 0, sum = 0;
+  scratch[0] = 0;
+  for (let k = 1; k < P; ++k) {
+    const w = Math.min(auroraWeight(height[base + k]), auroraWeight(height[base + k - 1]));
+    acc += wrapPi(phase[base + k] - phase[base + k - 1]) * w;
+    scratch[k] = acc;
+  }
+  for (let k = 0; k < P; ++k) { const w = auroraWeight(height[base + k]); sw += w; sum += w * scratch[k]; }
+  if (!(sw > 1e-6)) return false;
+  const mean = sum / sw;
+  let most = Math.PI;
+  for (let k = 0; k < P; ++k) most = Math.max(most, Math.abs(scratch[k] - mean));
+  const N = shape.length, win = Math.max(1, Math.round(P / N));
+  for (let i = 0; i < N; ++i) {
+    const x = (i / (N - 1)) * (P - 1), k0 = Math.floor(x), k1 = Math.min(P - 1, k0 + 1), f = x - k0;
+    shape[i] = (scratch[k0] + (scratch[k1] - scratch[k0]) * f - mean) / most;
+    // how fast it winds here: the mean step over the window around it
+    let g = 0, n = 0;
+    for (let k = Math.max(1, k0 - win); k <= Math.min(P - 1, k0 + win); ++k) { g += Math.abs(scratch[k] - scratch[k - 1]); n++; }
+    bright[i] = 1 - Math.exp(-(n ? g / n : 0) / 0.35);
+  }
+  return true;
+}
+// One step of the curtains' shape and brightness after the target (tau seconds), or with no
+// target relaxing slowly to flat and dim (relaxTau).
+export function auroraFollow(shape, bright, tShape, tBright, dt, tau = 0.5, relaxTau = 8, floor = 0.15) {
+  const has = !!tShape, k = 1 - Math.exp(-Math.max(0, dt) / (has ? tau : relaxTau));
+  for (let i = 0; i < shape.length; ++i) {
+    shape[i] += ((has ? tShape[i] : 0) - shape[i]) * k;
+    bright[i] += ((has ? tBright[i] : floor) - bright[i]) * k;
+  }
+}
+// The aurora's colour at height t up a curtain (0 its bottom edge, 1 its top) and brightness b
+// (0..1), before its strength: the real palette, as SKY_FS's auroraColour. Oxygen green
+// (557.7 nm) the bright core, from the hem up through most of the curtain, fading out before
+// the oxygen red (630 nm) at the top of a tall curtain takes over (never both at once, so
+// never a yellow); nitrogen violet only along the hem, and only in the brightest moments.
+export const AURORA_GREEN = [0.24, 0.86, 0.52], AURORA_GREEN_HI = [0.36, 1.0, 0.6], AURORA_RED = [0.62, 0.05, 0.21], AURORA_VIOLET = [0.49, 0.34, 0.76];
+export function auroraColour(t, b, out = [0, 0, 0]) {
+  const ss = (a, c, x) => { const u = Math.min(1, Math.max(0, (x - a) / (c - a))); return u * u * (3 - 2 * u); };
+  const edge = ss(-0.03, 0.02, t);                                         // a sharp-ish bottom edge
+  const green = edge * Math.exp(-3.5 * Math.max(t, 0)) * (1 - ss(0.5, 0.62, t));
+  const red = ss(0.62, 0.78, t) * (1 - ss(0.86, 1.0, t)) * 0.55;
+  const violet = edge * (1 - ss(0.0, 0.07, t)) * ss(0.55, 1.0, b);
+  const hi = ss(0.6, 1.0, b);
+  for (let c = 0; c < 3; ++c) {
+    const g = AURORA_GREEN[c] + (AURORA_GREEN_HI[c] - AURORA_GREEN[c]) * hi;
+    out[c] = (g + (AURORA_VIOLET[c] - g) * violet) * Math.max(green, violet) + AURORA_RED[c] * red;
+  }
+  return out;
+}
 
 // The direction towards the moon (unit [x, y, z]) for its height above the horizon and its
 // side (degrees, negative to the left), the light the snow is lit by.
@@ -340,7 +445,8 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
   return k;
 }
 // The light ribbons stream from under the sleigh (the eye): each sounding note's partials
-// wander around an axis on its key's line, Sleigh drop below the eye. Each partial moves
+// wander around an axis set by its place on the keyboard (ribbonAxisX), Sleigh drop below
+// the eye. Each partial moves
 // left-right and up-down at its own two rates, both from its ratio r to the note's
 // frequency: across A sin(Omega r t + a), up A v sin(Omega k r t + b) (Omega: Wander speed;
 // k: Vertical rate, about 0.809, so the two never lock into a circle; A from its population,
@@ -359,6 +465,27 @@ export function wanderOffset(w, px, py, aMin, aMax, upDown, out = [0, 0]) {
   const A = inRange(w, Math.min(aMin, aMax), Math.max(aMin, aMax), false);
   out[0] = A * Math.sin(px); out[1] = A * upDown * Math.sin(py);
   return out;
+}
+// Which of a note's partials get ribbons: the identities of its strongest top (Ribbons per
+// note), none below floor of its strongest. ids, weights: k of each (info's identities, the
+// partials' weights). Decided at the note-on and when the analysed levels change, not each
+// frame, so a held note's ribbons do not come and go as the weights wobble.
+export const RIBBON_FLOOR = 0.05;
+export function strongestPartials(ids, weights, k, top, floor = RIBBON_FLOOR) {
+  let most = 0;
+  for (let j = 0; j < k; ++j) most = Math.max(most, weights[j]);
+  if (!(most > 0)) return [];
+  const order = [];
+  for (let j = 0; j < k; ++j) if (weights[j] >= floor * most) order.push(j);
+  order.sort((a, b) => weights[b] - weights[a] || a - b);
+  return order.slice(0, Math.max(0, Math.round(top))).map((j) => ids[j]);
+}
+// A note's ribbon bundle's axis across (true lengths): Ribbon spread times its place on the
+// keyboard lo..hi, -1 at the lowest key to +1 at the highest (smoothstepped), about the
+// camera's axis (X 0: the vanishing point), whatever the lanes.
+export function ribbonAxisX(note, lo, hi, spread) {
+  const t = Math.min(1, Math.max(0, (note - lo) / Math.max(1, hi - lo)));
+  return spread * (2 * t * t * (3 - 2 * t) - 1);
 }
 // The axis's height above the snow (true lengths): Sleigh drop below the eye c, never under floor.
 export function ribbonAxis(c, drop, floor) { return Math.max(c - drop, floor); }
@@ -768,13 +895,6 @@ export function presentContact(L, V, r, ground, tMax = 8) {
 // Its tumble angle t s after launch, at rate radians per second, frozen at contact tc.
 export function tumbleAt(t, tc, rate) { return rate * Math.min(Math.max(t, 0), tc); }
 
-// How much of the ground is ice and rock rather than snow where the potential is v (0..1 of
-// its display range): snow in the well, ice then rock up its walls (the shader's smoothstep).
-export function vMaterial(v) {
-  const t = Math.min(1, Math.max(0, (v - 0.15) / 0.7));
-  return t * t * (3 - 2 * t);
-}
-
 // How far a tree leans (radians, + towards +X) for the probability flow v where it grows:
 // in the flow's direction, from 0 to max (inRange of |v| over LEAN_FLOW), none where
 // |psi|^2 is tiny (h: |psi|^2 over its peak there).
@@ -858,9 +978,9 @@ vec3 fogColour(vec2 s) {
 const HEIGHT = `
 uniform vec4 uRoad;    // world X of lane fraction 0, band width (world), band shown (0 or 1), 0
 uniform vec4 uRidgeA;  // ring position of the newest row (texture v times rows), rows filled, world X of grid point 0, grid points per world unit
-uniform vec4 uRidgeB;  // rows per unit Z, |psi|^2 height, V height (world), ring rows
+uniform vec4 uRidgeB;  // rows per unit Z, |psi|^2 height, the depth the history is emitted at (true, behind the eye), ring rows
 uniform vec4 uMove;    // how far the ground has travelled away (world Z), 0, 0, 0
-uniform vec4 uLook;    // the scene settings' look: band flattening, V's surface, far mountains, drifts
+uniform vec4 uLook;    // the scene settings' look: band flattening, 0, far mountains, drifts
 uniform vec4 uLook2;   // the scene settings' look: fog density, heights' scale (1 / camera height), terrain distance, the camera's rise (world)
 uniform sampler2D uRidge;
 // The ground mesh is fixed in the eye's horizontal frame, in true lengths: columns at
@@ -881,8 +1001,6 @@ float cellZ(float z) { return z >= 0.0 ? GZ_S + z * (GZ_R - 1.0) : GZ_BACK; }
 float footX(float x, float z) { return max(cellX(x), 1.5 * max(z, 0.05) / uCam.x); }
 float footZ(float z) { return max(cellZ(z), 1.5 * max(z, 0.05) / uCam.x); }
 uniform vec4 uProbe;   // 1: the old screen-anchored footprint (the probe's "before"), 0, 0, 0
-uniform vec4 uBandOn;  // 1: the band's level comes from uBand (this frame's band pass), 0: worked out here
-uniform sampler2D uBand;
 // the old screen mesh's row spacing at view depth Z (kept for the probe's comparison)
 float screenRowDepth(float Z) { return Z * Z * abs(uCam.z - uCam.y) / uCam.w; }
 vec4 ridgeAt(float X, float Z, float dx, float dz) {
@@ -891,9 +1009,9 @@ vec4 ridgeAt(float X, float Z, float dx, float dz) {
   // the history and its grid are kept in true lengths (the standard eye's units); the view
   // is the true world scaled by uLook2.y (the standard eye over the eye) about the eye
   float c = 1.0 / uLook2.y;
-  // emitted at a fixed depth (the standard near edge, true 1), whatever the eye's height
-  // now: before, it was the near edge Zn, which moves with the eye (the probe's "before")
-  float Zt = Z * c, emit = uProbe.x > 0.5 ? c : 1.0;
+  // emitted at a fixed depth behind the eye (uRidgeB.z: behind where the trees are planted,
+  // so the land under a tree is final before the tree is there), whatever the eye's height
+  float Zt = Z * c, emit = uProbe.x > 0.5 ? c : uRidgeB.z;
   float age = (Zt - emit) * uRidgeB.x;
   float F = filled - 1.0;
   float a = clamp(age, 0.0, F);
@@ -914,61 +1032,56 @@ vec4 ridgeAt(float X, float Z, float dx, float dz) {
     s += wt * textureLod(uRidge, vec2(u, (uRidgeA.x - ai) / uRidgeB.w), lod);
   }
   s /= 1.0 + 2.0 * exp(-0.5 / 1.4) + 2.0 * exp(-2.0 / 1.4);
-  float w = (1.0 - smoothstep(0.75 * F, F + 0.5, age)) * smoothstep(0.72 * emit, emit, Zt)
+  float w = (1.0 - smoothstep(${LAND_FINAL.toFixed(2)} * F, F + 0.5, age)) * smoothstep(emit - 0.3, emit, Zt)
           * smoothstep(-1.0, 28.0, k) * (1.0 - smoothstep(${(POINTS - 29).toFixed(1)}, ${POINTS.toFixed(1)}, k));   // the grid's ends fade over a fifth of it, not in a seam
   return s * w;
 }
 float groundAt(float X, float Z, float dx, float dz, out vec4 psi);
-// The land's own level under the road's band at view depth Z (|psi|^2, averaged across the band).
-float bandLevel(float Z) {
-  float c = uRoad.x + 0.5 * uRoad.y, Zt = Z / uLook2.y;
-  return ridgeAt(c * uLook2.y, Z, uRoad.y * uLook2.y, footZ(Zt) * uLook2.y).x;
-}
 // The snow's height at a ground point (true X, Z) as the mesh reads it there (its patch),
 // in the view's units.
 float groundTrue(float Xt, float Zt, out vec4 psi) {
   float s = uLook2.y;
   return groundAt(Xt * s, Zt * s, footX(Xt, Zt) * s, footZ(Zt) * s, psi);
 }
-// The snow's height under something standing at (X, Z) (view units) as the mesh draws it
-// there: the two mesh rows around it, read as the mesh reads them, interpolated as its
-// triangles are, so a thing resting on the snow moves with the drawn surface.
+// The snow's height under something standing at (X, Z) (view units): read over the fixed
+// SEAT_FOOT patch, so it is the same from the moment the land there is emitted until the
+// land eases flat past LAND_FINAL, however far off it is (the mesh's own patch widens with
+// distance; a trunk reaches a little into the snow to cover the difference).
 float seatAt(float X, float Z) {
-  float s = uLook2.y, Xt = X / s, r = gridRow(Z / s), r0 = floor(r);
   vec4 psi;
-  float g0 = groundTrue(Xt, gridZ(r0), psi), g1 = groundTrue(Xt, gridZ(r0 + 1.0), psi);
-  return mix(g0, g1, r - r0);
+  float f = ${SEAT_FOOT.toFixed(3)} * uLook2.y;
+  return groundAt(X, Z, f, f, psi);
 }
 float groundAt(float X, float Z, float dx, float dz, out vec4 psi) {
   psi = ridgeAt(X, Z, dx, dz);
   // the road's band in fixed world lengths (its width at the standard eye), wherever the eye
   // is (the lanes follow the eye to stay on the keys; the land does not)
   float c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y, ax = abs(X / uLook2.y - c);
-  // the land's own level under the band, averaged across it: the band follows it (over
-  // hills and dips), so the road never runs in a cut
-  // (it depends on the depth alone: one value per mesh row a frame, from the band pass)
-  float lvlX = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Z / uLook2.y) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : bandLevel(Z);
-  float land = psi.x * uRidgeB.y;   // |psi|^2 alone shapes the land (V is its surface)
-  float bandLand = lvlX * uRidgeB.y;
+  // the land's own level under the band, averaged across it when its row was emitted (the
+  // history's .w): the band follows it (over hills and dips), so the road never runs in a
+  // cut; one value per ground row, which never changes after
+  float land = psi.x * uRidgeB.y;   // |psi|^2 alone shapes the land
+  float bandLand = psi.w * uRidgeB.y;
   // within the band the land smooths towards that level (Band flattening): the ribbons run over an even road
   float m = uRoad.z * (1.0 - smoothstep(0.6 * hw, hw + 0.5, ax));
   float h = mix(land, bandLand, m * uLook.x) - uLook2.w;   // and less the camera's rise over the land at the keys
-  // far mountains, still on the horizon, leaving a pass for the band to vanish into
-  float Zf = trueZ(Z), Xf = X / uLook2.y;   // the mountains stand at true distances
-  float far = smoothstep(7.0, 20.0, Zf);
-  if (far > 0.0) {
-    vec2 p = vec2(Xf * 0.16, Zf * 0.07);
-    // octaves finer than the mesh's rows there fade out rather than alias
-    float step = max(dz * 0.07, dx * 0.16) / uLook2.y;   // the patch in true lengths
-    float n = 0.5 * vnoise(p) + 0.3 * vnoise(p * 2.1 + 3.7) * (1.0 - smoothstep(0.15, 0.35, step * 2.1))
-            + 0.2 * vnoise(p * 4.3 + 9.1) * (1.0 - smoothstep(0.15, 0.35, step * 4.3));
-    float pass = smoothstep(0.8 + 0.03 * Zf, 2.0 + 0.16 * Zf, ax);
-    h += far * pass * (0.3 + 0.055 * Zf) * n * n * 2.4 * uLook.z;
+  float w = Z / uLook2.y - uMove.x, Xt = X / uLook2.y;   // where on the ground, in true lengths
+  float dzt = dz / uLook2.y, dxt = dx / uLook2.y;
+  // the near hills either side, rising away from the road and travelling with the ground (in
+  // the world: they are where they are, not at a distance from the eye), leaving the band clear
+  {
+    float pass = smoothstep(1.4, 4.0, ax);
+    if (pass > 0.0) {
+      // (broad enough that the mesh's coarsest cells out to the sides still draw them whole, so
+      // a tree's fixed-patch seat and the drawn snow agree)
+      float n = 0.5 + 0.3 * sin(Xt * 0.55 + w * ${HILL_W[0].toFixed(9)} + 0.7) * sin(Xt * 0.23 - w * ${HILL_W[1].toFixed(9)} + 2.1)
+              + 0.2 * sin(Xt * 0.41 + w * ${HILL_W[2].toFixed(9)} + 4.0);
+      n = clamp(n, 0.0, 1.0);
+      h += pass * (0.3 + 0.05 * min(ax, 24.0)) * n * n * 2.4 * uLook.z;
+    }
   }
   // drifts and wind-cut sastrugi, travelling away with the ground (w: the ground's own depth)
-  float w = Z / uLook2.y - uMove.x, Xt = X / uLook2.y;   // where on the ground, in true lengths
   // (each faded where the patch spans a fifth of its wavelength, in true lengths)
-  float dzt = dz / uLook2.y, dxt = dx / uLook2.y;
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * ${DRIFT_W[0].toFixed(9)}) * sin(Xt * 0.7 - w * ${DRIFT_W[1].toFixed(9)} + 1.0);
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * ${DRIFT_W[2].toFixed(9)} + 1.5 * sin(Xt * 1.7 - w * ${DRIFT_W[3].toFixed(9)}));
   return h * ON_DISPLACE * uLook2.y;
@@ -1029,7 +1142,6 @@ out vec3 vPos;
 out vec3 vLit;         // the snow as the moon lights it
 out vec3 vFogC;
 out float vFog;
-uniform vec4 uLand;    // the land's colour: the phase's tint (Phase colour on the land, 0: plain snow), 0, 0, 0
 void main() {
   float Xt = gridX(aGrid.x), Zt = gridZ(aGrid.y), sc = uLook2.y;
   float X = Xt * sc, Z = Zt * sc;
@@ -1039,12 +1151,7 @@ void main() {
   float ex = footX(Xt, Zt), ez = footZ(Zt);
   float hx = groundTrue(Xt + ex, Zt, q), hz = groundTrue(Xt, Zt + ez, q);
   vec3 N = normalize(vec3(-(hx - h) / (ex * sc), 1.0, -(hz - h) / (ez * sc)));
-  // plain snow by default; V can turn it to dark blue ice then wind-scoured rock up its walls
-  // (V surface), and the phase can tint it (Phase colour on the land): both 0 by default
-  float mat = smoothstep(0.15, 0.85, psi.w) * uLook.y;
-  vec3 alb = mix(SNOW, vec3(0.17, 0.25, 0.42), smoothstep(0.0, 0.6, mat));
-  alb = mix(alb, vec3(0.11, 0.12, 0.15), smoothstep(0.6, 1.0, mat));
-  if (psi.x > 0.01) alb = mix(alb, phaseColour(atan(psi.z, psi.y), psi.x), smoothstep(0.02, 0.3, psi.x) * 0.6 * uLand.x * ON_RIDGE);
+  vec3 alb = SNOW;   // plain snow: |psi|^2 shapes the land, nothing tints it
   vPos = vec3(X, h - 1.0, Z);
   vLit = moonlit(alb, N, Z) + moonSheen(vPos, N, 18.0, vec3(0.04), 0.9, length(vec2(Xt, Zt)));   // snow: broad, faint, brighter grazing
   // the Debug panel's views of the ground
@@ -1052,8 +1159,8 @@ void main() {
   if (dv == 1) vLit = moonlit(vec3(0.75), N, Z);                                        // lighting only: flat albedo
   else if (dv == 2) vLit = alb * 0.6;                                                   // albedo only: no lighting
   else if (dv == 3) vLit = N * 0.5 + 0.5;                                               // normals
-  else if (dv == 4) vLit = phaseColour(atan(psi.z, psi.y), max(psi.x, 0.25)) * 0.6;   // the phase colour only
-  else if (dv == 5) vLit = vec3(smoothstep(0.15, 0.85, psi.w));                          // the V surface only
+  else if (dv == 4) vLit = phaseColour(atan(psi.z, psi.y), max(psi.x, 0.25)) * 0.6;   // the phase of psi (a debug view: nothing else draws it on the land)
+  else if (dv == 5) vLit = vec3(smoothstep(0.15, 0.85, psi.w));                          // the potential V (a debug view)
   vec4 cp = project(vPos);
   gl_Position = cp;
   vFogC = fogColour(vec2((cp.x / cp.w + 1.0) * 0.5 * uView.x, (1.0 - cp.y / cp.w) * 0.5 * uView.y));
@@ -1355,18 +1462,8 @@ uniform vec4 uTree;
 out float vSeat;
 void main() {
   float Z = (aTree.y + uMove.x) * uLook2.y, X = aTree.x * uLook2.y;
-  vSeat = aTree.z > 0.0 && Z > -2.0 && trueZ(Z) <= uTree.w + 1.0 ? seatAt(X, max(Z, 0.02)) : 0.0;
+  vSeat = aTree.z > 0.0 && trueZ(Z) <= uTree.w + 1.0 ? seatAt(X, Z) : 0.0;   // behind the eye too: its own depth, never clamped
   gl_Position = vec4((float(gl_VertexID) + 0.5) / ${TREE_POOL.toFixed(1)} * 2.0 - 1.0, (uSeatRow.x + 0.5) / uSeatRow.y * 2.0 - 1.0, 0.0, 1.0);
-  gl_PointSize = 1.0;
-}
-`;
-// The band's level, one point per mesh row (its depth gridZ, behind the eye included).
-const BAND_VS = COMMON + FOG + HEIGHT + `
-out float vSeat;
-void main() {
-  float j = float(gl_VertexID) - GZ_NBACK;
-  vSeat = bandLevel(gridZ(j) * uLook2.y);
-  gl_Position = vec4((float(gl_VertexID) + 0.5) / GZ_ROWS * 2.0 - 1.0, 0.0, 0.0, 1.0);
   gl_PointSize = 1.0;
 }
 `;
@@ -1391,9 +1488,8 @@ out float vGlow;
 out float vFog;
 out vec3 vCol;
 float trailGround(float Xt, float Zt) {
-  // the snow under the lanes: the band's level (the band pass's), less the camera's rise
-  float lvl = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Zt) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : 0.0;
-  return (lvl * uRidgeB.y * uLook.x - uLook2.w) * ON_DISPLACE;
+  // the snow under the ribbon, as a tree's seat reads it (true lengths)
+  return seatAt(Xt * uLook2.y, Zt * uLook2.y) / uLook2.y;
 }
 vec3 hue(float h) { return clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); }
 void main() {
@@ -1485,6 +1581,9 @@ void main() {
 // the sky turns.
 const SKY_FS = COMMON + FOG + `
 uniform vec2 uPix;
+uniform vec4 uAur;       // the northern lights: strength (0 off), height (times the usual), side (+1 right, -1 left: away from the moon), 0
+uniform vec4 uAurS[${AURORA_N / 4}];   // the curtains' path, AURORA_N samples (-1..1: auroraTarget)
+uniform vec4 uAurB[${AURORA_N / 4}];   // ... and their brightness (0..1)
 uniform vec4 uLight;   // towards the moon
 const vec3 MOON = vec3(0.36, 0.44, 0.64);   // its light (as SHEEN's)
 uniform vec4 uMount;   // the far range's peak height as an angle (radians), 0, 0, 0
@@ -1508,6 +1607,42 @@ vec3 skyRay(vec2 s) {
   d = vec3(d.x, d.y * ca + d.z * sa, -d.y * sa + d.z * ca);
   d.x -= uTilt.z * d.z;
   return normalize(d);
+}
+// the curtains' path or brightness at u (0..1 along a curtain)
+float aurSample(bool path, float u) {
+  float x = clamp(u, 0.0, 1.0) * ${(AURORA_N - 1).toFixed(1)};
+  int i = int(floor(x)), j = min(i + 1, ${AURORA_N - 1});
+  float a = path ? uAurS[i >> 2][i & 3] : uAurB[i >> 2][i & 3], b = path ? uAurS[j >> 2][j & 3] : uAurB[j >> 2][j & 3];
+  return mix(a, b, x - float(i));
+}
+// the real palette by height t up a curtain and brightness b (gl-scene.js auroraColour)
+vec3 auroraColour(float t, float b) {
+  float edge = smoothstep(-0.03, 0.02, t);
+  float green = edge * exp(-3.5 * max(t, 0.0)) * (1.0 - smoothstep(0.5, 0.62, t));
+  float red = smoothstep(0.62, 0.78, t) * (1.0 - smoothstep(0.86, 1.0, t)) * 0.55;
+  float violet = edge * (1.0 - smoothstep(0.0, 0.07, t)) * smoothstep(0.55, 1.0, b);
+  vec3 g = mix(vec3(${AURORA_GREEN.join(', ')}), vec3(${AURORA_GREEN_HI.join(', ')}), smoothstep(0.6, 1.0, b));
+  return mix(g, vec3(${AURORA_VIOLET.join(', ')}), violet) * max(green, violet) + vec3(${AURORA_RED.join(', ')}) * red;
+}
+// The northern lights by direction (az, el radians): three curtains hanging far off, low over
+// the horizon on the side away from the moon, their bottom edges folding with the path and
+// glowing with the brightness, striped by static rays.
+vec3 aurora(float az, float el) {
+  vec3 add = vec3(0.0);
+  for (int j = 0; j < 3; ++j) {
+    float cA = uAur.z * (j == 0 ? 0.42 : j == 1 ? 0.88 : 0.08), wA = j == 0 ? 0.45 : j == 1 ? 0.32 : 0.28;
+    float u = (az - cA) / (2.0 * wA) + 0.5;
+    if (u <= 0.0 || u >= 1.0) continue;
+    float us = (j == 0 ? 0.0 : j == 1 ? 0.3 : 0.15) + 0.7 * (uAur.z > 0.0 ? u : 1.0 - u);   // where along the box this curtain reads
+    float sh = aurSample(true, us), br = aurSample(false, us);
+    float base = j == 0 ? 0.14 : j == 1 ? 0.11 : 0.19, hgt = (j == 0 ? 0.36 : j == 1 ? 0.28 : 0.2) * uAur.y;   // radians: bottoms 6 to 11 degrees up, over the mountains
+    float t = (el - base * (1.0 + 0.55 * sh)) / max(hgt, 1e-3);
+    if (t < -0.05 || t > 1.0) continue;
+    float rays = (0.55 + 0.45 * vnoise(vec2(u * 140.0 + float(j) * 17.0, 0.5))) * (0.7 + 0.3 * vnoise(vec2(u * 420.0 + float(j) * 5.0, 3.1)));
+    float ends = smoothstep(0.0, 0.18, u) * smoothstep(0.0, 0.18, 1.0 - u);
+    add += auroraColour(t, br) * (0.25 + 0.75 * br) * rays * ends * (j == 2 ? 0.6 : 1.0);
+  }
+  return add * uAur.x * 0.45;
 }
 const float STAR_N = 200.0;   // cells across each cube face
 vec3 faceDir(float face, vec2 uv) {
@@ -1559,6 +1694,11 @@ void main() {
       c += vec3(0.30, 0.34, 0.45) * exp(-max(dd - 1.0, 0.0) * 1.6) * 0.35 * (1.0 - disc);
     }
   }
+  // the northern lights, in front of the moon and the stars and behind the mountains (added
+  // after them, where they leave the sky clear)
+  vec3 aur = vec3(0.0);
+  if (ON_AURORA > 0.0 && uAur.x > 0.0 && d.y > -0.02) aur = aurora(atan(d.x, d.z), asin(clamp(d.y, -1.0, 1.0)));
+  float hidden = 0.0;
   // the far mountains on the horizon, in front of the moon and the stars: by direction, so
   // they turn with the camera and stay put in the world. Lit as the moon lights them: each
   // point's face turned towards us, tipped up a little and sideways with the skyline's
@@ -1591,8 +1731,10 @@ void main() {
       float rim = exp(-max(e - el, 0.0) / (1.6 * pa)) * max(pow(towardMoon, 6.0), 0.08) * smoothstep(0.0, 0.25, L.y + 0.2);
       m += MOON * 0.55 * rim;
       c = mix(c, m, cover);
+      hidden = max(hidden, cover);
     }
   }
+  c += aur * (1.0 - hidden);
   o = vec4(c, 1.0);
 }
 `;
@@ -1660,9 +1802,9 @@ function compile(gl, type, src) {
 // Debug switches (GLScene options.off, the Debug panel, ?gloff=): parts of the scene left
 // out, read by the shaders as uniforms (setOn), so they change live. (15 at most: the
 // fourth uniform's last place is the debug view.)
-export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'ridge', 'light', 'snow', 'stars', 'fog', 'pines'];
+export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'light', 'snow', 'stars', 'fog', 'pines', 'aurora'];
 // The Debug panel's views of the ground (0: the scene as it is).
-export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase colour only', 'V surface only'];
+export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase of psi', 'potential V'];
 function switches(off) {
   // uniforms, so the Debug panel can turn parts off live (uOnD.w: the debug view, DEBUG_VIEWS)
   return 'uniform vec4 uOnA, uOnB, uOnC, uOnD;\n' + SWITCHES.map((n, i) => `#define ON_${n.toUpperCase()} uOn${'ABCD'[i >> 2]}.${'xyzw'[i & 3]}`).join('\n') + '\n#define DEBUG_VIEW int(uOnD.w + 0.5)';
@@ -1705,11 +1847,11 @@ export class GLScene {
     this.off = off;
     this.view = 0;   // the Debug panel's view of the ground (DEBUG_VIEWS)
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
-    const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
-    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uLand', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
+    const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
+    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
-    this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount'], off);
+    this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount', 'uAur', 'uAurS', 'uAurB'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
 
     // ground mesh: the world grid's (column, row) per vertex, triangles between
@@ -1845,16 +1987,6 @@ export class GLScene {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
-    // the band's level per mesh row (R16F, filtered between rows)
-    this.bandReady = false;
-    if (this.seatOk) {
-      this.bandTex = texture(gl, GRID.nBack + GRID.nz + 1, 1, gl.R16F, {});
-      this.bandFbo = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bandFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bandTex, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.bandProg = program(gl, BAND_VS, SEAT_FS, [...U_VIEW, ...U_HEIGHT], off);
-    }
 
     // snowflakes: fixed seeds, animated in the vertex shader
     const seeds = new Float32Array(FLAKES * 4);
@@ -1873,10 +2005,10 @@ export class GLScene {
       ? { wrapT: gl.REPEAT, levels: Math.floor(Math.log2(HISTORY_ROWS)) + 1, minFilter: gl.LINEAR_MIPMAP_LINEAR }
       : { wrapT: gl.REPEAT });
     this.avgRow = new Float32Array(POINTS * 4);   // the history's running average (uploadRidges)
+    this.bandOut = new Float32Array(POINTS * 4);
     this.avgFresh = true;
     this.ridgeRows = HISTORY_ROWS;
     this.ridgeRow = new Float32Array(POINTS * 4);
-    this.vBlur = new Float32Array(POINTS);
     this.ridgeCount = 0;
     this.ridgeGen = -1;
     this.rowIdx = -Infinity;
@@ -1911,7 +2043,9 @@ export class GLScene {
   // nothing, and stands still when the ground does. A row holds height, phase as cos and sin
   // (so filtering never wraps through -pi), and V, each an average over the last few
   // snapshots. Sets this.ridgePos and this.rowsFilled; returns whether it wrote.
-  uploadRidges(ring, d) {
+  // k0..k1: the grid points under the road's band (in fixed world lengths), whose mean
+  // |psi|^2 each row keeps in .w as it is written: the band's level there, for good.
+  uploadRidges(ring, d, k0 = 0, k1 = -1) {
     const gl = this.gl, rows = this.ridgeRows;
     if (ring.generation !== this.ridgeGen) { this.ridgeGen = ring.generation; this.ridgeCount = 0; this.rowsFilled = 0; this.avgFresh = true; }
     const fresh = Math.max(0, Math.min(ring.count - this.ridgeCount, ring.filled));
@@ -1934,6 +2068,7 @@ export class GLScene {
         const k = this.avgFresh || this.off.has('filter') ? 1 : HISTORY_BLEND;
         for (let i = 0; i < avg.length; ++i) avg[i] += (row[i] - avg[i]) * k;
         this.avgFresh = false;
+        avg.set(bandRow(avg, k0, k1, this.bandOut));   // .w: the band's level in this row
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((j % rows) + rows) % rows, POINTS, 1, gl.RGBA, gl.FLOAT, avg);
       }
       if (this.ridgeMips) gl.generateMipmap(gl.TEXTURE_2D);
@@ -1951,27 +2086,15 @@ export class GLScene {
 
   // The row buffer from the RidgeRing row `age` snapshots old (zeros before any).
   ridgeRowFrom(ring, age) {
-    const row = this.ridgeRow, vb = this.vBlur, P = POINTS;
+    const row = this.ridgeRow, P = POINTS;
     if (ring.filled === 0 || ring.points !== P) { row.fill(0); return; }
-    // V softened over a few points: a wall one point wide aliases between mesh columns
-    for (let k = 0; k < P; ++k) {
-      let sum = 0, wsum = 0;
-      for (let j = -3; j <= 3; ++j) {
-        const kk = k + j;
-        if (kk < 0 || kk >= P) continue;
-        const w = 4 - Math.abs(j);
-        sum += w * ring.vTop[kk];
-        wsum += w;
-      }
-      vb[k] = sum / wsum;
-    }
     const base = ring.slot(Math.min(age, ring.filled - 1)) * P;
     for (let k = 0; k < P; ++k) {
       const ph = ring.phase[base + k];
       row[4 * k] = ring.height[base + k];
       row[4 * k + 1] = Math.cos(ph);
       row[4 * k + 2] = Math.sin(ph);
-      row[4 * k + 3] = vb[k];
+      row[4 * k + 3] = 0;   // the band's level: set per row as it is written (uploadRidges)
     }
   }
 
@@ -2121,27 +2244,10 @@ export class GLScene {
     const moonSX = v.vx + (v.f * mp[0]) / Math.max(1e-3, mp[2]), moonSY = v.hy - (v.f * mp[1]) / Math.max(1e-3, mp[2]);
     const moonX = moonOn ? moonSX : v.cw * 0.25, moonRx = v.cw * 0.32, moonRy = Math.max(60, (v.ch - v.hy) * 0.3);
 
-    // the band's level, once per mesh row (it depends on the depth alone)
-    if (this.bandTex) {
-      const B = this.bandProg, rows = GRID.nBack + GRID.nz + 1;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bandFbo);
-      gl.viewport(0, 0, rows, 1);
-      gl.disable(gl.DEPTH_TEST);
-      gl.useProgram(B.p); this.setOn(B);
-      this.bandReady = false;
-      this.setHeight(B.u, v, zMin, moonX, moonRx, moonRy);
-      gl.bindVertexArray(this.emptyVao);
-      gl.drawArrays(gl.POINTS, 0, rows);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, v.bw, v.bh);
-      gl.enable(gl.DEPTH_TEST);
-      this.bandReady = true;
-    }
     const G = this.ground, gu = G.u;
     gl.useProgram(G.p); this.setOn(G);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
     gl.uniform4f(gu.uRoad2, v.roadZ0, 0, 0, 0);
-    gl.uniform4f(gu.uLand, v.phaseTint || 0, 0, 0, 0);
     gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z / v.look[5], v.specOn ? v.specGain : 0);
     for (const [i, tex, loc] of this.groundUnits) {
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -2245,6 +2351,8 @@ export class GLScene {
     gl.uniform4f(S.u.uMoon, moonX, moonRx, moonRy, 0);
     gl.uniform4f(S.u.uLight, v.light[0], v.light[1], v.light[2], 0);
     gl.uniform4f(S.u.uMount, v.mountAngle, 0, 0, 0);
+    gl.uniform4f(S.u.uAur, v.auroraOn ? v.auroraGain : 0, v.auroraHeight || 1, v.auroraSide || 1, 0);
+    if (v.auroraOn && v.auroraShape) { gl.uniform4fv(S.u.uAurS, v.auroraShape); gl.uniform4fv(S.u.uAurB, v.auroraBright); }
     gl.bindVertexArray(this.emptyVao);
     if (!(this.skip & SKIP_SKY)) gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -2337,11 +2445,9 @@ export class GLScene {
     gl.uniform4f(u.uHor, v.hy + v.f * Math.tan(v.pitch) / Math.cos(v.roll), -Math.tan(v.roll), v.vx, 0);
     gl.uniform4f(u.uRoad, v.roadX0, v.roadW, v.roadOk ? 1 : 0, 0);
     gl.uniform4f(u.uRidgeA, this.ridgePos, this.rowsFilled, v.gridX0, v.gridPerX);
-    gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.vH, this.ridgeRows);
+    gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.emitZ, this.ridgeRows);
     gl.uniform4f(u.uMove, this.groundTravel(v), 0, 0, 0);
     gl.uniform4f(u.uProbe, 0, 0, 0, 0);
-    gl.uniform4f(u.uBandOn, this.bandReady ? 1 : 0, 0, 0, 0);
-    if (this.bandTex) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.bandTex); gl.uniform1i(u.uBand, 6); }
     gl.uniform4f(u.uLook, v.look[0], v.look[1], v.look[2], v.look[3]);
     gl.uniform4f(u.uLook2, v.look[4], v.look[5], v.look[6], v.camRise);
     gl.uniform4f(u.uLight, v.light[0], v.light[1], v.light[2], 0);
