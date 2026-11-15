@@ -64,10 +64,11 @@ export const ADVANCED = {
   treeDensity: [1, 0.25, 2],      // how thick the forests grow, times the default (trees still keep apart)
   treeVariety: [1, 0, 2],         // how much the pines differ: width, taper, a few degrees off upright
   treesBehindM: [7, 2, 15],       // metres behind the viewer trees are planted, to come into view from the edges
+  treeFadeM: [4, 0, 15],          // trees nearer the eye than this are seen through (fully within 3/8 of it), metres (0: never)
 };
 export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'trails'];
 const LOG = new Set(['spiralSpeed', 'speedKmh', 'treeMax', 'treeMinM', 'presentMinM', 'presentMaxM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', spiralMinM: ' m', spiralMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', spiralMinM: ' m', spiralMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
 
 export function defaultSettings() {
   const s = {};
@@ -137,7 +138,7 @@ export const LINK_NAMES = {
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
   highAboveM: 'sHigh', psiM: 'sPsi', vSurface: 'sV', phaseTint: 'sPhase', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
   fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUp: 'sUp', lookDown: 'sDown', rollAmt: 'sRoll',
-  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', sleighDropM: 'sDrop', spiralMinM: 'sSpiralMin', spiralMaxM: 'sSpiralMax', spiralSpeed: 'sSpiral', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
+  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeFadeM: 'sTreeFade', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', sleighDropM: 'sDrop', spiralMinM: 'sSpiralMin', spiralMaxM: 'sSpiralMax', spiralSpeed: 'sSpiral', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
 };
 const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
 
@@ -197,6 +198,7 @@ const HELP = {
   moonSide: 'Where the moon hangs, left (negative) or right: the snow is lit from there',
   mountainM: 'How high the far mountains stand on the horizon, in metres two and a half kilometres away',
   treeDistM: 'How far back the forest goes before the night swallows it',
+  treeFadeM: 'Trees nearer your eye than this are seen through, so a trunk passing the sleigh does not fill the screen: 0 never fades them',
   sheen: 'How much the moon gleams on the snow, the pines and the presents\' paper and ribbons',
   trails: 'Each sounding note streams light ribbons from under the sleigh along its key\'s line, one per energy level, spiralling around each other',
   ribbonMinCm: 'How wide the softest note\'s light ribbons are',
@@ -249,7 +251,7 @@ const HELP = {
   giftsFly: 'Presents are thrown in from behind you, tumbling, and rest wherever they land (otherwise they just appear on the road)',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
-const LABEL = { ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', sleighDropM: 'Sleigh drop', spiralMinM: 'Spiral radius min', spiralMaxM: 'Spiral radius max', spiralSpeed: 'Spiral speed', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
+const LABEL = { ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', sleighDropM: 'Sleigh drop', spiralMinM: 'Spiral radius min', spiralMaxM: 'Spiral radius max', spiralSpeed: 'Spiral speed', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUp: 'Low tilt', lookDown: 'High tilt',
   rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
@@ -287,7 +289,7 @@ export const SECTIONS = [
   { name: 'Camera', help: 'Where the pointer takes the eye: low and looking up at the bottom, high and looking down at the top; rolling to the sides', keys: ['lowEyeM', 'lookUp', 'highAboveM', 'lookDown', 'rollAmt', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon'] },
   { name: 'Ribbons (notes)', help: 'The light ribbons each note streams from under the sleigh, one per energy level', keys: ['trails', 'ribbonMinCm', 'ribbonMaxCm', 'sleighDropM', 'spiralMinM', 'spiralMaxM', 'spiralSpeed', 'spectrum'] },
   { name: 'Presents', help: 'The present each note leaves when it ends', keys: ['gifts', 'giftsFly', 'presentMinM', 'presentMaxM', 'throwMinMs', 'throwMaxMs'] },
-  { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM'] },
+  { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM', 'treeFadeM'] },
   { name: 'Land', help: 'The snow\'s shape: the wavefunction\'s history as hills, the road\'s band, drifts and mountains', keys: ['terrain', 'psiM', 'terrainM', 'bandFlat', 'detail', 'mountains', 'mountainM', 'phaseTint', 'vSurface'] },
   { name: 'Snow and sky', help: 'The falling snow, the fog and the moon', keys: ['snow', 'snowMin', 'snowMax', 'fogM', 'moonHeight', 'moonSide', 'sheen'] },
 ];

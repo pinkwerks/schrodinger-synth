@@ -461,7 +461,7 @@ export class NoteHighway {
       bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, roadZ0: 1, 
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
-      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, side: 0.5, swayBend: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
+      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, side: 0.5, swayBend: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, treeFade: 4 / 1.8, mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1, trailsOn: true, trailPos: 0, trailGain: 1,
     };
     // the pointer, for the camera's tilt (CSS px; NaN until it moves)
     this.pointerX = NaN; this.pointerY = NaN;
@@ -1453,6 +1453,7 @@ export class NoteHighway {
     { const ca = Math.cos(v.pitch), sa = Math.sin(v.pitch), py = 1, pz = -1; v.eyeW[0] = 0; v.eyeW[1] = py * ca + pz * sa - 1; v.eyeW[2] = -py * sa + pz * ca + 1; }
     // no farther than the fog swallows them (fogAt reaches 0.995 there): past it they would only cost
     v.treeDist = Math.min(set.treeDistM, 0.6 * EYE_M + 5.3 * set.fogM) / EYE_M;
+    v.treeFade = set.treeFadeM / EYE_M;   // seen through near the eye (true lengths)
     v.mountAngle = Math.atan(set.mountainM / 2500);   // the range's peaks, seen from 2.5 km
     const lk = v.look;
     lk[0] = set.bandFlat; lk[1] = set.vSurface; v.phaseTint = set.phaseTint;

@@ -606,13 +606,15 @@ export function levelOf(rms) {
 export function treeHeight(lvl, variation, lo, hi) {
   return inRange(lvl, lo, hi, true) * (0.85 + 0.3 * variation);
 }
-// How much of a tree shows (PINE_VS vClear): 0 with its foot (true X, true depth Zt) in the
-// lanes' band near the keys as the view stands now (s: the view over true lengths, 1 / the
-// eye's height; roadX0, roadW: the lanes in the view), 1 clear of it. Its size never changes.
-export function laneFade(X, Zt, s, roadX0, roadW) {
-  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-  const c = roadX0 + 0.5 * roadW, hw = 0.5 * roadW * 1.15;
-  return 1 - (1 - ss(hw, hw + 0.25, Math.abs(X * s - c))) * (1 - ss(1.5, 2.5, Zt * s));
+// How much of a tree shows at a point dist from the eye (PINE_VS vClear; any one length
+// unit): seen through within NEAR_FADE_IN of fadeAt, whole from fadeAt on (Fade trees near
+// the camera; 0: never faded), so a trunk passing by the lens does not fill the screen. The
+// distance alone: not the lanes, the eye's height or the pitch. Its size never changes.
+export const NEAR_FADE_IN = 0.375;
+export function nearFade(dist, fadeAt) {
+  if (!(fadeAt > 0)) return 1;
+  const a = NEAR_FADE_IN * fadeAt, t = Math.min(1, Math.max(0, (dist - a) / (fadeAt - a)));
+  return t * t * (3 - 2 * t);
 }
 
 // Where the signal's trees grow: n world X positions drawn from a Gaussian at the packet's
@@ -1096,7 +1098,8 @@ uniform sampler2D uSeat;
 out vec3 vCol;
 out vec3 vFogC;
 out float vFog;
-out float vClear;      // how much of it shows (laneFade): 0 in the lanes' band near the keys
+out float vClear;      // how much of it shows (nearFade): 0 right by the eye
+uniform vec4 uTreeFade; // seen through within .x of the eye, whole from .y (true lengths; .y 0: never faded)
 const vec3 PINE = vec3(0.10, 0.22, 0.15);
 void main() {
   float Z = (aTree.y + uMove.x) * uLook2.y;   // planted in true lengths, seen from the eye
@@ -1104,16 +1107,10 @@ void main() {
   // the frame's edges, the near plane clipping the rest), or gone into the fog
   float lv = clamp(aTree.z - 1.0, 0.0, 1.0); lv = lv * lv * (3.0 - 2.0 * lv);   // treeHeight: smoothstep, then log
   float H = exp(mix(log(uTree.x), log(uTree.y), lv)) * (0.85 + 0.3 * aTree.w) * uLook2.y;
-  // its size is its own, never the camera's. The lanes in front of the keys stay clear at
-  // any eye height by seeing through: a tree whose foot is in the lanes' band near the keys,
-  // as the view stands now, fades out (laneFade), dithered, needles, snow and sheen alike
-  {
-    float xv = aTree.x * uLook2.y, zv = (aTree.y + uMove.x) * uLook2.y, c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y * 1.15;
-    vClear = 1.0 - (1.0 - smoothstep(hw, hw + 0.25, abs(xv - c))) * (1.0 - smoothstep(1.5, 2.5, zv));
-  }
+  // its size is its own, never the camera's (how near the eye it passes only fades it: vClear below)
   // kept out to Tree distance, and drawn only while more than a pixel and a half tall
   // (smaller, they have faded into the fog already: see vFog)
-  if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05) || vClear < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05)) { vClear = 1.0; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float X = aTree.x * uLook2.y;
   int slot = (int(uSeatRow.z) + gl_InstanceID) % ${TREE_POOL};   // its pool slot: what it is keeps with it
   float id = float(slot);
@@ -1136,6 +1133,9 @@ void main() {
   vec3 p = vec3(X + lp.x * H, g - 1.0 + (lp.y - 0.04) * H, Z + lp.z * H);
   vec4 cp = project(p);
   gl_Position = cp;
+  // seen through right by the eye (the sleigh), by its true distance from it alone (nearFade),
+  // dithered, needles, snow and sheen alike
+  vClear = uTreeFade.y > 0.0 ? smoothstep(uTreeFade.x, uTreeFade.y, length(tilt(p)) / uLook2.y) : 1.0;
   vec3 N = normalize(vec3(mn.x * cl + mn.y * sl, -mn.x * sl + mn.y * cl, mn.z));
   float snow = smoothstep(0.45, 0.8, N.y + 0.3 * (fract(shade * 13.7 + aPos.y * 3.1) - 0.5)) * (aPart > 0.5 ? 0.4 : 1.0);
   vec3 needles = aPart > 0.5 ? vec3(0.16, 0.11, 0.07) * (0.8 + 0.4 * shade) : PINE * (0.7 + 0.6 * shade);   // bare wood or needles
@@ -1385,8 +1385,8 @@ void main() {
   float fr = uTrail.x - floor(uTrail.x);
   float zA = cA + (float(j) + fr) / uTrail.z, zB = cB + (float(j) + 1.0 + fr) / uTrail.z;   // true depths now
   float s = uLook2.y;
-  vec4 pA = project(vec3(a.x * s, (trailGround(a.x, zA) + a.y) * s - 1.0, zA * s));
-  vec4 pB = project(vec3(b.x * s, (trailGround(b.x, zB) + b.y) * s - 1.0, zB * s));
+  vec3 qA = vec3(a.x * s, (trailGround(a.x, zA) + a.y) * s - 1.0, zA * s), qB = vec3(b.x * s, (trailGround(b.x, zB) + b.y) * s - 1.0, zB * s);
+  vec4 pA = project(qA), pB = project(qB);
   if (pA.w <= 0.02 || pB.w <= 0.02) return;
   float along = aCorner.x;
   vec4 p = mix(pA, pB, along);
@@ -1401,9 +1401,13 @@ void main() {
   gl_Position = p;
   vAcross = aCorner.y;
   float back = float(j) + along;
-  // (and fading in as it comes out from under the sleigh, over its first 0.4 to 1.4 m, so a
-  // ribbon passing right by the eye is no glare across the screen, at any eye height)
-  vGlow = mix(a.z, b.z, along) * uTrail.w * min(1.0, wPx / 0.75) * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back)) * smoothstep(0.22, 0.78, z);
+  // (fading in as it comes out from under the sleigh, by its true distance from the eye: over
+  // 0.4 to 1.4 m, so a ribbon passing right by the lens is no glare across the screen, at any
+  // eye height; and a ribbon wider than 8 px on screen spreads the same light over its width
+  // rather than adding it all, so many near ribbons do not burn to white)
+  float eyeDist = length(tilt(mix(qA, qB, along))) / s;
+  vGlow = mix(a.z, b.z, along) * uTrail.w * min(1.0, wPx / 0.75) * clamp(8.0 / wPx, 0.15, 1.0)
+        * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back)) * smoothstep(0.22, 0.78, eyeDist);
   vFog = fogAt(z * s);
   // its key's colour (a white key's holly red, a black key's gold) with a little of its own hue
   vec3 key = mix(vec3(1.0, 0.30, 0.26), vec3(1.0, 0.74, 0.30), step(0.5, a2.y));
@@ -1434,7 +1438,7 @@ in float vClear;
 uniform vec4 uWire;    // 1: drawing the edges (the Wireframe switch)
 out vec4 o;
 void main() {
-  // seen through as much as it is cleared (laneFade): a fixed dither, so no sorting
+  // seen through as much as it is cleared (nearFade): a fixed dither, so no sorting
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   if (vClear < 0.999 && vClear <= dither) discard;
   if (uWire.x > 0.0) { o = vec4(mix(vec3(1.0, 0.75, 0.2), vec3(0.3, 0.22, 0.06), vFog), 1.0); return; }
@@ -1679,7 +1683,7 @@ export class GLScene {
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
     const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uLand', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
-    this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uWire', 'uSeatRow', 'uSeat'], off);
+    this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uTreeFade', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
@@ -2187,6 +2191,7 @@ export class GLScene {
       gl.useProgram(T.p); this.setOn(T);
       this.setHeight(T.u, v, zMin, moonX, moonRx, moonRy);
       gl.uniform4f(T.u.uTree, v.treeMin, v.treeMax, v.treeVariety, v.treeDist);
+      gl.uniform4f(T.u.uTreeFade, NEAR_FADE_IN * (v.treeFade || 0), v.treeFade || 0, 0, 0);
       if (this.seatOk) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.seatTex); gl.uniform1i(T.u.uSeat, 5); }
       for (const k of this.forest) {
         if (k.count === 0) continue;

@@ -5,7 +5,7 @@
 //
 //   node web/test/highway_gl_test.mjs
 import {
-  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, laneFade, midiFreq,
+  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
   tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, spiralStart, spiralStep, spiralOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
@@ -1046,20 +1046,28 @@ console.log('\n-- a tree is its own size, whatever the camera does');
   const hDef = vs.match(/float H = (.*);/);
   check(hDef && /\* uLook2\.y$/.test(hDef[1]) && !/uRoad|aTree\.x|uMove/.test(hDef[1]) && !/\bH\s*(\*|\/|\+|-)?=(?!=)/.test(vs.replace(hDef[0], '')),
     'the pine shader sets H once, from the tree alone, times the view\'s scale: nothing (the lanes, the eye) changes it after');
-  // so its true height, H / uLook2.y, is the same at any eye, in the lanes' band or out of it;
-  // what the band changes is how much of it shows
-  const roadX0 = -0.5, roadW = 1;   // the lanes in the view (they follow the eye to stay on the keys)
+  // so its true height, H / uLook2.y, is the same at any eye; nearness to the eye only fades it
   const shaderH = (lv, w, lo, hi, s) => Math.exp(lo + (hi - lo) * lv * lv * (3 - 2 * lv)) * (0.85 + 0.3 * w) * s;   // as PINE_VS
-  let same = true, fadedIn = false, clearOut = true;
-  for (const [X, Zt] of [[0.05, 0.6], [0.1, 1.2], [3, 2], [-6, 9]]) {
-    const hs = [0.4, 1.8, 20].map((eyeM) => { const s = 1.8 / eyeM; return shaderH(0.6, 0.4, Math.log(2 / 1.8), Math.log(15 / 1.8), s) / s; });
+  let same = true;
+  for (const lvl of [0.1, 0.6, 1]) {
+    const hs = [0.4, 1.8, 20].map((eyeM) => { const s = 1.8 / eyeM; return shaderH(lvl, 0.4, Math.log(2 / 1.8), Math.log(15 / 1.8), s) / s; });
     same &&= hs.every((h) => near(h, hs[0], 1e-12));
-    const inBand = Math.abs(X) < 0.3;
-    if (inBand) fadedIn ||= laneFade(X, Zt, 1, roadX0, roadW) < 0.05;
-    else clearOut &&= [0.4, 1.8, 20].every((eyeM) => laneFade(X, Zt, 1.8 / eyeM, roadX0, roadW) > 0.99 || Math.abs(X * 1.8 / eyeM) < 0.9);
   }
-  check(same, 'a tree\'s true height is identical with the eye at 0.4, 1.8 and 20 m, inside the lanes\' band and out');
-  check(fadedIn && clearOut && laneFade(0, 10, 1, roadX0, roadW) > 0.99, 'in the band near the keys it fades out (seen through, not smaller); clear of the band, and far down the road, it shows whole');
+  check(same, 'a tree\'s true height is identical with the eye at 0.4, 1.8 and 20 m');
+  // the fade: by the true distance from the eye alone (the pine shader's: |tilt(p)| / uLook2.y, the
+  // view over true lengths), so a tree far off shows whole at every crane height
+  const fadeAt = 4 / 1.8;   // Fade trees near the camera, 4 m (true lengths)
+  const trueDist = (Xt, Yt, Zt, eyeM) => { const s = 1.8 / eyeM; return Math.hypot(Xt * s, Yt * s, Zt * s) / s; };
+  let far = true;
+  for (const eyeM of [0.4, 1.8, 5, 20]) for (const [x, y, z] of [[0, -eyeM / 1.8, 30 / 1.8], [6, 0, 25 / 1.8], [-3, 2, 17]]) far &&= nearFade(trueDist(x, y, z, eyeM), fadeAt) === 1;
+  check(far, 'a tree 30 m away (or 17 m, or off to the side) is whole at every crane height');
+  check(nearFade(0.5 / 1.8, fadeAt) === 0 && nearFade(1.4 / 1.8, fadeAt) === 0 && nearFade(4 / 1.8, fadeAt) === 1 && nearFade(2.5 / 1.8, fadeAt) > 0 && nearFade(2.5 / 1.8, fadeAt) < 1 && near(NEAR_FADE_IN * 4, 1.5),
+    'fully seen through within 1.5 m of the eye, whole from 4 m, in between a smooth dither');
+  check(nearFade(0.01, 0) === 1, 'Fade trees near the camera 0: never faded');
+  const pineVs = src.slice(src.indexOf('const PINE_VS'), src.indexOf('const PINE_FS'));
+  const clearLine = (pineVs.match(/vClear = uTreeFade[^;]*;/) || [''])[0];
+  check(/length\(tilt\(p\)\) \/ uLook2\.y/.test(clearLine) && !/uRoad|aTree|uMove|uTilt|uCam/.test(clearLine) && (pineVs.match(/vClear =/g) || []).length === 2,
+    'the pine shader fades by the distance from the eye alone (no lanes, eye height or pitch in it)');
 }
 
 console.log('\n-- the roll: one smooth range across the window');
