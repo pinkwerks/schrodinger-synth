@@ -60,7 +60,7 @@ inline const juce::StringArray& outputChoices() {
 inline const juce::StringArray& lfoTargetChoices() {
     // Order matches qs::LfoTarget (core/include/qs/engine.h).
     static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt", "Mass", "Box width", "Anharmonic", "Field",
-                                     "Leak", "Lean", "Probe pos", "Scan speed", "Packet pos", "Momentum",
+                                     "Leak", "Squeeze", "Probe pos", "Scan speed", "Packet pos", "Momentum",
                                      "Packet width", "Gain"};
     return c;
 }
@@ -126,7 +126,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::anharmonic, "Anharmonic", skewedRange(0.0f, 0.1f, 0.01f), d.anharmonic),
                f(id::field, "Field", {-1.0f, 1.0f}, d.field),
                f(id::leak, "Leak", {0.0f, 1.0f}, d.leak),
-               f(id::lean, "Lean", {-1.0f, 1.0f}, d.lean),
+               f(id::lean, "Squeeze", {-1.0f, 1.0f}, d.lean),
                f(id::packetPos, "Packet pos", {-12.0f, 12.0f}, d.packetPos),
                f(id::momentum, "Momentum", {-6.0f, 6.0f}, d.momentum),
                f(id::packetWidth, "Packet width", {0.2f, 3.0f}, d.packetWidth),

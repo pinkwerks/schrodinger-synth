@@ -60,7 +60,7 @@ enum class LfoTarget : int {
     Anharmonic = 6,   // anharmonic + 0.05 s, at least 0
     Field = 7,        // field + s
     Leak = 8,         // leak + 0.5 s, within 0..1
-    Lean = 9,         // lean + s, within -1..1
+    Lean = 9,         // lean (Squeeze) + s, within -1..1
     ProbePos = 10,    // probePos + 6 s
     ScanSpeed = 11,   // scanSpeed * (1 + 0.9 s)
     PacketPos = 12,   // the state is pushed sideways by the change in 4 s
@@ -119,9 +119,10 @@ struct Params {
                              // past the walls is lost, so the note decays physically, upper
                              // levels first (they tunnel out faster). No effect on a packet that
                              // never reaches the edges (e.g. the harmonic well).
-    real lean = 0.0;         // -1..1: tilt and squeeze at once. The shape is compressed toward
-                             // x = 0 by 1 + 0.6 |lean| (levels spread at once: the tone moves)
-                             // and tilted by 0.6 * lean * x. Web params index 30.
+    real lean = 0.0;         // -1..1, shown as "Squeeze": the shape is scaled toward x = 0 by
+                             // 2^lean (2x squeezed at +1, 2x wider at -1), so the levels spread
+                             // or close up at once and the tone moves. Field does the tilting.
+                             // Web params index 30 (the ID stays "lean" for saved states and links).
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static

@@ -46,8 +46,8 @@ inline real shapeAt(const Params& p, real x, real depth, real width, real curvat
 // The potential's shape plus the extra terms every potential shares.
 inline real potentialAt(const Params& p, real x, real depth, real width, real curvature) {
     const real x2 = x * x;
-    const real squeeze = 1.0 + 0.6 * std::abs(p.lean);
-    return shapeAt(p, x * squeeze, depth, width, curvature) + p.anharmonic * x2 * x2 + (p.field + 0.6 * p.lean) * x;
+    const real squeeze = std::exp2(p.lean);  // "Squeeze": 2^lean, 0.5x .. 2x
+    return shapeAt(p, x * squeeze, depth, width, curvature) + p.anharmonic * x2 * x2 + p.field * x;
 }
 
 // Absorbing strength (imaginary potential, in energy units) at x for leak in 0..1:
