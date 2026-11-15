@@ -43,9 +43,22 @@ export const DEF_H = 768;         // ... by depth along the road
 export const DEF_U0 = -0.1, DEF_U1 = 1.1;  // lane fractions it covers (edge notes sit just outside 0..1)
 export const LANE_W = 2048;       // lane lookup texels over the keyboard's width
 export const MAX_NOTES = 384;     // note instances per frame
-const COLS = 360;                 // mesh columns, graded across the screen
-const COL_GRADE = 1.2;            // sinh grading: columns 1.8 times denser at the centre than at the edges
-const ROWS = 150;                 // mesh rows, uniform in 1 / Z
+// The ground's world grid (true lengths: the standard eye, 1.8 m, is 1): columns uniform
+// (xs) out to xb either side, then each wider by xr out to reach; rows from the eye each
+// deeper by zr out to reach, and a few behind it (zback apart, nBack of them).
+export const GRID = (() => {
+  const xs = 0.012, xn0 = Math.round(1.4 / 0.012), xb = xn0 * xs, xr = 1.045, zs = 0.012, zr = 1.06, zback = 0.1, nBack = 15, reach = 400;
+  const nx = xn0 + Math.ceil(Math.log(1 + ((reach - xb) * (xr - 1)) / xs) / Math.log(xr));
+  const nz = Math.ceil(Math.log(1 + (reach * (zr - 1)) / zs) / Math.log(zr));
+  return { xs, xn0, xb, xr, zs, zr, zback, nBack, reach, nx, nz };
+})();
+// World X and depth of grid column i and row j (0 at the eye), and the cell sizes there.
+export function gridX(i) { const a = Math.abs(i), g = GRID; return Math.sign(i) * (a <= g.xn0 ? a * g.xs : g.xb + (g.xs * (g.xr ** (a - g.xn0) - 1)) / (g.xr - 1)); }
+export function gridZ(j) { const g = GRID; return j >= 0 ? (g.zs * (g.zr ** j - 1)) / (g.zr - 1) : j * g.zback; }
+export function gridRow(z) { const g = GRID; return z >= 0 ? Math.log(1 + (z * (g.zr - 1)) / g.zs) / Math.log(g.zr) : z / g.zback; }
+export function cellX(x) { const g = GRID; x = Math.abs(x); return x <= g.xb ? g.xs : g.xs + (x - g.xb) * (g.xr - 1); }
+export function cellZ(z) { const g = GRID; return z >= 0 ? g.zs + z * (g.zr - 1) : g.zback; }
+const ROWS = 150;                 // rows of the old screen mesh (the probe's "before" footprint)
 const SCROLL_PERIOD = 26 * 315;   // world Z the ground's detail travels before it starts over (91 minutes)
 export const MOON_RADIUS = 0.022;  // radians
 // The forest's ring pool (signal, twins and background), oldest replaced first: at most
@@ -610,30 +623,39 @@ uniform vec4 uRidgeA;  // ring position of the newest row (texture v times rows)
 uniform vec4 uRidgeB;  // rows per unit Z, |psi|^2 height, V height (world), ring rows
 uniform vec4 uDefA;    // deformation texture: lane fraction range, Z range
 uniform vec4 uMove;    // how far the ground has travelled away (world Z), 0, 0, 0
-uniform vec4 uCols;    // mesh columns, grading, half width (px) from the vanishing point, 0
 uniform vec4 uLook;    // the scene settings' look: band flattening, V's surface, far mountains, drifts
 uniform vec4 uLook2;   // the scene settings' look: fog density, heights' scale (1 / camera height), terrain distance, the camera's rise (world)
 uniform sampler2D uRidge;
 uniform sampler2D uDeform;
-const float ROW_SHIFTS = 3.0;
-// A vertex stands for a patch of ground: dx across (the mesh's column spacing) by the
-// mesh's row spacing in depth. Textures are read filtered over that patch (mipmaps, and
-// anisotropy where the browser has it), so far rows, each covering many rows of history,
-// show their average instead of aliasing to noise.
-float rowDepth(float Z) { return Z * Z * abs(uCam.z - uCam.y) / uCam.w; }
-// The mesh's column spacing (world) at a point: columns are vertical on screen, graded by sinh.
-float columnSpacing(float X, float Z) {
-  float sk = sinh(uCols.y), q = clamp(uCam.x * X / (Z * uCols.z), -1.0, 1.0) * sk;
-  float t = log(q + sqrt(q * q + 1.0)) / uCols.y;   // asinh
-  return uCols.z * 2.0 * uCols.y * cosh(uCols.y * t) / (sk * uCols.x) * Z / uCam.x;
-}
-vec4 ridgeAt(float X, float Z, float dx) {
+// The ground mesh is fixed in the eye's horizontal frame, in true lengths: columns at
+// fixed X (uniform across the road, graded geometrically beyond it), rows at fixed depths
+// (graded geometrically away from the eye). Neither the eye's height nor the pitch moves a
+// vertex, and each vertex reads the field filtered over a fixed patch of ground (about its
+// cell, and never less than a pixel's true footprint, Z / f): so the height at a ground point
+// depends on where it is, never on the camera. One grid, so no seams between levels.
+const float GX_S = ${GRID.xs.toFixed(4)}, GX_B = ${GRID.xb.toFixed(4)}, GX_R = ${GRID.xr.toFixed(4)}, GX_N0 = ${GRID.xn0.toFixed(1)};
+const float GZ_S = ${GRID.zs.toFixed(4)}, GZ_R = ${GRID.zr.toFixed(4)}, GZ_BACK = ${GRID.zback.toFixed(4)};
+float gridX(float i) { float a = abs(i); return sign(i) * (a <= GX_N0 ? a * GX_S : GX_B + GX_S * (pow(GX_R, a - GX_N0) - 1.0) / (GX_R - 1.0)); }
+float gridZ(float j) { return j >= 0.0 ? GZ_S * (pow(GZ_R, j) - 1.0) / (GZ_R - 1.0) : j * GZ_BACK; }
+float gridRow(float z) { return z >= 0.0 ? log(1.0 + z * (GZ_R - 1.0) / GZ_S) / log(GZ_R) : z / GZ_BACK; }
+float cellX(float x) { x = abs(x); return x <= GX_B ? GX_S : GX_S + (x - GX_B) * (GX_R - 1.0); }
+float cellZ(float z) { return z >= 0.0 ? GZ_S + z * (GZ_R - 1.0) : GZ_BACK; }
+// the patch a ground point (true X, Z) is read over: its cells, at least a pixel across
+float footX(float x, float z) { return max(cellX(x), 1.5 * max(z, 0.05) / uCam.x); }
+float footZ(float z) { return max(cellZ(z), 1.5 * max(z, 0.05) / uCam.x); }
+uniform vec4 uProbe;   // 1: the old screen-anchored footprint (the probe's "before"), 0, 0, 0
+// the old screen mesh's row spacing at view depth Z (kept for the probe's comparison)
+float screenRowDepth(float Z) { return Z * Z * abs(uCam.z - uCam.y) / uCam.w; }
+vec4 ridgeAt(float X, float Z, float dx, float dz) {
   float filled = min(uRidgeA.y, uLook2.z * uRidgeB.x);   // rows out to the Terrain distance
   if (filled < 1.0) return vec4(0.0);
   // the history and its grid are kept in true lengths (the standard eye's units); the view
   // is the true world scaled by uLook2.y (the standard eye over the eye) about the eye
   float c = 1.0 / uLook2.y;
-  float age = (Z - 1.0) * c * uRidgeB.x;
+  // emitted at a fixed depth (the standard near edge, true 1), whatever the eye's height
+  // now: before, it was the near edge Zn, which moves with the eye (the probe's "before")
+  float Zt = Z * c, emit = uProbe.x > 0.5 ? c : 1.0;
+  float age = (Zt - emit) * uRidgeB.x;
   float F = filled - 1.0;
   float a = clamp(age, 0.0, F);
   float k = (X * c - uRidgeA.z) * uRidgeA.w;
@@ -641,7 +663,7 @@ vec4 ridgeAt(float X, float Z, float dx) {
   // band-limited to them: a Gaussian along the history about two mesh rows wide (5 taps,
   // each read at the mip level of the tap spacing), across it the column spacing. Anything
   // finer would change shape as it passes between the rows (swimming).
-  float R = ON_FILTER * rowDepth(Z) * c * uRidgeB.x;        // history rows per mesh row
+  float R = ON_FILTER * dz * c * uRidgeB.x;                // history rows per mesh row
   float step = 0.6 * R;
   float across = ON_FILTER * dx * c * uRidgeA.w;           // grid points per column
   float lod = log2(max(1.0, max(across, 0.5 * step)));
@@ -653,13 +675,10 @@ vec4 ridgeAt(float X, float Z, float dx) {
     s += wt * textureLod(uRidge, vec2(u, (uRidgeA.x - ai) / uRidgeB.w), lod);
   }
   s /= 1.0 + 2.0 * exp(-0.5 / 1.4) + 2.0 * exp(-2.0 / 1.4);
-  float w = (1.0 - smoothstep(0.75 * F, F + 0.5, age)) * smoothstep(0.72, 1.0, Z)
+  float w = (1.0 - smoothstep(0.75 * F, F + 0.5, age)) * smoothstep(0.72 * emit, emit, Zt)
           * smoothstep(-1.0, 28.0, k) * (1.0 - smoothstep(${(POINTS - 29).toFixed(1)}, ${POINTS.toFixed(1)}, k));   // the grid's ends fade over a fifth of it, not in a seam
   return s * w;
 }
-// The mesh row (fractional) at depth Z, and the depth of row r: rows uniform in 1 / Z.
-float meshRow(float Z) { return (1.0 / Z - uCam.y) / (uCam.z - uCam.y) * uCam.w; }
-float rowZ(float r) { return 1.0 / mix(uCam.y, uCam.z, r / uCam.w); }
 vec2 deformUv(float X, float Z) {
   float u = (X - uRoad.x) / uRoad.y;
   return vec2((u - uDefA.x) / (uDefA.y - uDefA.x), (Z - uDefA.z) / (uDefA.w - uDefA.z));
@@ -667,35 +686,34 @@ vec2 deformUv(float X, float Z) {
 bool inside(vec2 uv) { return uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0; }
 // 1 inside the marks' texture, falling smoothly to 0 over its border texels
 float border(vec2 uv) { return smoothstep(0.0, 0.02, uv.x) * (1.0 - smoothstep(0.98, 1.0, uv.x)) * smoothstep(0.0, 0.02, uv.y); }
-float groundAt(float X, float Z, float dx, out vec4 psi, out vec4 def);
-// The snow's height under something standing at (X, Z) as the mesh draws it there: the two
-// mesh rows around Z read as the mesh reads them, interpolated as its triangles are. A
-// thing resting on the snow then moves with the drawn surface instead of bobbing between
-// rows as it passes them.
+float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def);
+// The snow's height at a ground point (true X, Z) as the mesh reads it there (its patch),
+// in the view's units.
+float groundTrue(float Xt, float Zt, out vec4 psi, out vec4 def) {
+  float s = uLook2.y;
+  return groundAt(Xt * s, Zt * s, footX(Xt, Zt) * s, footZ(Zt) * s, psi, def);
+}
+// The snow's height under something standing at (X, Z) (view units) as the mesh draws it
+// there: the two mesh rows around it, read as the mesh reads them, interpolated as its
+// triangles are, so a thing resting on the snow moves with the drawn surface.
 float seatAt(float X, float Z) {
-  float r = clamp(meshRow(Z), 0.0, uCam.w), r0 = floor(r);
-  float z0 = rowZ(r0), z1 = rowZ(min(r0 + 1.0, uCam.w));
+  float s = uLook2.y, Xt = X / s, r = gridRow(Z / s), r0 = floor(r);
   vec4 psi, def;
-  float g0 = groundAt(X, z0, columnSpacing(X, z0), psi, def), g1 = groundAt(X, z1, columnSpacing(X, z1), psi, def);
+  float g0 = groundTrue(Xt, gridZ(r0), psi, def), g1 = groundTrue(Xt, gridZ(r0 + 1.0), psi, def);
   return mix(g0, g1, r - r0);
 }
-float groundAt(float X, float Z, float dx, out vec4 psi, out vec4 def) {
-  float dz = rowDepth(Z);
-  // A line of the terrain running away from us at X shifts sideways by |X| dz / Z from one
-  // mesh row to the next (perspective); a crest narrower than that is hit or missed row by
-  // row and zigzags. So the field is filtered across over a few of those shifts.
-  dx = max(dx, ROW_SHIFTS * abs(X) * dz / Z);
-  psi = ridgeAt(X, Z, dx);
+float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def) {
+  psi = ridgeAt(X, Z, dx, dz);
   // the road's band in fixed world lengths (its width at the standard eye), wherever the eye
-  // is; the lanes' own band (which follows the eye to stay on the keys) only at the near edge
-  float c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y, ax = abs(X / uLook2.y - c), axV = abs(X - c);
+  // is (the lanes follow the eye to stay on the keys; the land does not)
+  float c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y, ax = abs(X / uLook2.y - c);
   // the land's own level under the band, averaged across it: the band follows it (over
   // hills and dips), so the road never runs in a cut
-  vec4 lvl = ridgeAt(c * uLook2.y, Z, max(dx, uRoad.y * uLook2.y));
+  vec4 lvl = ridgeAt(c * uLook2.y, Z, max(dx, uRoad.y * uLook2.y), dz);
   float land = psi.x * uRidgeB.y;   // |psi|^2 alone shapes the land (V is its surface)
   float bandLand = lvl.x * uRidgeB.y;
   // within the band the land smooths towards that level (Band flattening), so the marks show
-  float m = uRoad.z * max(1.0 - smoothstep(0.6 * hw, hw + 0.5, ax), (1.0 - smoothstep(0.6 * hw, hw + 0.5, axV)) * (1.0 - smoothstep(1.0, 2.5, Z)));
+  float m = uRoad.z * (1.0 - smoothstep(0.6 * hw, hw + 0.5, ax));
   float h = mix(land, bandLand, m * uLook.x) - uLook2.w;   // and less the camera's rise over the land at the keys
   // far mountains, still on the horizon, leaving a pass for the band to vanish into
   float Zf = trueZ(Z), Xf = X / uLook2.y;   // the mountains stand at true distances
@@ -703,7 +721,7 @@ float groundAt(float X, float Z, float dx, out vec4 psi, out vec4 def) {
   if (far > 0.0) {
     vec2 p = vec2(Xf * 0.16, Zf * 0.07);
     // octaves finer than the mesh's rows there fade out rather than alias
-    float step = max(dz * 0.07, dx * 0.16);
+    float step = max(dz * 0.07, dx * 0.16) / uLook2.y;   // the patch in true lengths
     float n = 0.5 * vnoise(p) + 0.3 * vnoise(p * 2.1 + 3.7) * (1.0 - smoothstep(0.15, 0.35, step * 2.1))
             + 0.2 * vnoise(p * 4.3 + 9.1) * (1.0 - smoothstep(0.15, 0.35, step * 4.3));
     float pass = smoothstep(0.8 + 0.03 * Zf, 2.0 + 0.16 * Zf, ax);
@@ -711,9 +729,10 @@ float groundAt(float X, float Z, float dx, out vec4 psi, out vec4 def) {
   }
   // drifts and wind-cut sastrugi, travelling away with the ground (w: the ground's own depth)
   float w = Z / uLook2.y - uMove.x, Xt = X / uLook2.y;   // where on the ground, in true lengths
-  // (each faded where a mesh row spans a fifth of its wavelength)
-  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dz * 0.3)) * 0.03 * sin(Xt * 2.1 + w * 1.3) * sin(Xt * 0.7 - w * 1.9 + 1.0);
-  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dz * 0.8, dx * 1.4))) * 0.01 * sin(Xt * 9.0 + w * 5.0 + 1.5 * sin(Xt * 1.7 - w * 0.6));
+  // (each faded where the patch spans a fifth of its wavelength, in true lengths)
+  float dzt = dz / uLook2.y, dxt = dx / uLook2.y;
+  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * 1.3) * sin(Xt * 0.7 - w * 1.9 + 1.0);
+  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * 5.0 + 1.5 * sin(Xt * 1.7 - w * 0.6));
   vec2 uv = deformUv(X, Z);
   vec2 dg = ON_FILTER * vec2(dx / (uRoad.y * (uDefA.y - uDefA.x)), dz / (uDefA.w - uDefA.z));
   def = inside(uv) ? textureGrad(uDeform, uv, vec2(dg.x, 0.0), vec2(0.0, dg.y)) * ON_DEFORM * (1.0 - smoothstep(0.88, 1.0, uv.y)) * border(uv) : vec4(0.0);
@@ -732,7 +751,7 @@ const vec3 AMB = vec3(0.085, 0.11, 0.18);     // the night sky's fill, from abov
 vec3 moonlit(vec3 alb, vec3 N, float Z) {
   N = normalize(mix(vec3(0.0, 1.0, 0.0), N, ON_LIGHT));
   vec3 l = alb * (AMB * (0.55 + 0.45 * N.y) + MOON * max(dot(N, uLight.xyz), 0.0));
-  return l * mix(0.4, 1.0, smoothstep(0.45, 1.0, Z));   // the ground at our feet is in the dark
+  return l * mix(0.4, 1.0, smoothstep(0.45, 1.0, trueZ(Z)));   // the ground at our feet (true distance) is in the dark
 }
 vec3 phaseColour(float phase, float h) {      // landscape.js shade()
   float a = clamp(h, 0.0, 1.0);
@@ -750,7 +769,7 @@ float fogAt(float Z) { return ON_FOG * (1.0 - exp(-max(trueZ(Z) - 0.6, 0.0) * uL
 // vertical lines on screen, graded (sinh) to be densest at the centre, where the keys' band
 // and the distance are; rows are uniform in 1 / Z, so uniform on screen.
 const GROUND_VS = COMMON + FOG + HEIGHT + LIGHT + `
-layout(location = 0) in vec2 aGrid;   // column, row
+layout(location = 0) in vec2 aGrid;   // column and row index on the world grid (0: the eye's own X and depth)
 out vec3 vPos;
 out vec3 vLit;         // the snow as the moon lights it
 out vec3 vFogC;
@@ -758,17 +777,14 @@ out float vFog;
 out vec3 vHalo;        // the notes' light spilling on the snow
 out float vFresh;      // snow the notes pushed up
 void main() {
-  float Z = 1.0 / mix(uCam.y, uCam.z, aGrid.y / uCam.w);
-  float t = 2.0 * aGrid.x / uCols.x - 1.0, sk = sinh(uCols.y);
-  float sx = uView.z + uCols.z * sinh(uCols.y * t) / sk;
-  float X = (sx - uView.z) * Z / uCam.x;
-  float dxc = uCols.z * 2.0 * uCols.y * cosh(uCols.y * t) / (sk * uCols.x) * Z / uCam.x;   // column spacing (world)
+  float Xt = gridX(aGrid.x), Zt = gridZ(aGrid.y), sc = uLook2.y;
+  float X = Xt * sc, Z = Zt * sc;
   vec4 psi, def, q, qd;
-  float h = groundAt(X, Z, dxc, psi, def);
-  // normals over the mesh's own spacing, from the same filtered field
-  float ex = max(0.0035 * Z + 0.002, dxc), ez = max(0.008 * Z + 0.004, rowDepth(Z));
-  float hx = groundAt(X + ex, Z, dxc, q, qd), hz = groundAt(X, Z + ez, dxc, q, qd);
-  vec3 N = normalize(vec3(-(hx - h) / ex, 1.0, -(hz - h) / ez));
+  float h = groundTrue(Xt, Zt, psi, def);
+  // normals over the patch, from the same filtered field
+  float ex = footX(Xt, Zt), ez = footZ(Zt);
+  float hx = groundTrue(Xt + ex, Zt, q, qd), hz = groundTrue(Xt, Zt + ez, q, qd);
+  vec3 N = normalize(vec3(-(hx - h) / (ex * sc), 1.0, -(hz - h) / (ez * sc)));
   // V is the surface: snow in the well, dark blue ice then wind-scoured rock up its walls
   float mat = smoothstep(0.15, 0.85, psi.w) * uLook.y;
   vec3 alb = mix(SNOW, vec3(0.17, 0.25, 0.42), smoothstep(0.0, 0.6, mat));
@@ -779,7 +795,7 @@ void main() {
   vec4 cp = project(vPos);
   gl_Position = cp;
   vFogC = fogColour(vec2((cp.x / cp.w + 1.0) * 0.5 * uView.x, (1.0 - cp.y / cp.w) * 0.5 * uView.y));
-  vFog = max(fogAt(Z), smoothstep(${(0.4 * Z_FAR).toFixed(1)}, ${Z_FAR.toFixed(1)}, Z));   // and into the night before the mesh ends, at any eye height
+  vFog = max(fogAt(Z), smoothstep(${(0.6 * GRID.reach).toFixed(1)}, ${GRID.reach.toFixed(1)}, max(abs(Xt), Zt)));   // and into the night before the mesh ends
   vec2 uv = deformUv(X, Z);
   vec4 hs = inside(uv) ? textureLod(uDeform, uv, 3.5) * (1.0 - smoothstep(0.88, 1.0, uv.y)) : vec4(0.0);
   vHalo = mix(HOLLY, GOLD, clamp(hs.a / max(hs.g, 0.05), 0.0, 1.0)) * hs.g * 0.9 * ON_DEFORM;
@@ -965,6 +981,39 @@ void main() {
   }
   o = vec4(mix(alb * vLit, vFogC, vFog), 1.0);
 }
+`;
+
+// The probe: the snow's height (true lengths) and normal at given ground points, read with
+// exactly the ground's functions; uProbe.x 1 reads them as the old screen-anchored mesh did
+// (its row and column footprint, the history emitted at the moving near edge).
+const PROBE_VS = COMMON + FOG + HEIGHT + LIGHT + `
+layout(location = 0) in vec3 aP;   // true X, true depth, clip x of its output pixel
+out vec4 vOut;
+void main() {
+  float s = uLook2.y;
+  vec4 psi, def;
+  float h, hx, hz, ex, ez;
+  if (uProbe.x > 0.5) {
+    float X = aP.x * s, Z = aP.y * s, dz = screenRowDepth(Z), dx = 4.0 * Z / uCam.x;
+    h = groundAt(X, Z, dx, dz, psi, def);
+    ex = max(0.0035 * Z + 0.002, dx); ez = max(0.008 * Z + 0.004, dz);
+    hx = groundAt(X + ex, Z, dx, dz, psi, def); hz = groundAt(X, Z + ez, dx, dz, psi, def);
+  } else {
+    h = groundTrue(aP.x, aP.y, psi, def);
+    ex = footX(aP.x, aP.y); ez = footZ(aP.y);
+    hx = groundTrue(aP.x + ex, aP.y, psi, def); hz = groundTrue(aP.x, aP.y + ez, psi, def);
+    ex *= s; ez *= s;
+  }
+  vOut = vec4(h / s, normalize(vec3(-(hx - h) / ex, 1.0, -(hz - h) / ez)));
+  gl_Position = vec4(aP.z, 0.0, 0.0, 1.0);
+  gl_PointSize = 1.0;
+}
+`;
+const PROBE_FS = `#version 300 es
+precision highp float;
+in vec4 vOut;
+out vec4 o;
+void main() { o = vOut; }
 `;
 
 const PINE_FS = `#version 300 es
@@ -1272,8 +1321,8 @@ export class GLScene {
   constructor(gl, { off = new Set() } = {}) {
     this.gl = gl;
     this.off = off;
-    const U_VIEW = ['uView', 'uCam', 'uTilt', 'uHor'];
-    const U_HEIGHT = ['uRoad', 'uRidgeA', 'uRidgeB', 'uDefA', 'uMove', 'uCols', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
+    const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
+    const U_HEIGHT = this.uHeight = ['uRoad', 'uRidgeA', 'uRidgeB', 'uDefA', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift'], off);
@@ -1281,15 +1330,15 @@ export class GLScene {
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow']);
     this.noteProg = program(gl, NOTE_VS, NOTE_FS, ['uDefA']);
 
-    // ground mesh: (column, row) per vertex, triangles between
-    const cols = COLS + 1;
-    const grid = new Float32Array(cols * ROWS * 2);
-    for (let r = 0, k = 0; r < ROWS; ++r) for (let c = 0; c < cols; ++c) { grid[k++] = c; grid[k++] = r; }
-    const idx = new Uint32Array((cols - 1) * (ROWS - 1) * 6);
-    // each quad split along the diagonal that points towards the vanishing point (up and
-    // in), so lines running away into the distance on either side lie along the triangles'
-    // edges instead of across them, where the split would crease them into a sawtooth
-    const left = (c) => c < COLS / 2;
+    // ground mesh: the world grid's (column, row) per vertex, triangles between
+    const cols = 2 * GRID.nx + 1, nrows = GRID.nBack + GRID.nz + 1;
+    const grid = new Float32Array(cols * nrows * 2);
+    for (let r = 0, k = 0; r < nrows; ++r) for (let c = 0; c < cols; ++c) { grid[k++] = c - GRID.nx; grid[k++] = r - GRID.nBack; }
+    const idx = new Uint32Array((cols - 1) * (nrows - 1) * 6);
+    // each quad split along the diagonal that points away from the road's axis, so lines
+    // running away into the distance lie along the triangles' edges
+    const left = (c) => c < GRID.nx;
+    const ROWS = nrows;
     for (let r = 0, k = 0; r < ROWS - 1; ++r) {
       for (let c = 0; c < cols - 1; ++c) {
         const a = r * cols + c, b = a + cols;
@@ -1746,9 +1795,48 @@ export class GLScene {
     this.stats.frames++;
   }
 
-  // Half the mesh's width on screen (px from the vanishing point): the screen and a margin
-  // wide enough that the tilted world (gl-scene tilt(), up to 0.45 rad of roll) still covers it.
-  colHalf(v) { return Math.max(v.vx, v.cw - v.vx) * 1.15 + 60; }
+
+  // The snow at ground points pts ([[true X, true depth], ...]) for view v as the ground's
+  // shader reads it: [height (true lengths), normal x, y, z] each. before: as the old
+  // screen-anchored mesh read it. For the swim test (test/highway-gl.html hwSwim).
+  probe(v, pts, before = false) {
+    const gl = this.gl, n = pts.length;
+    if (!this.probeProg) {
+      this.probeProg = program(gl, PROBE_VS, PROBE_FS, [...this.uView, ...this.uHeight], this.off);
+      this.probeVao = gl.createVertexArray();
+      this.probeBuf = gl.createBuffer();
+      gl.bindVertexArray(this.probeVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.probeBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(null);
+    }
+    if (!this.probeTex || this.probeN < n) {
+      this.probeN = n;
+      this.probeTex = texture(gl, n, 1, gl.RGBA32F, { filter: gl.NEAREST });
+      this.probeFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.probeTex, 0);
+    }
+    const data = new Float32Array(n * 3);
+    for (let i = 0; i < n; ++i) { data[3 * i] = pts[i][0]; data[3 * i + 1] = pts[i][1]; data[3 * i + 2] = ((i + 0.5) / this.probeN) * 2 - 1; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.probeFbo);
+    gl.viewport(0, 0, this.probeN, 1);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    const P = this.probeProg;
+    gl.useProgram(P.p);
+    this.setHeight(P.u, v, nearestZ(v.f, v.ch - v.hy, v.pitch), v.cw * 0.25, v.cw * 0.32, 60);
+    gl.uniform4f(P.u.uProbe, before ? 1 : 0, 0, 0, 0);
+    gl.bindVertexArray(this.probeVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.probeBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.POINTS, 0, n);
+    const out = new Float32Array(this.probeN * 4);
+    gl.readPixels(0, 0, this.probeN, 1, gl.RGBA, gl.FLOAT, out);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return out.subarray(0, n * 4);
+  }
 
   // The uniforms and textures of the snow surface's height (HEIGHT), on units 0 and 1.
   setHeight(u, v, zMin, moonX, moonRx, moonRy) {
@@ -1762,7 +1850,7 @@ export class GLScene {
     gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.vH, this.ridgeRows);
     gl.uniform4f(u.uDefA, DEF_U0, DEF_U1, v.defZ0, v.defZ1);
     gl.uniform4f(u.uMove, v.scroll % SCROLL_PERIOD, 0, 0, 0);
-    gl.uniform4f(u.uCols, COLS, COL_GRADE, this.colHalf(v), 0);
+    gl.uniform4f(u.uProbe, 0, 0, 0, 0);
     gl.uniform4f(u.uLook, v.look[0], v.look[1], v.look[2], v.look[3]);
     gl.uniform4f(u.uLook2, v.look[4], v.look[5], v.look[6], v.camRise);
     gl.uniform4f(u.uLight, v.light[0], v.light[1], v.light[2], 0);

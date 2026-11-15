@@ -987,8 +987,8 @@ export class NoteHighway {
     const ic = v.look[5];
     const Zt = w + ctx.travel0, Z0 = Zt * ic;       // its depth when the present was thrown: true, and as seen
     let land = 0, band = 0;
-    const Dk = ctx.D0 - (Zt - 1 / ic);              // the travel when this ground was at the keys (true depth: the eye)
-    if (ring && ring.filled > 0 && Dk <= ctx.D0 && Z0 >= 0.72) {
+    const Dk = ctx.D0 - (Zt - 1);                   // the travel when this ground was where the history is emitted (true depth 1)
+    if (ring && ring.filled > 0 && Dk <= ctx.D0 && Zt >= 0.72) {
       const age = Math.max(0, Math.round((ctx.now - this.distLog.timeAt(Dk)) * SNAP_RATE));
       const base = ring.slot(Math.min(age, ring.filled - 1)) * ctx.P;
       const k = Math.min(ctx.P - 1, Math.max(0, Math.round((X - v.gridX0) * v.gridPerX)));
@@ -996,13 +996,13 @@ export class NoteHighway {
       let sum = 0, cnt = 0;
       for (let j = ctx.k0; j <= ctx.k1; ++j) { sum += ring.height[base + j]; cnt++; }
       band = cnt ? (sum / cnt) * v.psiH : 0;
-      const wt = Math.min(1, Math.max(0, (Z0 - 0.72) / 0.28));
+      const wt = Math.min(1, Math.max(0, (Zt - 0.72) / 0.28));   // as the shader fades the history in from where it is emitted
       land *= wt * wt * (3 - 2 * wt); band *= wt * wt * (3 - 2 * wt);
     }
-    // the band's smoothing as the shader's: in fixed world lengths, the lanes' band only near the keys
+    // the band's smoothing as the shader's: in fixed world lengths
     const Xv = X * ic, e0 = 0.6 * ctx.hw, e1 = ctx.hw + 0.5;
     const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-    const m = (this.roadOk ? 1 : 0) * Math.max(1 - ss(e0, e1, Math.abs(X - ctx.c)), (1 - ss(e0, e1, Math.abs(Xv - ctx.c))) * (1 - ss(1.0, 2.5, Z0)));
+    const m = (this.roadOk ? 1 : 0) * (1 - ss(e0, e1, Math.abs(X - ctx.c)));
     let h = land + (band - land) * m * set.bandFlat - v.camRise;
     h += set.detail * (0.03 * Math.sin(X * 2.1 + w * 1.3) * Math.sin(X * 0.7 - w * 1.9 + 1.0)
       + 0.01 * Math.sin(X * 9.0 + w * 5.0 + 1.5 * Math.sin(X * 1.7 - w * 0.6)));

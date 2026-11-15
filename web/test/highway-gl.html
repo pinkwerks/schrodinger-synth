@@ -200,7 +200,33 @@
     window.hwFlicker = (n = 30, a0 = 0, a1 = 1 / 3) => new Promise((resolve) => { flick = { n, a0, a1, prev: null, prev2: null, sum: 0, jerk: 0, jn: 0, max: 0, count: 0, resolve }; });
     window.hwJerk = (n = 120, a0 = 0, a1 = 1 / 3) => window.hwFlicker(n, a0, a1).then(() => lastJerk);
     let lastJerk = null;
-    window.hwFreeze = false;   // true: no more snapshots (the history idles), the ground still travels
+    window.hwFreeze = false;
+    // The swim test: the snow's height (true lengths) and normal at fixed ground points as
+    // the ground's shader reads them, with the eye at each height and pitch, all in one go
+    // (time and travel frozen between them). Returns the worst change over the sweep in
+    // height and in normal, now and with the old screen-anchored mesh (before).
+    window.hwSwim = (eyes = [0.4, 0.8, 1.8, 5, 12, 20], pitches = [-0.2, -0.1, 0, 0.15, 0.36]) => {
+      const sc = highway.scene, v = highway.glView;
+      const pts = [];
+      for (const X of [-6, -4.5, -3, 3, 4.5, 6]) for (const Z of [2, 3.5, 5, 7.5, 10, 14]) pts.push([X, Z]);
+      const keep = { look5: v.look[5], pitch: v.pitch, eye: v.eye };
+      const res = {};
+      for (const before of [true, false]) {
+        let base = null, dh = 0, dn = 0;
+        for (const e of eyes) for (const p of pitches) {
+          v.look[5] = 1.8 / e; v.eye = e; v.pitch = p;
+          const r = sc.probe(v, pts, before);
+          if (!base) { base = Float32Array.from(r); continue; }
+          for (let i = 0; i < pts.length; ++i) {
+            dh = Math.max(dh, Math.abs(r[4 * i] - base[4 * i]));
+            dn = Math.max(dn, Math.hypot(r[4 * i + 1] - base[4 * i + 1], r[4 * i + 2] - base[4 * i + 2], r[4 * i + 3] - base[4 * i + 3]));
+          }
+        }
+        res[before ? 'before' : 'after'] = { heightMetres: dh * 1.8, normal: dn };
+      }
+      v.look[5] = keep.look5; v.pitch = keep.pitch; v.eye = keep.eye;
+      return res;
+    };   // true: no more snapshots (the history idles), the ground still travels
     function flickerFrame() {
       const gl = highway.gl;
       if (!flick || !highway.scene || !gl) return;

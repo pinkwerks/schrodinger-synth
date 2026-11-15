@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, deformCoord, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_U0, DEF_U1,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthScale, depthX, depthY, noteRect, songNotes,
@@ -641,6 +641,16 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   };
   const a = plant(0.4), b = plant(1.8), c = plant(20);
   check(a.length > 0 && a === b && b === c, `every tree's world X is the same with the eye at 0.4, 1.8 and 20 m (${b.split(',').length} trees)`);
+}
+
+console.log('\n-- the ground mesh: fixed in the world, one grid');
+{
+  let ok = true;
+  for (let i = -GRID.nx; i < GRID.nx; ++i) ok &&= gridX(i + 1) > gridX(i) && near(gridX(i + 1) - gridX(i), cellX(gridX(i + (i >= 0 ? 0 : 1))), 0.06 * cellX(gridX(i)) + 1e-12);
+  for (let j = -GRID.nBack; j < GRID.nz; ++j) ok &&= gridZ(j + 1) > gridZ(j) && near(gridRow(gridZ(j)), j, 1e-6);
+  check(ok && gridX(0) === 0 && gridZ(0) === 0 && gridX(GRID.nx) >= GRID.reach && gridZ(GRID.nz) >= GRID.reach,
+    `columns and rows are fixed world positions, graded smoothly (cells within 6% of their neighbours), out to ${GRID.reach} each way (${(2 * GRID.nx + 1) * (GRID.nBack + GRID.nz + 1)} vertices)`);
+  check(cellX(0.5) === GRID.xs && near(gridX(GRID.xn0), GRID.xb), `across the road's band the columns are ${(GRID.xs * 1.8 * 100).toFixed(1)} cm apart, fine enough for the notes' marks`);
 }
 
 console.log('\n-- the handheld drift: slow and smooth');
