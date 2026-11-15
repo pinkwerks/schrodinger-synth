@@ -358,6 +358,10 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
   check(saveSettings(storage, { ...d, sway: 0.25, snow: false }) && loadSettings(storage).sway === 0.25 && loadSettings(storage).snow === false, 'saved settings load back');
   store.set(SETTINGS_KEY, '{not json');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d), 'unreadable storage gives the defaults');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 14, craneTau: 1.5 }));
+  const oldDefault = loadSettings(storage).craneTau;
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 14, craneTau: 2.5 }));
+  check(d.craneTau === 0.8 && oldDefault === 0.8 && loadSettings(storage).craneTau === 2.5, 'Crane smoothing: 0.8 s by default; one saved at the old default 1.5 s gives way to it, one the user set stays');
   const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
   check(saveSettings(broken, d) === false && loadSettings(broken).sway === 1, 'storage that throws (private mode) is survived');
 }
