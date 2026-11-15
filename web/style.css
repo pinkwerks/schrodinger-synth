@@ -43,13 +43,13 @@ header {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 10px 16px 14px;
+  padding: 14px 16px 10px;
   position: relative;
 }
-/* candy-cane stripe under the header */
+/* candy-cane stripe along the top of the page */
 header::after {
   content: "";
-  position: absolute; left: 0; right: 0; bottom: 0; height: 5px;
+  position: absolute; left: 0; right: 0; top: 0; height: 5px;
   background: repeating-linear-gradient(135deg, var(--accent) 0 10px, #fbf7ef 10px 20px);
   opacity: 0.85;
 }
