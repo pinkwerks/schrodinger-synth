@@ -117,6 +117,7 @@ private:
     std::unique_ptr<juce::GroupComponent> lfoFrame_;
     std::unique_ptr<LfoRow> lfo1_, lfo2_;
     juce::OwnedArray<juce::TextButton> presetButtons_;
+    ParamChoice voices_;  // in the preset grid's last cell, under Output / Envelope
     juce::MidiKeyboardComponent keyboard_;
     juce::TooltipWindow tooltips_{this, 500};  // shows each control's hover help (Help.h)
 

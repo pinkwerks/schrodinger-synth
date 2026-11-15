@@ -158,6 +158,16 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         return;
     }
 
+    // Voices. A switch between mono and poly fades every voice out and forgets the held
+    // keys, so the mono key stack starts empty: a stale entry would turn the next mono
+    // noteOn into a legato setPitch on a voice that no longer sounds.
+    const int polyphony = reader_.polyphony();
+    if (polyphony != polyphony_) {
+        if ((polyphony == 1) != (polyphony_ == 1)) numHeld_ = 0;
+        engine_.setPolyphony(polyphony);
+        polyphony_ = polyphony;
+    }
+
     engine_.setParams(reader_.read());
     engine_.setReferenceEnergy(eRef_.load(std::memory_order_relaxed));
 
@@ -186,8 +196,9 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
 }
 
-// The engine was prepared for maxBlock_ samples, so hosts that send more are
-// served in chunks. A mono layout renders the right channel into scratch_.
+// The engine was prepared for maxBlock_ samples. PolyEngine chunks longer blocks
+// itself in poly but passes mono straight to its Engine, so hosts that send more are
+// served in chunks here. A mono layout renders the right channel into scratch_.
 void SchrodingerAudioProcessor::renderRange(float* left, float* right, int from, int to) noexcept {
     while (from < to) {
         const int n = juce::jmin(to - from, maxBlock_);
@@ -203,7 +214,24 @@ void SchrodingerAudioProcessor::removeHeld(int note) noexcept {
     numHeld_ = w;
 }
 
+// Poly: each key gets its own voice (qs/poly.h picks it, stealing when all are busy).
+// Mono: handleMidiMono, the last-note-priority legato.
 void SchrodingerAudioProcessor::handleMidi(const juce::MidiMessage& m) noexcept {
+    if (polyphony_ == 1) {
+        handleMidiMono(m);
+        return;
+    }
+    if (m.isNoteOn()) {
+        const int note = m.getNoteNumber();
+        engine_.noteOn(note, juce::MidiMessage::getMidiNoteInHertz(note), m.getFloatVelocity());
+    } else if (m.isNoteOff()) {
+        engine_.noteOff(m.getNoteNumber());
+    } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
+        engine_.allNotesOff();
+    }
+}
+
+void SchrodingerAudioProcessor::handleMidiMono(const juce::MidiMessage& m) noexcept {
     if (m.isNoteOn()) {
         const int note = m.getNoteNumber();
         const bool wasIdle = numHeld_ == 0;
@@ -211,7 +239,7 @@ void SchrodingerAudioProcessor::handleMidi(const juce::MidiMessage& m) noexcept 
         held_[static_cast<size_t>(numHeld_++)] = note;
         const double hz = juce::MidiMessage::getMidiNoteInHertz(note);
         if (wasIdle)
-            engine_.noteOn(hz, m.getFloatVelocity());
+            engine_.noteOn(note, hz, m.getFloatVelocity());
         else
             engine_.setPitch(hz);  // legato
     } else if (m.isNoteOff()) {
@@ -222,13 +250,13 @@ void SchrodingerAudioProcessor::handleMidi(const juce::MidiMessage& m) noexcept 
         removeHeld(note);
         if (numHeld_ == before) return;  // not held
         if (numHeld_ == 0)
-            engine_.noteOff();
+            engine_.noteOff(note);
         else if (wasSounding)
             engine_.setPitch(juce::MidiMessage::getMidiNoteInHertz(held_[static_cast<size_t>(numHeld_ - 1)]));
     } else if (m.isAllNotesOff() || m.isAllSoundOff()) {
         if (numHeld_ > 0) {
             numHeld_ = 0;
-            engine_.noteOff();
+            engine_.allNotesOff();
         }
     }
 }

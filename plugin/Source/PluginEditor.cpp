@@ -276,6 +276,7 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     : AudioProcessorEditor(&p),
       processor_(p),
       view_(p),
+      voices_(p.apvts, qsp::id::voices),
       keyboard_(p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard) {
     namespace id = qsp::id;
     addAndMakeVisible(view_);
@@ -311,6 +312,8 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
         b->onClick = [this] { processor_.randomize(); };
         addAndMakeVisible(b);
     }
+
+    addAndMakeVisible(voices_);
 
     keyboard_.setAvailableRange(21, 108);
     keyboard_.setLowestVisibleKey(36);
@@ -464,11 +467,16 @@ void SchrodingerAudioProcessorEditor::resized() {
     layoutGroup(groups_[3], row2.removeFromTop(kRowHeight));
     row2.removeFromTop(4);
 
+    // The preset buttons, then the Voices choice, in a grid of three columns.
     auto presets = row2.reduced(4, 4);
-    const int cols = 3, rows = (presetButtons_.size() + cols - 1) / cols;
+    const int cells = presetButtons_.size() + 1;
+    const int cols = 3, rows = (cells + cols - 1) / cols;
     const int bh = presets.getHeight() / std::max(1, rows), bw = presets.getWidth() / cols;
-    for (int i = 0; i < presetButtons_.size(); ++i) {
-        const juce::Rectangle<int> cell(presets.getX() + (i % cols) * bw, presets.getY() + (i / cols) * bh, bw, bh);
-        presetButtons_[i]->setBounds(cell.reduced(3, 2));
-    }
+    auto cell = [&](int i) {
+        return juce::Rectangle<int>(presets.getX() + (i % cols) * bw, presets.getY() + (i / cols) * bh, bw, bh);
+    };
+    for (int i = 0; i < presetButtons_.size(); ++i) presetButtons_[i]->setBounds(cell(i).reduced(3, 2));
+    // ParamChoice is a 16 px label over a 24 px box.
+    const auto voicesCell = cell(presetButtons_.size()).reduced(3, 0);
+    voices_.setBounds(voicesCell.withSizeKeepingCentre(voicesCell.getWidth(), std::min(40, voicesCell.getHeight())));
 }

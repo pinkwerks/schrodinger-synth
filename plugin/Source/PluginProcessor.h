@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <qs/engine.h>
+#include <qs/poly.h>
 
 #include <array>
 #include <atomic>
@@ -66,6 +67,10 @@ public:
 
     double referenceEnergy() const noexcept { return eRef_.load(std::memory_order_relaxed); }
 
+    // Voices producing sound, fading ones included. Reads audio-thread state: for the
+    // headless render test, which calls it between processBlock() calls on one thread.
+    int soundingVoices() const noexcept { return engine_.activeVoices(); }
+
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
 
@@ -74,10 +79,13 @@ private:
 
     void renderRange(float* left, float* right, int from, int to) noexcept;
     void handleMidi(const juce::MidiMessage& m) noexcept;
+    void handleMidiMono(const juce::MidiMessage& m) noexcept;
     void removeHeld(int note) noexcept;
 
     qsp::ParamReader reader_;
-    qs::Engine engine_{kGridPoints};
+    // Every voice is allocated here, so changing Voices never allocates on the audio thread.
+    qs::PolyEngine engine_{qs::kMaxVoices, kGridPoints};
+    int polyphony_ = 1;  // last value passed to engine_.setPolyphony (PolyEngine starts mono)
 
     // Reference energy, written by the analysis thread, read at every block start.
     std::atomic<double> eRef_{0.0};  // 0 = engine's classical estimate
@@ -90,7 +98,9 @@ private:
     int samplesPerSnapshot_ = 800;
     int samplesToSnapshot_ = 0;
 
-    // Monophonic last-note priority: held notes in press order, top = sounding.
+    // Mono (Voices = Mono) last-note priority: held notes in press order, top = sounding.
+    // Unused in poly, where PolyEngine tracks each key; cleared on a switch between mono
+    // and poly, which makes PolyEngine forget its held keys.
     std::array<int, 128> held_{};
     int numHeld_ = 0;
 

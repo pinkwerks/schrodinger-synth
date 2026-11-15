@@ -12,8 +12,6 @@ namespace {
 
 constexpr real kPi = 3.14159265358979323846;
 constexpr real kTheta = 0.25;      // phase budget per step at 3 sigma (reference_cn.THETA)
-constexpr int kMaxSubsteps = 6;    // CPU bound (about 60% of a core at N=512 in the browser);
-                                   // above it high partials go slightly flat instead of the audio crackling
 constexpr int kControlInterval = 32;  // samples between potential/coefficient updates (slow LFOs)
 constexpr int kUpdatesPerLfoCycle = 32;  // fast (synced) LFOs update the potential at least this often
 constexpr int kScanHop = 64;          // samples between solver advances in Scan
@@ -180,6 +178,10 @@ struct Engine::Impl {
     // CN coefficients for the current dt and v
     std::vector<real> ad, imr, imi, cpr, cpi;
     std::vector<real> absorb, gam;   // absorber Gamma(x) (leak), and alpha * Gamma for the current dt
+    bool absorbing = false;          // absorb (so gam) is non-zero somewhere
+    // The absorber has been on at some point of this note, so its norm is meant to be below
+    // 1: the round-off renormalise is skipped from then on (CN alone is unitary).
+    bool leaked = false;
     real coefDt = -1.0;
     real dt = 0.01;
 
@@ -191,6 +193,8 @@ struct Engine::Impl {
     // a note that started on the classical fallback takes the first analysis result.
     bool eRefLatched = false;
     int substeps = 1;
+    int substepsWanted = 1;          // substeps without PolyEngine's cap (1..kMaxSubsteps)
+    int maxSubsteps = kMaxSubsteps;  // PolyEngine's CPU budget for this voice (Engine::setMaxSubsteps)
     real tau = 0.0;      // Probe: sim time per sample; Scan: sim time per hop
 
     // modulation
@@ -312,6 +316,8 @@ struct Engine::Impl {
         offE = -0.5 * invMdx2;
         coefDt = -1.0;  // force coefficient rebuild
         potentialDirty = false;
+        absorbing = leakEff > 0.0;
+        leaked = leaked || absorbing;
     }
 
     // ---------------------------------------------------------------- packet knobs, live
@@ -329,8 +335,11 @@ struct Engine::Impl {
     }
 
     // Push by dxShift, stretch by `stretch` about the mean position, kick by dk; then
-    // re-centre the gauge on the new mean energy so the solver stays accurate.
+    // re-centre the gauge on the new mean energy so the solver stays accurate. The norm
+    // comes back to what it was before the change (the resampling and the grid edge move
+    // it slightly): 1, or for a note that has leaked, what the absorber left.
     void applyPacketChange(real dxShift, real stretch, real dk) {
+        const real s0 = leaked ? normNow() : 1.0;
         if (dxShift != 0.0 || stretch != 1.0) {
             real m = 0.0, w = 0.0;
             for (int j = 0; j < n; ++j) { const real pr = QR[j] * QR[j] + QI[j] * QI[j]; m += pr * x[j]; w += pr; }
@@ -350,7 +359,15 @@ struct Engine::Impl {
                 QR[j] = r;
             }
         }
-        renormalise();
+        if (!leaked) {
+            renormalise();
+        } else {
+            const real s1 = normNow();
+            if (s1 > 0.0 && s0 > 0.0) {
+                const real k = std::sqrt(s0 / s1);
+                for (int j = 0; j < n; ++j) { QR[j] *= k; QI[j] *= k; }
+            }
+        }
         // physical psi = q exp(-i eShift t); move eShift to the new mean, keeping psi
         real mean = 0.0, spread = 0.0;
         moments(mean, spread);
@@ -451,7 +468,8 @@ struct Engine::Impl {
             tau = scanSpeedEff * kScanHop / sr;
         }
         const int want = static_cast<int>(std::ceil(3.0 * eSpread * tau / kTheta));
-        substeps = std::clamp(want, 1, kMaxSubsteps);
+        substepsWanted = std::clamp(want, 1, kMaxSubsteps);
+        substeps = std::min(substepsWanted, maxSubsteps);
         dt = tau / substeps;  // step() rebuilds the coefficients before using a new dt
     }
 
@@ -613,7 +631,7 @@ struct Engine::Impl {
         // exp(-i eShift t), advanced by exp(-i eShift tau) per probe sample
         real rotC = std::cos(eShift * t), rotS = -std::sin(eShift * t);
         real stepC = std::cos(eShift * tau), stepS = -std::sin(eShift * tau);
-        real rotTau = tau;
+        real rotTau = tau, rotShift = eShift;
         for (int k = 0; k < numSamples; ++k) {
             if (controlCounter <= 0) {
                 controlTick();
@@ -627,10 +645,12 @@ struct Engine::Impl {
             if (probe) {
                 const real ar = QR[i0] * (1 - f) + QR[i0 + 1] * f;
                 const real ai = QI[i0] * (1 - f) + QI[i0 + 1] * f;
-                if (rotTau != tau) {  // pitch changed mid-block
+                // pitch changed mid-block, or a packet change re-gauged the state
+                if (rotTau != tau || rotShift != eShift) {
                     rotC = std::cos(eShift * t); rotS = -std::sin(eShift * t);
                     stepC = std::cos(eShift * tau); stepS = -std::sin(eShift * tau);
                     rotTau = tau;
+                    rotShift = eShift;
                 }
                 // physical psi = q exp(-i eShift t)
                 const real pr = ar * rotC - ai * rotS, pi = ar * rotS + ai * rotC;
@@ -690,8 +710,214 @@ struct Engine::Impl {
                 break;
             }
         }
-        if (leakEff <= 0.0 && p.leak <= 0.0) renormalise();  // with a leak the norm is meant to fall
+        if (!leaked) renormalise();  // with a leak the norm is meant to fall
     }
+
+    // ---------------------------------------------------------------- process(), split per sample
+    // The same code as process() above, cut at the solver steps so that PolyEngine can
+    // step every voice together (Engine::stepTogether). The locals of process() that
+    // live across samples are kept in `run`. Keep the two in step: PolyEngine's test
+    // "fused stepping equals per-voice stepping" compares them sample by sample.
+    struct Run {
+        bool probe = true;
+        int i0 = 0;
+        real f = 0.0;
+        real rotC = 1, rotS = 0, stepC = 1, stepS = 0, rotTau = 0, rotShift = 0;
+        bool hop = false;  // Scan: the solver advances this sample (table rebuilt after)
+        real outL = 0, outR = 0;
+    } run;
+
+    void runProbeIndex() {
+        const real pos = (probeEff - xMin) / dx;
+        run.i0 = std::clamp(static_cast<int>(std::floor(pos)), 0, n - 2);
+        run.f = std::clamp(pos - run.i0, 0.0, 1.0);
+    }
+
+    bool beginBlock() {
+        if (stage == Stage::Idle) return false;
+        run.probe = p.mapping == Mapping::Probe;
+        runProbeIndex();
+        run.rotC = std::cos(eShift * t); run.rotS = -std::sin(eShift * t);
+        run.stepC = std::cos(eShift * tau); run.stepS = -std::sin(eShift * tau);
+        run.rotTau = tau;
+        run.rotShift = eShift;
+        return true;
+    }
+
+    int preSample() {
+        if (controlCounter <= 0) {
+            controlTick();
+            advanceLfo(controlInterval);
+            controlCounter = controlInterval;
+            runProbeIndex();
+        }
+        --controlCounter;
+        run.outL = run.outR = 0.0;
+        if (run.probe) {
+            const int i0 = run.i0;
+            const real f = run.f;
+            const real ar = QR[i0] * (1 - f) + QR[i0 + 1] * f;
+            const real ai = QI[i0] * (1 - f) + QI[i0 + 1] * f;
+            // pitch changed mid-block, or a packet change re-gauged the state
+            if (run.rotTau != tau || run.rotShift != eShift) {
+                run.rotC = std::cos(eShift * t); run.rotS = -std::sin(eShift * t);
+                run.stepC = std::cos(eShift * tau); run.stepS = -std::sin(eShift * tau);
+                run.rotTau = tau;
+                run.rotShift = eShift;
+            }
+            const real rotC = run.rotC, rotS = run.rotS;
+            const real pr = ar * rotC - ai * rotS, pi = ar * rotS + ai * rotC;
+            const real nc = rotC * run.stepC - rotS * run.stepS;
+            run.rotS = rotC * run.stepS + rotS * run.stepC;
+            run.rotC = nc;
+            switch (p.output) {
+                case Output::ReIm: run.outL = pr * ampScale; run.outR = pi * ampScale; break;
+                case Output::Mono: run.outL = run.outR = pr * ampScale; break;
+                case Output::Prob: run.outL = run.outR = (ar * ar + ai * ai) * probScale; break;
+            }
+            return substeps;
+        }
+        run.hop = hopCounter <= 0;
+        if (!run.hop) return 0;
+        std::swap(tabPrevR, tabCurR);
+        std::swap(tabPrevI, tabCurI);
+        return substeps;
+    }
+
+    bool postSample(float& left, float& right) {
+        if (!run.probe) {
+            if (run.hop) {
+                buildTable(tabCurR, tabCurI);
+                hopCounter = kScanHop;
+            }
+            const real w = 1.0 - static_cast<real>(hopCounter) / kScanHop;
+            --hopCounter;
+            const real ph = scanPhase * kTable;
+            const int j0 = static_cast<int>(ph) & (kTable - 1);
+            const int j1 = (j0 + 1) & (kTable - 1);
+            const real fr_ = ph - std::floor(ph);
+            auto lerpTab = [&](const std::vector<real>& a) { return a[j0] * (1 - fr_) + a[j1] * fr_; };
+            const real r = lerpTab(tabPrevR) * (1 - w) + lerpTab(tabCurR) * w;
+            const real i = lerpTab(tabPrevI) * (1 - w) + lerpTab(tabCurI) * w;
+            switch (p.output) {
+                case Output::ReIm: run.outL = r; run.outR = i; break;
+                case Output::Mono:
+                case Output::Prob: run.outL = run.outR = r; break;
+            }
+            scanPhase += freq / sr;
+            scanPhase -= std::floor(scanPhase);
+        }
+        const real outL = run.outL, outR = run.outR;
+        if (!std::isfinite(outL) || !std::isfinite(outR)) {
+            stage = Stage::Idle;
+            left = right = 0.0f;
+            dcxL = dcyL = dcxR = dcyR = 0.0;
+            return false;
+        }
+        dcyL = outL - dcxL + dcR * dcyL; dcxL = outL;
+        dcyR = outR - dcxR + dcR * dcyR; dcxR = outR;
+        const real e = nextEnv() * velGain * gainEff;
+        left = static_cast<float>(std::tanh(dcyL * e));
+        right = static_cast<float>(std::tanh(dcyR * e));
+        return stage != Stage::Idle;
+    }
+
+    void endBlock() {
+        if (!leaked) renormalise();
+    }
+
+    // Engine::stepTogether for G voices: Impl::step() with the voices' loops interleaved.
+    // Per voice the arithmetic is the same expressions in the same order as step(), so the
+    // result is bit-identical (in a build without FMA contraction). Leak = false is the case
+    // gam == 0, where (1 - gam) * q is q exactly; it skips 2 of the 16 multiplies per grid
+    // point, and multiplies are the bottleneck once the chains overlap.
+    template <int G, bool Leak>
+    static void stepGroup(Impl* const* v) {
+        const int n = v[0]->n;
+        real bI[G], yr[G], yi[G];
+        const real* qr[G];
+        const real* qi[G];
+        const real* gam[G];
+        const real* ad[G];
+        const real* imr[G];
+        const real* imi[G];
+        real* ypr[G];
+        real* ypi[G];
+        for (int g = 0; g < G; ++g) {
+            Impl& m = *v[g];
+            bI[g] = 0.5 * m.dt * m.offE;
+            yr[g] = yi[g] = 0.0;
+            qr[g] = m.QR; qi[g] = m.QI;
+            gam[g] = m.gam.data(); ad[g] = m.ad.data();
+            imr[g] = m.imr.data(); imi[g] = m.imi.data();
+            ypr[g] = m.ypr.data(); ypi[g] = m.ypi.data();
+        }
+        for (int j = 0; j < n; ++j) {
+            for (int g = 0; g < G; ++g) {
+                const real* QR = qr[g];
+                const real* QI = qi[g];
+                const real sr_ = QR[j - 1] + QR[j + 1];  // ghost cells are zero
+                const real si_ = QI[j - 1] + QI[j + 1];
+                real rr, ri;
+                if (Leak) {
+                    const real keep = 1.0 - gam[g][j];
+                    rr = keep * QR[j] + ad[g][j] * QI[j] + bI[g] * si_;
+                    ri = keep * QI[j] - ad[g][j] * QR[j] - bI[g] * sr_;
+                } else {
+                    rr = QR[j] + ad[g][j] * QI[j] + bI[g] * si_;
+                    ri = QI[j] - ad[g][j] * QR[j] - bI[g] * sr_;
+                }
+                const real tr = rr + bI[g] * yi[g];
+                const real ti = ri - bI[g] * yr[g];
+                yr[g] = tr * imr[g][j] - ti * imi[g][j];
+                yi[g] = tr * imi[g][j] + ti * imr[g][j];
+                ypr[g][j] = yr[g];
+                ypi[g][j] = yi[g];
+            }
+        }
+        real nr[G], ni[G];
+        real* QR[G];
+        real* QI[G];
+        const real* cpr[G];
+        const real* cpi[G];
+        for (int g = 0; g < G; ++g) {
+            Impl& m = *v[g];
+            QR[g] = m.QR; QI[g] = m.QI;
+            cpr[g] = m.cpr.data(); cpi[g] = m.cpi.data();
+            nr[g] = ypr[g][n - 1];
+            ni[g] = ypi[g][n - 1];
+            QR[g][n - 1] = nr[g];
+            QI[g][n - 1] = ni[g];
+        }
+        for (int j = n - 2; j >= 0; --j) {
+            for (int g = 0; g < G; ++g) {
+                const real r = ypr[g][j] - (cpr[g][j] * nr[g] - cpi[g][j] * ni[g]);
+                const real i = ypi[g][j] - (cpr[g][j] * ni[g] + cpi[g][j] * nr[g]);
+                QR[g][j] = r;
+                QI[g][j] = i;
+                nr[g] = r;
+                ni[g] = i;
+            }
+        }
+        for (int g = 0; g < G; ++g) v[g]->t += v[g]->dt;
+    }
+
+    template <bool Leak>
+    static void stepGroupOf(Impl* const* v, int count) {
+        switch (count) {
+            case 1: stepGroup<1, Leak>(v); break;
+            case 2: stepGroup<2, Leak>(v); break;
+            case 3: stepGroup<3, Leak>(v); break;
+            case 4: stepGroup<4, Leak>(v); break;
+            default: break;
+        }
+    }
+
+    // Voices per fused sweep. About four chains keep the multipliers busy; past that the
+    // running values no longer fit in registers. Measured 2026-11-14 on a Ryzen 9 9955HX3D
+    // (plain -O3, 8 probe voices at A4): four groups of 2 cost 93% of a core, two of 4
+    // cost 81%, one of 8 cost 164%, as much as stepping the voices one by one.
+    static constexpr int kFuseGroup = 4;
 };
 
 // ---------------------------------------------------------------- public API
@@ -758,6 +984,7 @@ void Engine::noteOn(real freqHz, float velocity) {
     m.updatePitch();
     m.potentialDirty = true;
     m.coefDt = -1.0;
+    m.leaked = false;  // the state is normalised to 1; ensureCoefficients() below latches a leak
     m.controlCounter = 0;
     m.hopCounter = 0;
     m.scanPhase = 0.0;
@@ -834,6 +1061,44 @@ const cplx* Engine::psi() const {
 void Engine::stepOnce() {
     impl_->ensureCoefficients();
     impl_->step();
+}
+
+void Engine::setMaxSubsteps(int cap) {
+    Impl& m = *impl_;
+    const int c = std::clamp(cap, 1, kMaxSubsteps);
+    if (c == m.maxSubsteps) return;
+    m.maxSubsteps = c;
+    if (m.stage != Impl::Stage::Idle) m.updatePitch();  // the next step rebuilds the coefficients for the new dt
+}
+
+int Engine::substepNeed() const {
+    const Impl& m = *impl_;
+    return m.stage == Impl::Stage::Idle || m.p.mapping != Mapping::Probe ? 0 : m.substepsWanted;
+}
+
+bool Engine::beginBlock() { return impl_->beginBlock(); }
+int Engine::preSample() { return impl_->preSample(); }
+bool Engine::postSample(float& left, float& right) { return impl_->postSample(left, right); }
+void Engine::endBlock() { impl_->endBlock(); }
+
+void Engine::stepTogether(Engine* const* voices, int count) {
+    Impl* v[64];
+    count = std::clamp(count, 0, 64);
+    for (int i = 0; i < count; ++i) {
+        v[i] = voices[i]->impl_;
+        if (v[i]->coefDt != v[i]->dt) v[i]->rebuildCoefficients();  // as step() does
+    }
+    // Even groups of at most kFuseGroup (8 voices: 4 + 4, 7: 3 + 4, 5: 2 + 3), each
+    // group in the leak-free kernel unless one of its voices absorbs.
+    const int groups = (count + Impl::kFuseGroup - 1) / Impl::kFuseGroup;
+    for (int k = 0, g = 0; g < groups; ++g) {
+        const int size = (count - k) / (groups - g);
+        bool leak = false;
+        for (int i = k; i < k + size; ++i) leak = leak || v[i]->absorbing;
+        if (leak) Impl::stepGroupOf<true>(v + k, size);
+        else Impl::stepGroupOf<false>(v + k, size);
+        k += size;
+    }
 }
 
 // ---------------------------------------------------------------- analysis

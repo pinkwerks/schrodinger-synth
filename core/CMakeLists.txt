@@ -1,4 +1,4 @@
-add_library(qs_core STATIC src/engine.cpp)
+add_library(qs_core STATIC src/engine.cpp src/poly.cpp)
 target_include_directories(qs_core PUBLIC include)
 set_target_properties(qs_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(qs_core PRIVATE -Wall -Wextra)

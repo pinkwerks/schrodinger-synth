@@ -139,6 +139,13 @@ struct Analysis {
     std::array<real, 64> population{};
 };
 
+// Most solver steps one voice takes per audio sample (Probe) or per hop (Scan): its CPU
+// bound, about 60% of a core at N = 512 in the browser and natively (10.5% per step,
+// measured 2026-11-14 by the test "cost" on a Ryzen 9 9955HX3D). A note that wants more
+// goes flat instead of the audio crackling (E7 on the harmonic well wants 9: -7 cents, its
+// outer partials up to -85). PolyEngine may cap a voice lower (qs/poly.h).
+constexpr int kMaxSubsteps = 6;
+
 // Read-only copy of the state for a GUI. The audio thread fills it via snapshot();
 // the caller owns any hand-off to another thread.
 constexpr int kMaxGrid = 1024;
@@ -190,6 +197,9 @@ public:
     real norm() const;
     real energy() const;    // <H> in the physical gauge
     int substeps() const;
+    // The steps per sample the note wants, without PolyEngine's cap (1..kMaxSubsteps); 0 when
+    // idle or in Scan, whose steps run once per 64-sample hop and cost little.
+    int substepNeed() const;
     real dt() const;
     real simTime() const;
     int gridSize() const;
@@ -199,6 +209,30 @@ public:
     bool active() const;
 
 private:
+    // process() split per sample, for PolyEngine (core/src/poly.cpp), which steps all
+    // its voices in one fused loop over the grid. One call process(l, r, n) is exactly:
+    //   if (!beginBlock()) { l = r = 0 for n samples; return; }
+    //   for each sample k:  s = preSample();  s solver steps (stepTogether);
+    //                       if (!postSample(l[k], r[k])) { l = r = 0 after k; break; }
+    //   endBlock();
+    // with the same arithmetic in the same order, so the output is bit-identical (in a build
+    // that does not contract to FMA, such as the default -O3 for x86-64).
+    // All of these are RT.
+    friend class PolyEngine;
+    bool beginBlock();                    // false: idle, the block is silent (no endBlock)
+    int preSample();                      // control tick and read-out; steps this sample needs
+    bool postSample(float& left, float& right);  // false: the note ended at this sample
+    void endBlock();
+    // One CN step of each voice's own dt and V, the voices' grid sweeps interleaved
+    // (grid point j of every voice before j + 1): the voices' dependency chains are
+    // independent, so the CPU overlaps them. Same expressions per voice as stepOnce().
+    // All voices must have the same gridSize(); count <= 64.
+    static void stepTogether(Engine* const* voices, int count);
+    // PolyEngine's CPU budget (qs/poly.h): at most `cap` solver steps per sample or hop,
+    // clamped to 1..kMaxSubsteps (the default, no cap). It applies at once: a lower cap
+    // lowers substeps() and lengthens dt, as a note above kMaxSubsteps does.
+    void setMaxSubsteps(int cap);
+
     struct Impl;
     Impl* impl_;
 };

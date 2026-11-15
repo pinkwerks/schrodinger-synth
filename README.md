@@ -11,6 +11,7 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 |---|---|
 | `core/include/qs/engine.h` | The engine's interface and contract (units, threading, potentials, mappings) |
 | `core/src/engine.cpp` | Crank-Nicolson solver, analysis, probe and scan read-outs, envelope |
+| `core/include/qs/poly.h`, `core/src/poly.cpp` | `PolyEngine`: up to 8 Engine voices with voice allocation, click-free stealing and a soft-clipped mix, their solver steps fused into one grid sweep under a shared CPU budget; mono mode is a plain Engine |
 | `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, no allocation on the audio path, CPU cost |
 | `python/reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |

@@ -1,10 +1,12 @@
-// Parameter IDs, ranges and the APVTS layout. One parameter per qs::Params field;
-// each ID is the field name.
+// Parameter IDs, ranges and the APVTS layout. One parameter per qs::Params field,
+// whose ID is the field name, plus "voices", the polyphony (qs::PolyEngine::setPolyphony),
+// which is not a Params field: ParamReader::polyphony() reads it.
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <qs/engine.h>
+#include <qs/poly.h>
 
 #include <cmath>
 #include <functional>
@@ -43,6 +45,7 @@ inline constexpr const char* attack = "attack";
 inline constexpr const char* decay = "decay";
 inline constexpr const char* sustain = "sustain";
 inline constexpr const char* release = "release";
+inline constexpr const char* voices = "voices";
 }  // namespace id
 
 inline const juce::StringArray& potentialChoices() {
@@ -73,6 +76,14 @@ inline qs::Params uiDefaults() {
     d.scanSpeed = 4.0;
     return d;
 }
+
+// Voices: index 0 is Mono (one voice, last-note-priority legato), index i is i + 1 voices.
+inline const juce::StringArray& voicesChoices() {
+    static const juce::StringArray c{"Mono", "2", "3", "4", "5", "6", "7", "8"};
+    jassert(c.size() == qs::kMaxVoices);
+    return c;
+}
+inline constexpr int kDefaultVoicesIndex = qs::kMaxVoices - 1;  // 8 voices
 
 inline const juce::StringArray& lfoTargetChoices() {
     // Order matches qs::LfoTarget (core/include/qs/engine.h).
@@ -163,7 +174,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::attack, "Attack", skewedRange(0.001f, 5.0f, 0.1f), d.attack, "s"),
                f(id::decay, "Decay", skewedRange(0.001f, 5.0f, 0.3f), d.decay, "s"),
                f(id::sustain, "Sustain", {0.0f, 1.0f}, d.sustain),
-               f(id::release, "Release", skewedRange(0.001f, 10.0f, 0.5f), d.release, "s"));
+               f(id::release, "Release", skewedRange(0.001f, 10.0f, 0.5f), d.release, "s"),
+               c(id::voices, "Voices", voicesChoices(), kDefaultVoicesIndex));
     return layout;
 }
 
@@ -183,7 +195,10 @@ public:
           lfo2Amount(get(s, id::lfo2Amount)), lfo2Sync(get(s, id::lfo2Sync)),
           lfo2Ratio(get(s, id::lfo2Ratio)), gain(get(s, id::gain)),
           attack(get(s, id::attack)), decay(get(s, id::decay)), sustain(get(s, id::sustain)),
-          release(get(s, id::release)) {}
+          release(get(s, id::release)), voices(get(s, id::voices)) {}
+
+    // The Voices parameter as a PolyEngine polyphony: 1 (Mono) .. qs::kMaxVoices.
+    int polyphony() const noexcept { return index(*voices, qs::kMaxVoices - 1) + 1; }
 
     qs::Params read() const noexcept {
         qs::Params p;
@@ -234,7 +249,7 @@ private:
     std::atomic<float>*potential, *mapping, *output, *mass, *depth, *width, *boxWidth, *anharmonic, *field, *leak, *lean, *packetPos, *momentum,
         *packetWidth, *probePos, *scanSpeed, *lfoTarget, *lfoRate, *lfoAmount, *lfoSync, *lfoRatio,
         *lfo2Target, *lfo2Rate, *lfo2Amount, *lfo2Sync, *lfo2Ratio, *gain, *attack,
-        *decay, *sustain, *release;
+        *decay, *sustain, *release, *voices;
 };
 
 // True when two parameter sets give the same analyse() result: everything except
