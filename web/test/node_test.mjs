@@ -1880,7 +1880,8 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
     [20000, 2, 0, 1], [24000, 0, 60, 0], [24000, 0, 67, 0], [26000, 0, 72, 0],
   ];
   const polyFrames = polyEvents[polyEvents.length - 1][0] + SR;
-  const renderPoly = (isa, stepping, { voices = 8, frames = polyFrames, events = polyEvents, params = pSqPtr, eRef = eSq } = {}) => {
+  const snapPtr = x.qs_malloc(4 * (SNAP_HEADER + 4 * 1024));
+  const renderPoly = (isa, stepping, { voices = 8, frames = polyFrames, events = polyEvents, params = pSqPtr, eRef = eSq, drive = null, snapAt = -1 } = {}) => {
     const h = x.qs_poly_create(8, 512);
     x.qs_poly_prepare(h, SR, Q);
     const defaults = { isa: x.qs_poly_lane_isa(h), budget: x.qs_poly_pass_budget(h), max: x.qs_poly_max_voices(h), mono: x.qs_poly_polyphony(h) };
@@ -1888,10 +1889,11 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
     x.qs_poly_set_stepping(h, stepping);
     x.qs_poly_set_polyphony(h, voices);
     const L = new Float32Array(frames), R = new Float32Array(frames);
-    let next = 0, maxActive = 0;
+    let next = 0, maxActive = 0, snap = null;
     for (let pos = 0; pos < frames; pos += Q) {
       x.qs_poly_set_params(h, params);
       x.qs_poly_set_reference_energy(h, eRef);
+      if (drive) x.qs_poly_set_drive(h, drive[0], drive[1], drive[2]);
       const end = Math.min(frames, pos + Q);
       for (let at = pos; at < end;) {
         while (next < events.length && events[next][0] <= at) {
@@ -1905,8 +1907,9 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
         at = to;
       }
       maxActive = Math.max(maxActive, x.qs_poly_active_voices(h));
+      if (pos <= snapAt && snapAt < pos + Q) { x.qs_poly_snapshot(h, snapPtr); snap = qs.f32(snapPtr, SNAP_HEADER).slice(); }
     }
-    const out = { L, R, okIsa, isa: x.qs_poly_lane_isa(h), residual: x.qs_poly_lane_residual(h), maxActive, defaults };
+    const out = { L, R, okIsa, isa: x.qs_poly_lane_isa(h), residual: x.qs_poly_lane_residual(h), maxActive, defaults, snap };
     x.qs_poly_destroy(h);
     return out;
   };
@@ -1920,6 +1923,23 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
     `the fused sweep equals per-voice rendering; checked lanes equal the fused sweep, one SIMD128 lane step within ${checked.residual.toExponential(2)} of the scalar step`);
   check(sameOut(simd, fused) < 2.5e-7, `SIMD128 lanes against the scalar fused sweep: max |diff| ${sameOut(simd, fused).toExponential(2)} (rounding only)`);
   check(!avx.okIsa && avx.isa === 4, 'the AVX kernels are refused in wasm and the engine keeps SIMD128');
+  {
+    // the drive, Follow, a window and Direction on a poly chord: the drive's pair reaches every
+    // voice (qs_poly_set_drive), and the reads and the kick act on the state in its lane
+    const rabi = applyPreset(DEFAULTS, PRESETS.findIndex((pr) => pr.name === 'Rabi'));
+    const pf = packParams({ ...rabi, driveAmount: Math.fround(0.2), probeFollow: 1, probeWidth: Math.fround(2), output: 4 });
+    const an = qs.analyse(pf), pfPtr = f64(pf);
+    const ev = [[0, 1, 45, hz(45)], [200, 1, 52, hz(52)], [400, 1, 57, hz(57)], [600, 1, 64, hz(64)], [12000, 0, 45, 0]];
+    const opt = { params: pfPtr, eRef: an.eRef, drive: an.drive, events: ev, frames: 24000, snapAt: 9000 };
+    const dl = renderPoly(4, 0, opt), df = renderPoly(null, 1, opt), dc = renderPoly(4, 3, opt);
+    const still = renderPoly(4, 0, { ...opt, drive: [0, 0, 0] });
+    check(an.driveValid && dl.snap[SNAP.driveGap] > 0 && Math.abs(dl.snap[SNAP.driveGap] - Math.abs(an.drive[1] - an.drive[0])) < 1e-5 * Math.abs(an.drive[1] - an.drive[0]) &&
+      dl.snap[SNAP.probeWidth] > 0 && still.snap[SNAP.driveGap] === 0 && sameOut(dl, still) > 0.01,
+      `wasm poly: the drive pair reaches the voices (snapshot gap ${dl.snap[SNAP.driveGap].toFixed(4)}, analysed ${Math.abs(an.drive[1] - an.drive[0]).toFixed(4)}; without it 0, output moved by ${sameOut(dl, still).toFixed(3)})`);
+    check(sameOut(dc, df) === 0 && dc.residual > 0 && sameOut(dl, df) < 2.5e-7 && peakOf(df) > 0.05,
+      `wasm poly with the drive, Follow, a window and Direction: checked lanes equal the fused sweep, SIMD128 lanes within ${sameOut(dl, df).toExponential(2)} of it`);
+    x.qs_free(pfPtr);
+  }
   {
     const evPath = join(buildDir, 'poly_events.f64'), out = join(buildDir, 'native_poly.f32');
     writeFileSync(evPath, Buffer.from(Float64Array.from(polyEvents.flat()).buffer));
