@@ -1,4 +1,4 @@
-// Falling snow over the page, moving toward the viewer. Purely decorative: the canvas takes no clicks, the
+// Falling snow over the page, receding from the viewer. Purely decorative: the canvas takes no clicks, the
 // animation stops when hidden or switched off, and it starts off for people who
 // ask their system for reduced motion. The on/off choice is remembered per browser.
 
@@ -31,26 +31,27 @@ function resize() {
   flakes.length = want;
 }
 
-// Forward motion: flakes start near the vanishing point at the top centre and, as
-// they fall, spread outward, grow and speed up, as if we were moving into the snow.
-// p = y / h is how far down the screen a flake is (0 at the top, 1 at the bottom).
-const SPREAD = 0.55;   // outward speed per second, as a fraction of the distance from centre
-const GROW = 1.6;      // a flake is (1 + GROW * p) times its base size near the bottom
+// Receding snow: flakes start wide and close around the viewer and drift in toward
+// the vanishing point at the top centre (the road's horizon), shrinking and fading as
+// they go, so the scene flows away from us. Each flake has a depth z (0 = at the
+// viewer, 1 = at the horizon) and an offset (X, Y) from the vanishing point, which
+// perspective shrinks by (1 - z).
+const VANISH_Y = 0.03;   // as web/scene.js HORIZON_FRAC
+const RECEDE = [0.10, 0.22];  // depth per second (5 to 10 s from the viewer to the horizon)
 
 function newFlake(anywhere) {
-  const r = 0.6 + Math.random() * 1.8;
-  const y = anywhere ? Math.random() * h : -6;
-  // spawn concentrated around the centre; anywhere-spawns are spread as if already travelling
-  const spawnHalf = 0.18 + (anywhere ? 0.6 * (y / Math.max(h, 1)) : 0);
+  const r = 0.8 + Math.random() * 2.2;
   return {
-    x: w * (0.5 + (Math.random() * 2 - 1) * spawnHalf),
-    y,
+    z: anywhere ? Math.random() * 0.9 : Math.random() * 0.05,
+    X: (Math.random() * 2 - 1) * w * 0.75,                  // wide around us
+    Y: (Math.random() * 1.15 - 0.05) * h,                   // mostly below the horizon
     r,
-    vy: 14 + r * 12 + Math.random() * 10,   // px per second at the top; grows with depth
-    sway: 6 + Math.random() * 18,
+    dz: RECEDE[0] + Math.random() * (RECEDE[1] - RECEDE[0]),
+    fall: 8 + Math.random() * 14,                           // a little gravity, px/s up close
+    sway: 6 + Math.random() * 16,
     phase: Math.random() * Math.PI * 2,
     freq: 0.4 + Math.random() * 0.8,
-    alpha: 0.35 + Math.random() * 0.5,
+    alpha: 0.4 + Math.random() * 0.5,
   };
 }
 
@@ -61,18 +62,20 @@ function draw(t) {
   last = t;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const cx = w * 0.5;
+  const vx = w * 0.5, vy = h * VANISH_Y;
   g.fillStyle = '#ffffff';
   for (const f of flakes) {
-    const p = Math.min(1, Math.max(0, f.y / h));
-    f.y += f.vy * (0.6 + 1.2 * p) * dt;
-    f.x += (f.x - cx) * SPREAD * (0.25 + p) * dt;
+    f.z += f.dz * dt;
+    f.Y += f.fall * dt;
     f.phase += f.freq * dt;
-    if (f.y > h + 8 || f.x < -40 || f.x > w + 40) Object.assign(f, newFlake(false));
-    const x = f.x + Math.sin(f.phase) * f.sway * (0.4 + p);
-    g.globalAlpha = f.alpha * (0.55 + 0.45 * p);
+    if (f.z >= 0.97) Object.assign(f, newFlake(false));
+    const k = 1 - f.z;                                       // perspective scale
+    const x = vx + (f.X + Math.sin(f.phase) * f.sway) * k;
+    const y = vy + f.Y * k;
+    if (y < -10 || y > h + 10 || x < -10 || x > w + 10) continue;
+    g.globalAlpha = f.alpha * Math.pow(k, 0.7);
     g.beginPath();
-    g.arc(x, f.y, f.r * (1 + GROW * p), 0, Math.PI * 2);
+    g.arc(x, y, 0.3 + f.r * 2.2 * k, 0, Math.PI * 2);
     g.fill();
   }
   g.globalAlpha = 1;
