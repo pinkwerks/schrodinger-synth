@@ -45,8 +45,8 @@ inline juce::String helpFor(const juce::String& id) {
                         "swings between the two and the tone breathes, faster with more amount, up to a ceiling the "
                         "landscape sets. It needs unevenly spaced levels. In Scan it is slow: raise Scan speed to hear it."},
         {"driveStep", "Drive to: the level, counted up or down from the packet's main level, that the drive links it to. "
-                      "On a lattice a step stays inside a band, where several close levels join in. In a symmetric "
-                      "landscape a step of 2 needs Field. Dimmed when the drive cannot reach the level."},
+                      "On a lattice a step of 1 usually stays inside a band, where several close levels join in. In a "
+                      "symmetric landscape a step of 2 needs Field. Dimmed when the drive cannot reach the level."},
         {"probePos", "Probe mapping: where the wavefunction is listened to, like moving a pickup along a string. "
                      "With Probe point on Follow packet it is an offset from the packet; in Position output it is "
                      "how far each ear sits from the centre."},

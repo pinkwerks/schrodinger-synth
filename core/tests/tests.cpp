@@ -2944,13 +2944,35 @@ static void testFeatureCost() {
         auto on = rabiPreset();
         on.driveAmount = 0.1;
         // a kick of one complex multiply per grid point per sample, and its table at least 16
-        // times per drive cycle: every 15 samples at A3, every 7 at A4, every 2 from C7
+        // times per drive cycle: every 2 samples from about 1.5 kHz (for a gap near eRef)
         const auto c3 = coreFractions({off, on}, 220.0);
         const auto c = coreFractions({off, on}, 440.0);
         const auto c7 = coreFractions({off, on}, 2093.0);
         std::printf("  drive 0.1 (Rabi preset), A3:         %5.1f%% -> %5.1f%%  (x %.2f)\n", 100 * c3[0], 100 * c3[1], c3[1] / c3[0]);
         std::printf("  drive 0.1 (Rabi preset), A4:         %5.1f%% -> %5.1f%%  (x %.2f)\n", 100 * c[0], 100 * c[1], c[1] / c[0]);
         std::printf("  drive 0.1 (Rabi preset), C7:         %5.1f%% -> %5.1f%%  (x %.2f)\n", 100 * c7[0], 100 * c7[1], c7[1] / c7[0]);
+    }
+    {   // Follow sums <x> over the grid every sample; a followed window reads two windows (the
+        // last tick's and this one's) every sample and builds one per tick. The narrowest
+        // square well is the dearest window: width 6 spans about 470 of its 512 points.
+        auto box = paramsFor(ref::kCases[3]);
+        box.mapping = qs::Mapping::Probe;
+        box.probePos = 0.0;
+        qs::Params sq;
+        sq.potential = qs::Potential::SquareWell;
+        sq.depth = 30.0;
+        sq.width = 0.5;
+        sq.packetPos = 0.0;
+        sq.packetWidth = 0.1;
+        sq.probePos = 0.0;
+        for (const auto& [name, base] : {std::pair<const char*, qs::Params>{"barrier box", box}, {"square well 0.5", sq}}) {
+            auto fol = base, wide = base, folWide = base;
+            fol.probeFollow = folWide.probeFollow = 1;
+            wide.probeWidth = folWide.probeWidth = 6.0;
+            const auto c = coreFractions({base, fol, wide, folWide}, 220.0);
+            std::printf("  Follow, width 6, both (%s, A3): %5.1f%% -> %5.1f%%, %5.1f%%, %5.1f%%\n", name, 100 * c[0], 100 * c[1],
+                        100 * c[2], 100 * c[3]);
+        }
     }
     {
         auto point = paramsFor(ref::kCases[3]);

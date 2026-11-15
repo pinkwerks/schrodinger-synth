@@ -97,8 +97,12 @@
 // The drive (Params::driveAmount) is not in the budget, which counts solver passes only. It
 // never rebuilds the coefficients: each driving voice multiplies its state by a phase kick
 // once per sample and rebuilds the kick's table at least 16 times per drive cycle (every 2
-// samples from about C7, or from A4 at Drive to 3 up). That costs about a quarter of a fused
-// pass per voice, a price that does not grow with the pitch (the rows below).
+// samples from about 1.5 kHz for a gap near eRef, or from about A4 at Drive to 3 up). That
+// costs about a quarter of a fused pass per voice, a price that does not grow with the pitch
+// (the rows below). Follow packet (a sum over the grid per sample, about 1% of a core per
+// voice) and a followed window (two window reads per sample) are outside the budget too:
+// 8 voices on the narrowest square well with Follow and Probe width 6 measured 39% -> 62% of
+// a core (2026-11-15).
 //
 // Measured 2026-11-14 by the test "poly cost" (Ryzen 9 9955HX3D, plain -O3, harmonic
 // preset, % of one core, per-voice stepping -> fused, best of 3 runs of the test):

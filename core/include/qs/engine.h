@@ -162,7 +162,8 @@ struct Params {
                              // of half-width dx + w/2 carrying the packet's local wavelength (from
                              // V averaged over the window), so a plane wave of that wavelength keeps
                              // its level; 0 = a point (linear interpolation between the two nearest
-                             // grid points). With Follow packet the window moves every sample.
+                             // grid points). With Follow packet the read crossfades from each
+                             // control tick's window to the next, so the window glides.
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static

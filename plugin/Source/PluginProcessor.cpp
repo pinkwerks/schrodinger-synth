@@ -203,7 +203,7 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     float* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
     // A mono bus hears the average of the two channels for the outputs whose right channel
     // is half the picture (Position's right ear, Direction's right-moving part); the others
-    // keep their left channel, as before.
+    // play their left channel.
     downmix_ = right == nullptr && (params.output == qs::Output::Position || params.output == qs::Output::Direction);
 
     // Sample-accurate MIDI: render up to each event, then apply it.

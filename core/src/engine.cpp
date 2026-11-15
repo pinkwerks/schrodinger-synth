@@ -289,7 +289,13 @@ struct Engine::Impl {
     std::vector<real> winW[2];         // window weights (already divided by their norm) per ear
     int winLo[2] = {0, 0}, winHi[2] = {-1, -1};
     real dirScale = 0;                 // Direction: 1 / (2 dx k_num)
-    real mEffRead = 1;                 // the mass (knob and LFO) the window's wavenumber uses
+    // Follow with a window: the window for this tick's read point is built in slot winRead
+    // and the previous tick's stays in the other slot (free: Position, which uses both, does
+    // not follow); the read crossfades from the old to the new over the interval, as the point
+    // read ramps, so the window moves smoothly at the cost of one build per tick.
+    int winRead = 0;
+    bool fadeOn = false;
+    real fadeA = 0, fadeStep = 0;      // weight of the new window, its step per sample
 
     // Scan Position: equal-power pan weights across the band
     std::vector<real> panL, panR;
@@ -987,9 +993,13 @@ struct Engine::Impl {
     // After a control tick: the read state, and the followed read's ramp toward the new
     // read point over the coming interval (linear in the fractional index).
     void tickProbe() {
+        const bool hadWindow = rampOn && winOn;  // last tick's followed window: keep it to fade from
+        if (hadWindow) winRead = 1 - winRead;
         runProbeIndex();
+        fadeOn = false;
         if (!rampOn) {
             rampWas = false;
+            winRead = 0;
             return;
         }
         const real target = (probeEff - xMin) / dx;
@@ -997,6 +1007,11 @@ struct Engine::Impl {
         rampTarget = target;
         rampStep = (rampTarget - rampPos) / controlInterval;
         rampWas = true;
+        if (winOn && hadWindow) {
+            fadeOn = true;
+            fadeA = 0.0;
+            fadeStep = 1.0 / controlInterval;
+        }
     }
 
     // A point read at fractional grid index pos: i0 in 0..n-2, or 1..n-3 for Direction,
@@ -1030,7 +1045,6 @@ struct Engine::Impl {
         pointIndex((earX[0] - xMin) / dx, run.i0, run.f);
         if (earsOn) pointIndex((earX[1] - xMin) / dx, i0b, fb);
         const real mEff = p.mass * mod.massF;
-        mEffRead = mEff;
         if (dirOn) {
             // The packet's local wavenumber at the probe, floored where a local plane wave has
             // no meaning: within an Airy length (2 m |V'|)^(-1/3) of a turning point (V = E,
@@ -1045,7 +1059,7 @@ struct Engine::Impl {
             dirScale = 0.5 / std::sin(std::min(k * dx, 0.5 * kPi));  // 1 / (2 dx k_num), k_num = sin(k dx) / dx
         }
         if (winOn) {
-            buildWindow(0, earX[0], mEff);
+            buildWindow(rampOn ? winRead : 0, earX[0], mEff);
             if (earsOn) buildWindow(1, earX[1], mEff);
         }
     }
@@ -1132,15 +1146,25 @@ struct Engine::Impl {
             if (rampOn) {  // the followed point or window moves every sample, not once per tick
                 const real pos = rampPos;
                 rampPos += rampStep;
-                if (winOn) buildWindow(0, xMin + pos * dx, mEffRead);
-                else pointIndex(pos, run.i0, run.f);
+                if (!winOn) pointIndex(pos, run.i0, run.f);
             }
             const int i0 = run.i0;
             const real f = run.f;
             real ar, ai, dr = 0.0, di = 0.0;
             if (winOn) {
-                if (dirOn) windowRead<true>(0, ar, ai, dr, di);
-                else windowRead<false>(0, ar, ai, dr, di);
+                if (dirOn) windowRead<true>(winRead, ar, ai, dr, di);
+                else windowRead<false>(winRead, ar, ai, dr, di);
+                if (fadeOn) {  // Follow: from the last tick's window to this one's
+                    real br, bi, er = 0.0, ei = 0.0;
+                    if (dirOn) windowRead<true>(1 - winRead, br, bi, er, ei);
+                    else windowRead<false>(1 - winRead, br, bi, er, ei);
+                    const real a = fadeA;
+                    fadeA += fadeStep;
+                    ar = br + a * (ar - br);
+                    ai = bi + a * (ai - bi);
+                    dr = er + a * (dr - er);
+                    di = ei + a * (di - ei);
+                }
             } else {
                 ar = QR[i0] * (1 - f) + QR[i0 + 1] * f;
                 ai = QI[i0] * (1 - f) + QI[i0 + 1] * f;
@@ -1454,6 +1478,8 @@ void Engine::noteOn(real freqHz, float velocity) {
     m.followCount = 0;
     if (m.following) m.probeEff += m.follow2;
     m.rampWas = false;
+    m.winRead = 0;
+    m.fadeOn = false;
     m.runProbeIndex();
 }
 
