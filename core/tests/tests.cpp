@@ -1020,6 +1020,102 @@ static void testDirection() {
     }
 }
 
+// Idle landscape, every control: after a note has finished, change one control that shapes
+// the landscape, grid or starting packet with no note held. The next snapshot must equal
+// a freshly started engine's with the same settings: n, the grid ends, V, and the packet.
+// Leak is the exception: no view draws the absorber, so its change keeps the frozen state.
+static bool sameLandscape(const qs::Snapshot& a, const qs::Snapshot& b, double& worst) {
+    if (a.n != b.n || a.xMin != b.xMin || a.xMax != b.xMax || a.preview != b.preview) return false;
+    worst = 0;
+    for (int j = 0; j < a.n; ++j) {
+        worst = std::max({worst, std::abs(double(a.v[j]) - b.v[j]), std::abs(double(a.re[j]) - b.re[j]),
+                          std::abs(double(a.im[j]) - b.im[j]), std::abs(double(a.prob[j]) - b.prob[j])});
+    }
+    return worst == 0 && a.vDisplayMax == b.vDisplayMax;
+}
+
+static void testIdleEveryControl() {
+    std::printf("idle landscape: each control, changed with no note held, matches a fresh engine\n");
+    struct Change {
+        const char* name;
+        void (*apply)(qs::Params&);
+    };
+    const Change changes[] = {
+        {"potential -> harmonic", [](qs::Params& p) { p.potential = qs::Potential::Harmonic; }},
+        {"potential -> square", [](qs::Params& p) { p.potential = qs::Potential::SquareWell; }},
+        {"potential -> double", [](qs::Params& p) { p.potential = qs::Potential::DoubleWell; }},
+        {"potential -> barrier box", [](qs::Params& p) { p.potential = qs::Potential::BarrierBox; }},
+        {"depth", [](qs::Params& p) { p.depth *= 1.7; }},
+        {"width", [](qs::Params& p) { p.width *= 1.4; }},
+        {"box width", [](qs::Params& p) { p.boxWidth = 18.0; }},
+        {"anharmonic", [](qs::Params& p) { p.anharmonic = 0.04; }},
+        {"field", [](qs::Params& p) { p.field = 0.3; }},
+        {"stretch", [](qs::Params& p) { p.lean = 0.6; }},
+        {"leak", [](qs::Params& p) { p.leak = 0.5; }},
+        {"barriers", [](qs::Params& p) { p.barriers = 4; }},
+        {"mass", [](qs::Params& p) { p.mass = 1.6; }},
+        {"packet pos", [](qs::Params& p) { p.packetPos = -2.0; }},
+        {"packet width", [](qs::Params& p) { p.packetWidth = 1.2; }},
+        {"momentum", [](qs::Params& p) { p.momentum = 2.0; }},
+    };
+    const qs::Potential bases[] = {qs::Potential::Harmonic, qs::Potential::SquareWell, qs::Potential::DoubleWell,
+                                   qs::Potential::BarrierBox};
+    const char* baseNames[] = {"harmonic", "square", "double", "barrier box"};
+    auto* got = new qs::Snapshot;
+    auto* want = new qs::Snapshot;
+    std::vector<float> l(256), r(256);
+    int checked = 0, failed = 0, stale = 0;
+    for (int bi = 0; bi < 4; ++bi) {
+        for (const auto& c : changes) {
+            qs::Params p;
+            p.potential = bases[bi];
+            if (p.potential == qs::Potential::BarrierBox) p.barriers = 2;
+            qs::Engine e;
+            e.prepare(48000.0, 256);
+            e.setParams(p);
+            e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+            e.noteOn(220.0, 1.0f);
+            for (int b = 0; b < 10; ++b) e.process(l.data(), r.data(), 256);
+            e.noteOff();
+            for (int b = 0; b < 100; ++b) e.process(l.data(), r.data(), 256);  // 0.53 s: the 0.25 s release is over
+            e.snapshot(*got);
+            const bool ended = !got->active && !got->preview;
+            qs::Params q = p;
+            c.apply(q);
+            if (q.potential == p.potential && std::strncmp(c.name, "potential", 9) == 0) continue;  // not a change
+            e.setParams(q);
+            e.snapshot(*got);
+            if (q.leak != p.leak) {  // no view draws the absorber, so the frozen state stays
+                ++checked;
+                if (!ended || got->preview || got->active) {
+                    ++failed;
+                    std::printf("  FAIL %s, leak: the frozen state was replaced\n", baseNames[bi]);
+                }
+                continue;
+            }
+            qs::Engine f;
+            f.prepare(48000.0, 256);
+            f.setParams(q);
+            f.snapshot(*want);
+            double worst = 0;
+            const bool ok = ended && !got->active && got->preview && sameLandscape(*got, *want, worst);
+            ++checked;
+            if (!ok) {
+                ++failed;
+                if (!got->preview) ++stale;
+                std::printf("  FAIL %s, %s: preview %s, n %d/%d, x %.4f..%.4f vs %.4f..%.4f, worst diff %.3g\n",
+                            baseNames[bi], c.name, got->preview ? "yes" : "NO", got->n, want->n, got->xMin, got->xMax,
+                            want->xMin, want->xMax, worst);
+            }
+        }
+    }
+    std::printf("  %d changes over 4 landscapes: %d as expected (leak keeps the frozen state, the rest match a fresh engine exactly), %d not (%d not previewed)\n", checked,
+                checked - failed, failed, stale);
+    CHECK(failed == 0, "%d idle changes did not match a fresh engine", failed);
+    delete got;
+    delete want;
+}
+
 // Idle landscape: with no note, a change to the potential, grid or packet shows at once in
 // the snapshot (preview); after a note with nothing changed, the frozen state stays.
 static void testIdleLandscape() {
@@ -3044,6 +3140,7 @@ int main(int argc, char** argv) {
         {"testPosition", testPosition},
         {"testDirection", testDirection},
         {"testIdleLandscape", testIdleLandscape},
+        {"testIdleEveryControl", testIdleEveryControl},
         {"testFollow", testFollow},
         {"testWindow", testWindow},
         {"testConservation", testConservation},
