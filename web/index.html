@@ -7,7 +7,6 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%E2%9D%84%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
-  <script type="module" src="snow.js"></script>
 </head>
 <body>
   <!-- the background layer, under the UI: the note highway's road (highway.js) over the
@@ -23,11 +22,9 @@
     </label>
     <span id="midi" class="muted">MIDI: enabled with audio</span>
     <span id="status" class="muted">loading qs.wasm ...</span>
-    <button id="snowToggle" title="Toggle the falling snow">❄ Snow</button>
     <button id="synthToggle" class="layer" aria-pressed="true" title="Show or hide the synth panel: knobs, plot, presets and songs (the piano stays, at the bottom)">🎛 Synth</button>
     <button id="sceneToggle" class="layer" aria-pressed="true" title="Show or hide the background scene: the road, its notes and the wavefunction scenery">🏔 Scene</button>
   </header>
-  <canvas id="snow" aria-hidden="true"></canvas>
 
   <main>
     <section class="view">
@@ -61,6 +58,8 @@
         <span class="choir">
           <label title="Sing: the sound goes through a formant voice. A song sings its lyrics; keys, the piano and MIDI hold the vowel"><input id="choir" type="checkbox"> Choir</label>
           <label title="The vowel the choir holds when no song lyrics are playing">Vowel <select id="vowel" aria-label="Vowel"></select></label>
+          <label id="choirMixLabel" title="The note against the choir: left the plain note alone, right the choir alone, in between both together, matched in loudness at the middle&#10;&#10;Double-click: back to the default.">Mix <input id="choirMix" type="range" min="0" max="1" step="0.01" value="0.5" aria-label="Choir mix"></label>
+          <label id="choirOctaveLabel" title="Where the choir sings: an octave below the note (with a bass's formants), with it, or one or two octaves above. Away from unison a second engine plays the note at that pitch; on high notes the choir comes towards unison, so the two cost no more than one high note">Octave <select id="choirOctave" aria-label="Choir octave"></select></label>
         </span>
         <label class="file">Load .mid<input id="songFile" type="file" accept=".mid,.midi,audio/midi" multiple></label>
         <span id="songInfo" class="muted"></span>
@@ -79,7 +78,7 @@
     <section class="keys">
       <div class="keys-bar">
         <span id="octave" class="muted"></span>
-        <span class="muted">Z / X octave down / up. Drop a .mid file anywhere to add it.</span>
+        <span class="muted">Z / X octave down / up. Space plays or stops the song. Drop a .mid file anywhere to add it.</span>
         <button id="panic">All notes off</button>
       </div>
       <div id="piano"></div>

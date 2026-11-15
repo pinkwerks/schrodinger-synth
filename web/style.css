@@ -83,7 +83,7 @@ button.primary:hover { background: #932534; }
 .sw.im { background: var(--im); }
 .sw.pr { background: var(--prob); height: 4px; }
 
-#plot { width: 100%; height: 260px; border-radius: 4px; background: transparent; display: block; }
+#plot { width: 100%; height: 130px; border-radius: 4px; background: transparent; display: block; }
 
 /* See-through panels: the scenery and the road show through the UI, sharp.
    No backdrop-filter blur: re-blurring the animated layers behind a dozen panels
@@ -126,6 +126,8 @@ header, .view, .group, .row, .keys-bar {
 .choir { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .choir label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .choir input { accent-color: var(--accent); margin: 0; }
+.choir input[type="range"] { width: 80px; }
+.choir label.inactive { opacity: 0.38; }
 #transposeReset { min-width: 116px; }
 #presets { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .file { position: relative; overflow: hidden; background: var(--button); border: 1px solid var(--button-border); border-radius: 5px; padding: 5px 10px; cursor: pointer; }
@@ -157,9 +159,7 @@ header, .view, .group, .row, .keys-bar {
 .key.black.down { background: var(--accent); box-shadow: inset 0 -5px 0 var(--gold); }
 .key span { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-size: 10px; font-weight: 600; color: #2a352d; pointer-events: none; }
 
-/* falling snow, drawn behind nothing: it never takes clicks */
-#snow { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 50; }
-#snowToggle, .layer { padding: 3px 9px; }
+.layer { padding: 3px 9px; }
 .layer[aria-pressed="false"] { opacity: 0.55; }
 /* Synth hidden: only the piano stays, pinned to the bottom so the road keeps its length */
 body.synth-hidden main > section:not(.keys) { display: none; }

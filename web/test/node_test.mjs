@@ -765,10 +765,10 @@ console.log('\n-- choir: embedded timelines, qs::Voice wasm vs native, worklet t
     pr.port.onmessage({ data: { type: 'noteOn', note: 57, velocity: 0.8, time: 300 / SR, source: 'song' } });
     return pr;
   };
-  const run = (pr, msgs) => {
-    const L = new Float32Array(QUANTA * Q), R = new Float32Array(QUANTA * Q);
+  const run = (pr, msgs, quanta = QUANTA) => {
+    const L = new Float32Array(quanta * Q), R = new Float32Array(quanta * Q);
     const l = new Float32Array(Q), r = new Float32Array(Q);
-    for (let q = 0; q < QUANTA; ++q) {
+    for (let q = 0; q < quanta; ++q) {
       globalThis.currentFrame = q * Q;
       for (const m of msgs[q] || []) pr.port.onmessage({ data: m });
       pr.process([], [[l, r]]);
@@ -904,6 +904,420 @@ console.log('\n-- choir: embedded timelines, qs::Voice wasm vs native, worklet t
     const shape = pr.anchorF;
     check(idleAt > 0 && !pendingAtIdle && pr.voiceSync === false && pr.vCount === 0 && pr.x.qs_voice_pending(pr.h) === 0 && oh.every((v, k) => shape[k] === v),
       `once the release is over (${(idleAt * Q / SR).toFixed(3)} s after allNotesOff) it glides to the live vowel: 10 quanta later nothing is pending and it holds 'oh'`);
+  }
+
+  // ---- Mix and Octave: mix 0 is the note alone and mix 1 unison today's choir, bit for
+  // bit; away from unison a second engine plays every note at freq * 2^octave, mirrored
+  // on the same samples; at -1 the formants are scaled, the noise band is not
+  {
+    const withMix = (mix, octave, base = msgs) => ({ ...base, 0: [{ type: 'choirMix', value: mix }, { type: 'choirOctave', value: octave }, ...(base[0] || [])] });
+    for (const oct of [-1, 0, 1, 2]) {
+      const m0 = run(await make(), withMix(0, oct));
+      check(maxAbs(m0, dry) === 0, `mix 0, octave ${oct}: the choir on and off and on again leaves the note alone, bit for bit (max diff ${maxAbs(m0, dry)})`);
+    }
+    const m1 = run(await make(), withMix(1, 0));
+    check(maxAbs(m1, ref) === 0 && maxAbs(m1, wet) === 0, `mix 1, unison: bit-identical to the choir alone (direct calls) (max diff ${maxAbs(m1, ref)})`);
+
+    // a log of every engine call, to compare the two engines
+    const spy = (pr) => {
+      const log = [];
+      const x0 = pr.x, x = { ...x0 };
+      const who = (h) => (h === pr.h ? 1 : h === pr.h2 ? 2 : 0);
+      x.qs_note_on = (h, hz, v) => { log.push({ f: 'on', e: who(h), hz, v, at: globalThis.currentFrame }); return x0.qs_note_on(h, hz, v); };
+      x.qs_set_pitch = (h, hz) => { log.push({ f: 'pitch', e: who(h), hz, at: globalThis.currentFrame }); return x0.qs_set_pitch(h, hz); };
+      x.qs_note_off = (h) => { log.push({ f: 'off', e: who(h), at: globalThis.currentFrame }); return x0.qs_note_off(h); };
+      x.qs_process = (h, l, r, n) => { log.push({ f: 'proc', e: who(h), n, at: globalThis.currentFrame }); return x0.qs_process(h, l, r, n); };
+      x.qs_set_params = (h, p) => { log.push({ f: 'params', e: who(h), at: globalThis.currentFrame }); return x0.qs_set_params(h, p); };
+      x.qs_set_reference_energy = (h, v) => { log.push({ f: 'eRef', e: who(h), v, at: globalThis.currentFrame }); return x0.qs_set_reference_energy(h, v); };
+      x.qs_voice_schedule = (h, at, f) => { log.push({ f: 'sched', at: globalThis.currentFrame, frame: Float32Array.from(pr.heapF) }); return x0.qs_voice_schedule(h, at, f); };
+      x.qs_voice_set_now = (h, f) => { log.push({ f: 'now', at: globalThis.currentFrame, frame: Float32Array.from(pr.heapF) }); return x0.qs_voice_set_now(h, f); };
+      pr.x = x;
+      return log;
+    };
+    const notes = {
+      0: [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 1 }],
+      20: [{ type: 'choir', on: true }],  // mid-note: the second engine joins on the held note
+      40: [{ type: 'noteOn', note: 64, velocity: 0.5, time: 5200.5 / SR }, { type: 'noteOff', note: 64, time: 7001 / SR }],
+      60: [{ type: 'noteOff', note: 57, time: 9000 / SR }, { type: 'noteOn', note: 60, velocity: 0.6, time: 12345 / SR }],
+      100: [{ type: 'allNotesOff', time: 14000 / SR }, { type: 'noteOn', note: 62, velocity: 0.7, time: 16000 / SR, source: 'song' }, { type: 'noteOn', note: 69, velocity: 0.7, time: 18000 / SR, source: 'song' }],
+      130: [{ type: 'cancel', source: 'song' }],  // frame 16640: drops the note at 18000
+      200: [{ type: 'choir', on: false }],
+      210: [{ type: 'noteOn', note: 65, velocity: 0.7 }],  // choir off: not mirrored
+      250: [{ type: 'choirOctave', value: 0 }, { type: 'choir', on: true }],
+      300: [{ type: 'noteOn', note: 67, velocity: 0.7 }],  // unison: not mirrored
+    };
+    const S = await make();
+    const log = spy(S);
+    const out = run(S, notes);
+    const ev = (e) => log.filter((c) => c.e === e && (c.f === 'on' || c.f === 'pitch' || c.f === 'off'));
+    const e1 = ev(1).filter((c) => c.at >= 20 * Q && c.at < 200 * Q), e2 = ev(2);
+    const hzOf = (note) => 440 * Math.pow(2, (note - 69) / 12);
+    // the join at quantum 20: note 57 at 2 x 220 Hz, velocity 0.8; then every event twinned
+    const join = e2[0];
+    const twinned = e1.every((c, i) => { const d = e2[i + 1]; return d && d.f === c.f && d.at === c.at && (c.f === 'off' || (d.hz === 2 * c.hz && (c.f !== 'on' || d.v === c.v))); });
+    check(join && join.f === 'on' && join.at === 20 * Q && join.hz === 2 * hzOf(57) && Math.abs(join.v - 0.8) < 1e-7 && twinned && e2.length === e1.length + 1 && e1.length === 6,
+      `octave +1: the second engine joins the held note at the choir's quantum (${join && join.hz.toFixed(2)} Hz), then each of the ${e1.length} note-on, pitch and note-off calls (legato, release, allNotesOff, a cancelled song note) is mirrored at 2x in the same quantum`);
+    // the same render splits: inside each quantum the second engine renders the same segments, after the first
+    let splits = true;
+    for (let q = 20; q < 200; ++q) {
+      const p1 = log.filter((c) => c.f === 'proc' && c.at === q * Q && c.e === 1).map((c) => c.n), p2 = log.filter((c) => c.f === 'proc' && c.at === q * Q && c.e === 2).map((c) => c.n);
+      const nonzero = p1.filter((n) => n > 0);
+      if (p2.join() !== nonzero.join()) splits = false;
+    }
+    check(splits && log.some((c) => c.f === 'proc' && c.e === 1 && c.n !== Q && c.at >= 40 * Q && c.at < 200 * Q),
+      'events are sample-accurate on both engines: each quantum is split at the same frames for the second engine');
+    const p2 = log.filter((c) => c.e === 2 && c.f === 'params').map((c) => c.at / Q), r2 = log.filter((c) => c.e === 2 && c.f === 'eRef');
+    const r2q = [...new Set(r2.map((c) => c.at / Q))];
+    check(p2.length === 181 && p2[0] === 20 && p2[180] === 200 && r2q.length === 181 && r2q[0] === 20 && r2q[180] === 200 && r2.every((c) => c.v === eRefW),
+      `params and eRef go to the second engine on every quantum it runs (${p2.length}, quanta 20 to 200: the choir's fade out included), none before or after`);
+    const after = log.filter((c) => c.e === 2 && c.at > 200 * Q);
+    check(after.length === 0 && !S.h2Run && S.octUsed === 0 && S.voiceLive,
+      'choir off, then on in unison: the second engine is not called at all (no process, no note events)');
+    // the pitch: in Probe mapping the solver time per sample is 2 pi f / (eRef sr), so the
+    // second engine's is 2x, 4x or 0.5x
+    for (const oct of [-1, 1, 2]) {
+      const P = await make();
+      run(P, { 0: [{ type: 'choirOctave', value: oct }, { type: 'choir', on: true }] });
+      const x = P.x;
+      const t1a = x.qs_sim_time(P.h), t2a = x.qs_sim_time(P.h2);
+      for (let q = 0; q < 50; ++q) { globalThis.currentFrame = (QUANTA + q) * Q; P.process([], [[new Float32Array(Q), new Float32Array(Q)]]); }
+      const ratio = (x.qs_sim_time(P.h2) - t2a) / (x.qs_sim_time(P.h) - t1a);
+      const tau = (x.qs_dt(P.h2) * x.qs_substeps(P.h2)) / (x.qs_dt(P.h) * x.qs_substeps(P.h));
+      check(Math.abs(ratio - 2 ** oct) < 1e-9 && Math.abs(tau - 2 ** oct) < 1e-12,
+        `octave ${oct > 0 ? '+' : ''}${oct}: the choir's engine runs ${ratio.toFixed(6)}x the note's solver time per sample (substeps ${x.qs_substeps(P.h)} and ${x.qs_substeps(P.h2)})`);
+    }
+    // the choir off while a note is held leaves the second engine mid-note; turned on
+    // again with no key held, it stays silent (not called) until the next note starts it afresh
+    {
+      const P = await make();
+      const L = spy(P);
+      const o = run(P, {
+        0: [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 1 }, { type: 'choir', on: true }],
+        100: [{ type: 'choir', on: false }],
+        120: [{ type: 'noteOff', note: 57 }],
+        250: [{ type: 'choir', on: true }],
+        300: [{ type: 'noteOn', note: 60, velocity: 0.6 }],
+      });
+      const calls2 = L.filter((c) => c.e === 2 && (c.f === 'proc' || c.f === 'on' || c.f === 'off' || c.f === 'pitch'));
+      const quiet = calls2.filter((c) => c.at > 100 * Q && c.at < 300 * Q);
+      const restart = calls2.find((c) => c.at === 300 * Q && c.f === 'on');
+      let silent = true;
+      for (let i = 250 * Q; i < 300 * Q; ++i) if (o.L[i] !== 0 || o.R[i] !== 0) silent = false;
+      check(P.x.qs_active(P.h) === 1 && quiet.length === 0 && silent && restart && restart.hz === 2 * 440 * Math.pow(2, (60 - 69) / 12) && P.h2Note,
+        'choir off mid-note, the note released, choir on in silence: the second engine is not run (nothing of its old note returns) until the next note-on starts it at 2x');
+    }
+    // a change of octave while singing: one quantum out, a fresh voice the next
+    {
+      const P = await make();
+      run(P, { 0: [{ type: 'choirOctave', value: 1 }, { type: 'choir', on: true }], 100: [{ type: 'choirOctave', value: 2 }] });
+      check(P.voiceBase === 101 * Q && P.octUsed === 2 && P.h2Mul === 4 && P.h2Run && P.h2Note,
+        `+1 to +2 while a note sings: the choir fades out over quantum 100 and a fresh voice starts at ${P.voiceBase / Q} with the second engine on the held note at x4`);
+    }
+
+    // a held note, the choir on from the start; `values` packed, `note` from frame 0
+    const makeWith = async (values, note, pre = []) => {
+      globalThis.currentFrame = 0;
+      const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+      for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+      const to = (m) => pr.port.onmessage({ data: m });
+      to({ type: 'params', values }); to({ type: 'eRef', value: qs.analyse(values).eRef });
+      for (const m of pre) to(m);
+      if (note !== null) to({ type: 'noteOn', note, velocity: 0.8, time: 0 });
+      return pr;
+    };
+    const steps = (P) => P.x.qs_substeps(P.h) + (P.h2Run && P.h2Note ? P.x.qs_substeps(P.h2) : 0);
+    const harm = packParams(DEFAULTS), box = packParams(START);
+
+    // the step budget: on Probe both engines take at most 6 solver steps per sample (the
+    // dearest single note); the choir sings the nearest octave towards unison that fits
+    {
+      const rows = [];
+      let ok = true;
+      for (const [name, values, note, oct, want] of [['Harmonic', harm, 57, 2, 2], ['Harmonic', harm, 69, 2, 1], ['Harmonic', harm, 81, 1, 0], ['Harmonic', harm, 81, 2, 0],
+        ['Harmonic', harm, 81, -1, -1], ['Harmonic', harm, 93, -1, 0], ['Barrier box', box, 81, 2, 2]]) {
+        const P = await makeWith(values, note, [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: oct }, { type: 'choir', on: true }]);
+        run(P, {}, 40);
+        const used = P.octUsed, s = steps(P);
+        const fine = used === want && (want === 0 ? !P.h2Run : P.h2Run && P.h2Mul === 2 ** want) && (name !== 'Harmonic' || s <= 6);
+        ok &&= fine;
+        rows.push(`${name} ${note} ${oct > 0 ? '+' : ''}${oct} sings ${used} (${P.x.qs_substeps(P.h)}${P.h2Run ? ` + ${P.x.qs_substeps(P.h2)}` : ''} steps)${fine ? '' : ' WRONG'}`);
+      }
+      check(ok, `the step budget: ${rows.join('; ')}`);
+    }
+    // a legato note that would pass the budget silences the second engine on its first
+    // sample and moves the choir to unison; a note from idle takes it back up
+    {
+      const P = await makeWith(harm, 57, [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 2 }, { type: 'choir', on: true }]);
+      const L = spy(P);
+      let over = 0;
+      const per = [];
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      const msgsAt = { 40: [{ type: 'noteOn', note: 81, velocity: 0.8 }], 60: [{ type: 'allNotesOff' }], 300: [{ type: 'noteOn', note: 57, velocity: 0.8 }] };
+      for (let q = 0; q < 330; ++q) {
+        globalThis.currentFrame = q * Q;
+        for (const m of msgsAt[q] || []) P.port.onmessage({ data: m });
+        const n2 = L.length;
+        P.process([], [[l, r]]);
+        const ran2 = L.slice(n2).some((c) => c.f === 'proc' && c.e === 2);
+        if (ran2 && P.x.qs_substeps(P.h) + P.x.qs_substeps(P.h2) > 6) over++;
+        per[q] = { used: P.octUsed, h2: P.h2Run };
+      }
+      const at40 = L.filter((c) => c.e === 2 && c.at === 40 * Q && c.f !== 'params' && c.f !== 'eRef');
+      check(at40.length === 0 && per[40].used === 2 && per[42].used === 0 && !per[42].h2 && per[302].used === 2 && per[302].h2 && P.h2Mul === 4 && P.h2Note && over === 0,
+        `legato from A3 to A5 at +2: the second engine is not run or moved from that note on (${at40.length} calls), the choir sings in unison two quanta later; A3 again from idle sings at +2 again (${per[302].used}); never over 6 steps while it runs (${over})`);
+    }
+    // mix 0: the second engine rests (not run), and joins the held note when the mix comes up
+    {
+      const P = await make();
+      const L = spy(P);
+      run(P, { 0: [{ type: 'choirMix', value: 0 }, { type: 'choirOctave', value: 1 }, { type: 'choir', on: true }], 100: [{ type: 'choirMix', value: 0.5 }] });
+      const before = L.filter((c) => c.e === 2 && c.at < 100 * Q && (c.f === 'proc' || c.f === 'on'));
+      const join = L.find((c) => c.e === 2 && c.f === 'on');
+      check(before.length === 0 && join && join.at === 100 * Q && join.hz === 2 * 220 && P.h2Run,
+        `mix 0 at +1: the second engine is not run; at mix 0.5 it joins the held note at ${join && join.hz} Hz in that quantum`);
+    }
+    // a change of octave while singing fades only the choir's part: at mix 1 the note
+    // stays out, sample for sample, through the fade out and the fade in
+    {
+      const P = await make();
+      const wl = [];
+      const x0 = P.x;
+      P.x = { ...x0, qs_voice_process: (h, a, b, n) => { const res = x0.qs_voice_process(h, a, b, n); wl[globalThis.currentFrame / Q] = Float32Array.from(P.heapWL.subarray(0, n)); return res; } };
+      const o = run(P, { 0: [{ type: 'choirMix', value: 1 }, { type: 'choirOctave', value: 1 }, { type: 'choir', on: true }], 200: [{ type: 'choirOctave', value: 2 }] });
+      let bad = 0;
+      for (const [q, dir] of [[200, -1], [201, 1]]) {
+        for (let i = 0; i < Q; ++i) {
+          const g = dir > 0 ? (i + 1) / Q : 1 - (i + 1) / Q;
+          if (o.L[q * Q + i] !== Math.fround(g * wl[q][i])) bad++;
+        }
+      }
+      check(bad === 0 && P.octUsed === 2 && P.voiceBase === 201 * Q,
+        `+1 to +2 at mix 1: the output is the choir's part alone, faded out over quantum 200 and the fresh voice in over 201 (${bad} samples off); the note does not blip in`);
+    }
+    // a change of Mix ramps the gains across one quantum: on that quantum each sample is
+    // gd * note + gw * choir with the gains moving linearly from the old to the new
+    {
+      const P = await make();
+      const seen = [];
+      const x0 = P.x;
+      P.x = { ...x0, qs_voice_process: (h, a, b, n) => { const d = Float32Array.from(P.heapL.subarray(0, n)), dr = Float32Array.from(P.heapR.subarray(0, n)); const res = x0.qs_voice_process(h, a, b, n); seen[globalThis.currentFrame / Q] = { d, dr, w: Float32Array.from(P.heapWL.subarray(0, n)) }; return res; } };
+      const gains = [];
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      const o = new Float32Array(200 * Q);
+      const msgsAt = { 0: [{ type: 'choirMix', value: 0.2 }, { type: 'choirOctave', value: 1 }, { type: 'choir', on: true }], 150: [{ type: 'choirMix', value: 0.8 }] };
+      for (let q = 0; q < 200; ++q) {
+        globalThis.currentFrame = q * Q;
+        for (const m of msgsAt[q] || []) P.port.onmessage({ data: m });
+        const pd = P.gD, pw = P.gW;
+        P.process([], [[l, r]]);
+        gains[q] = { pd, pw, td: P.gD, tw: P.gW, bal: P.bal };
+        o.set(l, q * Q);
+      }
+      const expect = (q, i) => {
+        const { pd, pw, td, tw } = gains[q], a = (i + 1) / Q;
+        const gd = pd + (td - pd) * a, gw = pw + (tw - pw) * a;
+        const k = Math.max(0.5, (3 - Math.max(pd + pw, td + tw)) / 2), sp = 1 - k;
+        let v = gd * seen[q].d[i] + gw * seen[q].w[i];
+        if (k < 1) { if (v > k) v = k + sp * Math.tanh((v - k) / sp); else if (v < -k) v = -k - sp * Math.tanh((-v - k) / sp); }
+        return Math.fround(v);
+      };
+      let bad = 0;
+      for (const q of [149, 150, 151]) for (let i = 0; i < Q; ++i) if (o[q * Q + i] !== expect(q, i)) bad++;
+      const g = gains[150], g1 = gains[151];
+      const law = (m, b) => [Math.cos(m * Math.PI / 2) * Math.pow(b, -m), Math.sin(m * Math.PI / 2) * Math.pow(b, 1 - m)];
+      const [ld, lw] = law(0.2, gains[149].bal), [nd, nw] = law(0.8, g.bal);
+      check(bad === 0 && g.pd === gains[149].td && g.pw === gains[149].tw && Math.abs(g.pd - ld) < 1e-12 && Math.abs(g.pw - lw) < 1e-12 &&
+        g.td === nd && g.tw === nw && Math.abs(g1.pd - g.td) === 0 && Math.abs(g.td - g.pd) > 0.3,
+        `Mix 0.2 to 0.8 mid-note: quantum 150 moves the gains from (${g.pd.toFixed(3)}, ${g.pw.toFixed(3)}) to (${g.td.toFixed(3)}, ${g.tw.toFixed(3)}) linearly, sample for sample (${bad} samples off over quanta 149-151)`);
+    }
+    // the live vowel waits for both engines: after a song's voiceClear and allNotesOff, while
+    // the second engine still sounds (its note is another pitch), it stays muted
+    {
+      const P = await make();
+      run(P, { 0: [{ type: 'choirOctave', value: 1 }, { type: 'choir', on: true }, frames([[9000, C]])] }, 50);
+      P.port.onmessage({ data: { type: 'voiceClear' } });
+      P.port.onmessage({ data: { type: 'allNotesOff' } });
+      const x0 = P.x;
+      P.x = { ...x0, qs_active: (h) => (h === P.h2 ? 1 : 0) };  // the first engine's release is over, the second's is not
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      for (let q = 50; q < 70; ++q) { globalThis.currentFrame = q * Q; P.process([], [[l, r]]); }
+      const waited = P.livePending;
+      P.x = x0;
+      let q = 70;
+      for (; q < 1000 && P.livePending; ++q) { globalThis.currentFrame = q * Q; P.process([], [[l, r]]); }
+      check(waited && !P.livePending && x0.qs_active(P.h) === 0 && x0.qs_active(P.h2) === 0,
+        `after voiceClear and allNotesOff the live vowel waits while the second engine sounds, and glides in once both are idle (quantum ${q})`);
+    }
+    // the second engine latches the eRef the held note latched, so it joins an exact octave
+    // up even after a setting moved eRef during the note
+    {
+      const rows = [];
+      let ok = true;
+      for (const [what, change] of [['Anharmonic 0 to 0.5', { anharmonic: 0.5 }], ['Mass 1 to 2', { mass: 2 }]]) {
+        for (const how of ['choir on', 'octave change']) {
+          const moved = packParams({ ...DEFAULTS, ...change });
+          const P = await makeWith(harm, 57, how === 'choir on' ? [{ type: 'choirOctave', value: 1 }] : [{ type: 'choirOctave', value: 2 }, { type: 'choir', on: true }]);
+          // measured on the join's quantum (choir on: 100; octave change: the fresh voice at 101):
+          // the next one may move the choir towards unison, as this engine's packet is the new
+          // setting's and takes more steps than the bound from the note's
+          run(P, { 50: [{ type: 'params', values: moved }, { type: 'eRef', value: qs.analyse(moved).eRef }], 100: [how === 'choir on' ? { type: 'choir', on: true } : { type: 'choirOctave', value: 1 }] }, how === 'choir on' ? 101 : 102);
+          const x = P.x;
+          const ratio = (x.qs_dt(P.h2) * x.qs_substeps(P.h2)) / (x.qs_dt(P.h) * x.qs_substeps(P.h));
+          ok &&= Math.abs(ratio - 2) < 1e-9 && P.octUsed === 1 && P.h2Note;
+          rows.push(`${what}, then ${how}: ${ratio.toFixed(6)}`);
+        }
+      }
+      check(ok, `eRef moved mid-note, then the second engine joins at +1: its pitch is 2x the note's (${rows.join('; ')})`);
+      // that join takes the new setting's packet, wider than the note's: the steps it takes
+      // pass the bound, and the next quantum moves the choir towards unison
+      const moved = packParams({ ...DEFAULTS, anharmonic: 0.5 });
+      const P = await makeWith(harm, 57, [{ type: 'choirOctave', value: 1 }]);
+      run(P, { 50: [{ type: 'params', values: moved }, { type: 'eRef', value: qs.analyse(moved).eRef }], 100: [{ type: 'choir', on: true }] }, 101);
+      const taken = P.x.qs_substeps(P.h) + P.x.qs_substeps(P.h2);
+      run(P, {}, 3);
+      check(taken > 6 && P.octUsed === 0 && !P.h2Run, `the steps taken count too: ${taken} at the join, and the choir sings in unison two quanta later`);
+    }
+    {
+      const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+      const m = /id="choirMixLabel" title="([^"]*)"/.exec(html);
+      check(m && m[1].endsWith('&#10;&#10;Double-click: back to the default.'), "the Mix hover help ends with the sliders' double-click line");
+    }
+
+    // octave -1: F1..F4 x 0.8 and B1..B4 x 0.9 where frames enter the voice, the rest
+    // untouched; the worklet's copy keeps the frames as sent, so +1 mid-song re-syncs to them
+    {
+      const P = await make();
+      const L = spy(P);
+      const fr = Float32Array.from([700, 1200, 2600, 3500, 80, 100, 160, 240, 0.9, 0.1, 0.3, 4500, 2500]);
+      run(P, { 0: [{ type: 'choirOctave', value: -1 }, { type: 'choir', on: true }, frames([[3000, fr], [4000, vowel(2)]])], 200: [{ type: 'choirOctave', value: 1 }] });
+      const scaled = (f) => Float32Array.from(f, (v, k) => (k < 4 ? Math.fround(v * 0.8) : k < 8 ? Math.fround(v * 0.9) : v));
+      const same = (a, b) => a.length === b.length && a.every((v, k) => v === b[k]);
+      const sched = L.filter((c) => c.f === 'sched');
+      const before = sched.filter((c) => c.at < 200 * Q), later = sched.filter((c) => c.at > 200 * Q);
+      const nowM1 = L.find((c) => c.f === 'now' && c.at === 0);
+      check(before.length === 2 && same(before[0].frame, scaled(fr)) && same(before[1].frame, scaled(vowel(2))) && same(nowM1.frame, scaled(vowel(0))),
+        `octave -1: the song's frames and the live vowel reach the voice with F1-F4 x 0.8 and B1-B4 x 0.9; voicing, aspiration, frication, fricF and fricB as sent (F1 ${fr[0]} -> ${before[0].frame[0]} Hz)`);
+      const nowP1 = L.find((c) => c.f === 'now' && c.at === 201 * Q);
+      check(later.length === 0 && nowP1 && same(nowP1.frame, vowel(2)) && P.vCount === 0 && same(P.anchorF, vowel(2)),
+        "octave -1 to +1 after the song's frames: the fresh voice gets the copy's unscaled shape ('ee' as sent)");
+      // and a frame still ahead at the switch is re-sent unscaled
+      const P2 = await make();
+      const L2 = spy(P2);
+      run(P2, { 0: [{ type: 'choirOctave', value: -1 }, { type: 'choir', on: true }, frames([[30000, fr], [40000, vowel(2)]])], 50: [{ type: 'choirOctave', value: 0 }] });
+      const re = L2.filter((c) => c.f === 'sched' && c.at === 51 * Q);
+      check(re.length === 2 && same(re[0].frame, fr) && same(re[1].frame, vowel(2)),
+        'octave -1 to unison mid-song: the frames ahead are replayed into the fresh voice as sent');
+    }
+
+    // mix 0.5: both are heard at matched loudness, and the sum stays under 1 through the knee
+    {
+      const level = async (values, note, mix, oct, quanta = QUANTA) => {
+        globalThis.currentFrame = 0;
+        const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+        for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+        const to = (m) => pr.port.onmessage({ data: m });
+        to({ type: 'params', values }); to({ type: 'eRef', value: qs.analyse(values).eRef });
+        to({ type: 'choirMix', value: mix }); to({ type: 'choirOctave', value: oct }); to({ type: 'choir', on: true });
+        to({ type: 'noteOn', note, velocity: 0.8, time: 0 });
+        const L = new Float32Array(quanta * Q), R = new Float32Array(quanta * Q), l = new Float32Array(Q), r = new Float32Array(Q);
+        for (let q = 0; q < quanta; ++q) { globalThis.currentFrame = q * Q; pr.process([], [[l, r]]); L.set(l, q * Q); R.set(r, q * Q); }
+        return { L, R, pr };
+      };
+      const peak = (a) => { let m = 0; for (let i = 0; i < a.L.length; ++i) m = Math.max(m, Math.abs(a.L[i]), Math.abs(a.R[i])); return m; };
+      const dot = (a, b, from) => { let s = 0; for (let i = from; i < a.L.length; ++i) s += a.L[i] * b.L[i] + a.R[i] * b.R[i]; return s; };
+      const db = (v) => 20 * Math.log10(v);
+      // the mix projected on the note alone (mix 0) and the choir alone (mix 1), over 2.56 s
+      // from 0.64 s on (the followers take 0.4 s): each part's level in the mix
+      const parts = async (values, note, oct) => {
+        const N = 2 * QUANTA;
+        const n = await level(values, note, 0, oct, N), c = await level(values, note, 1, oct, N), b = await level(values, note, 0.5, oct, N);
+        const from = n.L.length >> 2;
+        const lv = (a) => Math.sqrt(dot(a, a, from) / (2 * (a.L.length - from)));
+        const cn = dot(b, n, from) / dot(n, n, from), cc = dot(b, c, from) / dot(c, c, from);
+        return { note: db(lv(n)), choir: db(lv(c)), inNote: db(cn * lv(n)), inChoir: db(cc * lv(c)), peak: peak(b), bal: b.pr.bal, b, n, c };
+      };
+      const loud = packParams({ ...p, gain: 1 });
+      const g1 = await parts(loud, 57, 1);
+      const g = Math.SQRT1_2;
+      let raw = 0;
+      for (let i = 0; i < g1.n.L.length; ++i) for (const ch of ['L', 'R']) raw = Math.max(raw, Math.abs(g * g1.n[ch][i] + g * g1.c[ch][i]));
+      check(g1.peak < 1 && raw > 1 && Math.abs(g1.inNote - g1.inChoir) < 1.5,
+        `mix 0.5 at Gain 1, octave +1: the note (alone ${g1.note.toFixed(1)} dB) and the choir (alone ${g1.choir.toFixed(1)} dB) are in the mix at ${g1.inNote.toFixed(1)} and ${g1.inChoir.toFixed(1)} dB; peak ${g1.peak.toFixed(3)} where the plain equal-power sum reaches ${raw.toFixed(3)}`);
+      // the presets where plain equal power buried one part by up to 27 dB
+      const cases = [['Harmonic', packParams(DEFAULTS), 69, 1], ['Harmonic', packParams(DEFAULTS), 57, 2], ['Harmonic', packParams(DEFAULTS), 69, -1],
+        ['Harmonic', packParams(DEFAULTS), 57, -1], ['Barrier box', packParams(START), 69, 1], ['Barrier box', packParams(START), 57, 1], ['Harmonic', packParams(DEFAULTS), 57, 0]];
+      const rows = [];
+      let worst = 0;
+      for (const [name, values, note, oct] of cases) {
+        const r = await parts(values, note, oct);
+        const gap = Math.abs(r.inNote - r.inChoir), apart = Math.abs(r.note - r.choir);
+        // within 3 dB, or as close as the 24 dB limit allows
+        worst = Math.max(worst, Math.max(0, gap - Math.max(0, apart - 24)));
+        rows.push(`${name} ${note} ${oct > 0 ? '+' : ''}${oct}: alone ${r.note.toFixed(1)}/${r.choir.toFixed(1)}, in the mix ${r.inNote.toFixed(1)}/${r.inChoir.toFixed(1)} dB`);
+        if (r.peak >= 1) worst = Infinity;
+      }
+      // the followers start from the note's own level (ratio 1) and move at their pace: a
+      // choir still rising does not pin the ratio at its limit and duck the note
+      {
+        const first = await level(box, 69, 0.5, 1, 1);
+        const P = first.pr, bals = [first.pr.bal];
+        const l = new Float32Array(Q), r = new Float32Array(Q);
+        for (let q = 1; q < 20; ++q) { globalThis.currentFrame = q * Q; P.process([], [[l, r]]); bals.push(P.bal); }
+        const H = await makeWith(harm, 57, [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 1 }]);
+        run(H, { 100: [{ type: 'choir', on: true }] }, 101);
+        const atOn = H.bal, gAtOn = H.gD;
+        run(H, {}, 15);
+        check(bals[0] === 1 && bals[1] < 1.2 && atOn === 1 && Math.abs(gAtOn - Math.SQRT1_2) < 1e-12 && H.gD > 0.6,
+          `the loudness match starts at ratio 1 and moves at the followers' pace: a first note on Barrier box at +1 (its choir starts about 30 dB under the note) is at ${bals[1].toFixed(3)} one quantum later and ${bals[19].toFixed(2)} after 53 ms; the choir turned on mid-note on Harmonic starts at equal power and the note's gain is ${H.gD.toFixed(3)} 40 ms later`);
+      }
+      check(worst < 3, `mix 0.5 matches the two parts' loudness to within ${worst.toFixed(2)} dB (note/choir): ${rows.join('; ')}`);
+      // the knee: the identity up to k = max(0.5, (3 - B) / 2), under 1 for any sum, continuous with slope 1 at k
+      const kneeOf = (B) => Math.max(0.5, (3 - B) / 2);
+      const knee = (B, v) => { const k = kneeOf(B), sp = 1 - k; return v > k ? k + sp * Math.tanh((v - k) / sp) : v; };
+      const B = 2 * g, k = kneeOf(B);
+      check(knee(B, k) === k && knee(B, B) < 1 && knee(3.5, 3.5) < 1 && Math.abs((knee(B, k + 1e-6) - k) / 1e-6 - 1) < 1e-5 && knee(B, 0.7) === 0.7,
+        `the knee at gain sum ${B.toFixed(3)} starts at ${k.toFixed(3)} and maps the largest possible sum to ${knee(B, B).toFixed(4)}; at a sum of 3.5 (loudness makeup) it starts at 0.5 and stays under 1 (${knee(3.5, 3.5).toFixed(4)})`);
+    }
+
+    // CPU: a held note, the choir at mix 0.5 in each octave, worst quantum against the 2.67 ms budget
+    {
+      const cost = async (values, note, oct) => {
+        const eR = qs.analyse(values).eRef;
+        globalThis.currentFrame = 0;
+        const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+        for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+        const to = (m) => pr.port.onmessage({ data: m });
+        to({ type: 'params', values }); to({ type: 'eRef', value: eR });
+        if (oct !== null) { to({ type: 'choirMix', value: 0.5 }); to({ type: 'choirOctave', value: oct }); to({ type: 'choir', on: true }); }
+        to({ type: 'noteOn', note, velocity: 0.8, time: 0 });
+        const l = new Float32Array(Q), r = new Float32Array(Q);
+        const N = Math.round(2 * SR / Q);
+        let worst = 0, total = 0;
+        for (let q = 0; q < N; ++q) {
+          globalThis.currentFrame = q * Q;
+          const a = process.hrtime.bigint();
+          pr.process([], [[l, r]]);
+          const us = Number(process.hrtime.bigint() - a) / 1e3;
+          if (q >= 50) { total += us; worst = Math.max(worst, us); }  // after warm-up
+        }
+        return { mean: total / (N - 50), worst };
+      };
+      const budget = (Q / SR) * 1e6;
+      for (const [name, values] of [['Harmonic (Probe)', packParams(DEFAULTS)], ['Barrier box (Scan, the page opens on it)', packParams(START)]]) {
+        const cells = [];
+        let off57 = 0, p1at57 = 0;
+        for (const note of [57, 81]) {
+          for (const oct of [null, 0, -1, 1, 2]) {
+            const c = await cost(values, note, oct);
+            if (note === 57 && oct === null) off57 = c.mean;
+            if (note === 57 && oct === 1) p1at57 = c.mean;
+            cells.push(`${note === 57 ? 'A3' : 'A5'} ${oct === null ? 'off' : oct === 0 ? 'uni' : (oct > 0 ? '+' : '') + oct} ${c.mean.toFixed(0)}/${c.worst.toFixed(0)}`);
+          }
+        }
+        console.log(`${name}: us per quantum mean/worst (budget ${budget.toFixed(0)}): ${cells.join(', ')}`);
+        check(p1at57 < 3.5 * off57, `${name}: the choir an octave up costs ${(p1at57 / off57).toFixed(2)}x the note alone at A3`);
+      }
+    }
   }
 
   // ---- the player posts the timeline with the notes: same t0, same pass offsets

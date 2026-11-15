@@ -18,6 +18,7 @@ import { helpFor } from './help.js';
 import { Landscape } from './landscape.js';
 import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
 import { NoteHighway } from './highway.js';
+import { encodeScene, decodeScene, applyScene, onSceneChange } from './scene-settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -217,7 +218,9 @@ let linkTimer = null;
 // The page's own address with the settings' fragment; no fragment at all for the
 // opening settings (START, no transposition), so Reset leaves a clean address.
 function linkUrl() {
-  const frag = encodeLink(params, transpose);
+  const q = new URLSearchParams(encodeLink(params, transpose));
+  for (const [k, v] of encodeScene(highway.settings)) q.set(k, v);  // the scene's look, what differs from its defaults
+  const frag = q.toString();
   return frag === `v=${LINK_VERSION}` ? location.pathname + location.search : '#' + frag;
 }
 function scheduleLinkUpdate() {
@@ -249,6 +252,7 @@ async function copyLink() {
 }
 
 function loadFromLink() {
+  applyScene(decodeScene(location.hash));  // only when the link carries scene settings
   const p = decodeParams(location.hash);
   if (!p) return false;
   params = p;
@@ -296,6 +300,7 @@ function setParam(key, value, { fromSlider = false } = {}) {
 
 function paramsChanged() {
   scheduleLinkUpdate();
+  highway.setEnvelope(params);  // the note marks take the envelope's shape
   post({ type: 'params', values: packParams(params) });
   analysis.update(params);
   plotDirty = true;
@@ -333,9 +338,14 @@ async function startAudio() {
     node.onprocessorerror = () => setStatus('audio processor error (see console)', true);
     masterGain = new GainNode(ctx, { gain: volume });
     node.connect(masterGain).connect(ctx.destination);
+    // the spectrum on the lanes and the trees' heights, before the volume; the scene does
+    // without it where there is no AnalyserNode
+    try { highway.setAnalyser(node); } catch (err) { console.warn('no spectrum for the scene:', err); }
     node.port.postMessage({ type: 'params', values: packParams(params) });
     node.port.postMessage({ type: 'eRef', value: eRef });
     sendVowel();
+    sendChoirMix();
+    sendChoirOctave();
     sendChoir();
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
@@ -534,6 +544,7 @@ async function enableMidi() {
   attach();
 }
 
+const BEND_RANGE = 2;        // semitones at full pitch-bend, the MIDI default
 const midiHeld = new Map();  // MIDI input id -> Set of notes it holds
 function onMidiMessage(e) {
   const [status, d1 = 0, d2 = 0] = e.data;
@@ -543,32 +554,85 @@ function onMidiMessage(e) {
   if (hi === 0x90 && d2 > 0) { midiHeld.get(port).add(d1); noteOn(d1, d2 / 127, 'midi'); }
   else if (hi === 0x80 || hi === 0x90) { midiHeld.get(port).delete(d1); noteOff(d1, 'midi'); }
   else if (hi === 0xb0 && (d1 === 120 || d1 === 123)) allNotesOff();
+  else if (hi === 0xe0) {  // pitch bend: +-BEND_RANGE semitones, and the camera leans into it
+    const v = Math.max(-1, Math.min(1, (((d2 << 7) | d1) - 8192) / 8192));
+    post({ type: 'bend', semitones: v * BEND_RANGE });
+    highway.setBend(v);
+  }
 }
 
 // ---------------------------------------------------------------- choir
 // The engine's sound through a formant voice (qs::Voice in the worklet). A song with
 // a timeline sings its lyrics; otherwise, and for live playing, it holds the chosen
-// vowel. Off by default (see README); both settings are remembered per browser and
-// are not part of the shareable link.
+// vowel. Mix sets the note against the choir (0 the note alone, 1 the choir alone);
+// Octave is where the choir sings, -1 (bass formants), unison, +1 or +2. Off by
+// default (see README); all four settings are remembered per browser and are not
+// part of the shareable link.
+const CHOIR_MIX_DEFAULT = 0.5;
+const CHOIR_OCTAVES = [[-1, '-1'], [0, 'Unison'], [1, '+1'], [2, '+2']];
+const CHOIR_OCTAVE_DEFAULT = 1;
 let choir = false;
 let vowel = 0;
+let choirMix = CHOIR_MIX_DEFAULT;
+let choirOctave = CHOIR_OCTAVE_DEFAULT;
 try {
   const c = localStorage.getItem('choir');
   if (c === '1' || c === '0') choir = c === '1';
   const v = localStorage.getItem('vowel');
   if (v !== null && /^[0-9]$/.test(v) && +v < VOWELS.length) vowel = +v;
+  const m = localStorage.getItem('choirMix');
+  if (m !== null && m !== '' && Number.isFinite(+m) && +m >= 0 && +m <= 1) choirMix = +m;
+  const o = localStorage.getItem('choirOctave');
+  if (o !== null && CHOIR_OCTAVES.some(([k]) => String(k) === o)) choirOctave = +o;
 } catch { /* no storage */ }
 // sent when the node exists, and again when audio starts
 function sendChoir() { if (node) node.port.postMessage({ type: 'choir', on: choir }); }
 function sendVowel() { if (node) node.port.postMessage({ type: 'voiceVowel', index: vowel }); }
+function sendChoirMix() { if (node) node.port.postMessage({ type: 'choirMix', value: choirMix }); }
+function sendChoirOctave() { if (node) node.port.postMessage({ type: 'choirOctave', value: choirOctave }); }
+// Mix and Octave look disabled while the choir is off, and can still be set
+function showChoirControls() {
+  $('choirMixLabel').classList.toggle('inactive', !choir);
+  $('choirOctaveLabel').classList.toggle('inactive', !choir);
+}
 VOWELS.forEach((name, i) => $('vowel').add(new Option(name, String(i))));
+CHOIR_OCTAVES.forEach(([k, name]) => $('choirOctave').add(new Option(name, String(k))));
 $('vowel').value = String(vowel);
+$('choirMix').value = String(choirMix);
+$('choirOctave').value = String(choirOctave);
 $('choir').checked = choir;
+showChoirControls();
 $('choir').addEventListener('change', () => {
   choir = !!$('choir').checked;
   try { localStorage.setItem('choir', choir ? '1' : '0'); } catch { /* no storage */ }
   sendChoir();
+  showChoirControls();
   $('choir').blur();  // give the keys back to play
+});
+function setChoirMix(v) {
+  if (!(v >= 0 && v <= 1)) return;
+  choirMix = v;
+  sendChoirMix();
+}
+$('choirMix').addEventListener('input', () => setChoirMix(+$('choirMix').value));
+$('choirMix').addEventListener('change', () => {
+  setChoirMix(+$('choirMix').value);
+  try { localStorage.setItem('choirMix', String(choirMix)); } catch { /* no storage */ }
+  $('choirMix').blur();
+});
+$('choirMix').addEventListener('dblclick', () => {  // as every slider: back to the default
+  $('choirMix').value = String(CHOIR_MIX_DEFAULT);
+  setChoirMix(CHOIR_MIX_DEFAULT);
+  try { localStorage.setItem('choirMix', String(choirMix)); } catch { /* no storage */ }
+  $('choirMix').blur();
+});
+$('choirOctave').addEventListener('change', () => {
+  const o = +$('choirOctave').value;
+  if (!CHOIR_OCTAVES.some(([k]) => k === o)) return;
+  choirOctave = o;
+  try { localStorage.setItem('choirOctave', String(choirOctave)); } catch { /* no storage */ }
+  sendChoirOctave();
+  $('choirOctave').blur();
 });
 $('vowel').addEventListener('change', () => {
   const v = +$('vowel').value;
@@ -702,6 +766,19 @@ $('play').addEventListener('click', async () => {
   startSong(+$('song').value);
 });
 
+// Space plays or stops the selected song, wherever the focus is, except while typing
+// into a text field. Captured first and swallowed (keyup too), so a focused button or
+// checkbox is not also pressed by it.
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey || ComputerKeyboard.typingInto(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) $('play').click();
+}, true);
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && !ComputerKeyboard.typingInto(e)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
 // drag and drop a .mid anywhere on the page
 window.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dropping'); });
 window.addEventListener('dragleave', (e) => { if (e.target === document.documentElement || !e.relatedTarget) document.body.classList.remove('dropping'); });
@@ -719,6 +796,8 @@ buildControls();
   const linked = decodeParams(location.hash);
   if (linked) params = linked;
   setTranspose(decodeTranspose(location.hash));
+  applyScene(decodeScene(location.hash));  // a link's scene settings, if it has any; otherwise the viewer's own stay
+  onSceneChange(scheduleLinkUpdate);
 }
 refreshControls();
 window.addEventListener('hashchange', () => { loadFromLink(); });

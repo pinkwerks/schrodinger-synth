@@ -10,11 +10,15 @@
 //   - an unplugged MIDI input releases its notes; the song controls give focus back;
 //   - the song mode (Once / Loop song / Play all) defaults to Play all, is remembered,
 //     and decides what happens at a song's end;
-//   - the Choir toggle (off by default) and Vowel choice are remembered and reach the
-//     worklet; a song posts its choir timeline at its own times, untouched by
+//   - the Choir toggle (off by default), Vowel, Mix (0.5) and Octave (+1) are remembered
+//     and reach the worklet, Mix and Octave dimmed while the choir is off; a song posts its choir timeline at its own times, untouched by
 //     transposition, and Stop sends voiceClear.
 //
+//   A second and third run of this file (SMOKE_STORED) boot with Mix and Octave already in
+//   storage, valid and invalid, and check what the controls and the worklet get.
+//
 //   node web/test/smoke_main.mjs      (run by node_test.mjs)
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,7 +32,9 @@ const check = (c, what) => { console.log(`${c ? 'PASS' : 'FAIL'}  smoke: ${what}
 // ---- a permissive fake element: records listeners, swallows everything else
 const listeners = new Map();  // element -> { type: [fn] }
 function fakeElement(id = '') {
-  const store = { id, value: '', textContent: '', dataset: {}, style: {}, children: [], files: [] };
+  const classes = new Set();
+  const classList = { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c), toggle: (c, on = !classes.has(c)) => { if (on) classes.add(c); else classes.delete(c); return on; } };
+  const store = { id, value: '', textContent: '', dataset: {}, style: {}, children: [], files: [], classList };
   const target = function () {};
   const proxy = new Proxy(target, {
     get(_, prop) {
@@ -155,6 +161,9 @@ Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
   value: { getItem: (k) => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => { stored.set(k, String(v)); } },
 });
+// a run that boots with these already stored: { stored: {key: value}, mix, octave } (what the page should end up with)
+const preStored = process.env.SMOKE_STORED ? JSON.parse(process.env.SMOKE_STORED) : null;
+if (preStored) for (const [k, v] of Object.entries(preStored.stored)) stored.set(k, v);
 // Web MIDI: two inputs
 const midiInputs = new Map([['a', { id: 'a', name: 'Pad A' }], ['b', { id: 'b', name: 'Pad B' }]]);
 let midiAccess = null;
@@ -177,11 +186,26 @@ check(!/error|fail/i.test(document.getElementById('status').textContent), `statu
 check(document.getElementById('groups').children.length === 6, 'six control groups built (LFO 1 and LFO 2 rows)');
 check(document.getElementById('presets').children.length === 4, 'four preset buttons');
 const $ = (id) => document.getElementById(id);
+if (preStored) {
+  const { mix, octave } = preStored;
+  check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave),
+    `stored ${JSON.stringify(preStored.stored)}: the controls open on Mix ${$('choirMix').value} and Octave ${$('choirOctave').value} (want ${mix}, ${octave})`);
+  await fire($('audio'), 'click');
+  for (let i = 0; i < 50 && !nodePort; ++i) await tick();
+  const sent = nodeMessages.map((x) => x.m);
+  const m = sent.find((x) => x.type === 'choirMix'), o = sent.find((x) => x.type === 'choirOctave');
+  check(m && m.value === mix && o && o.value === octave, `stored ${JSON.stringify(preStored.stored)}: Start audio sends Mix ${m && m.value} and Octave ${o && o.value}`);
+  console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);
+  process.exit(failures === 0 ? 0 : 1);
+}
 check($('modeAll').checked === true && $('modeOnce').checked === false && $('modeLoop').checked === false && !stored.has('songMode'),
   'song mode defaults to Play all');
 
 check($('choir').checked === false && !stored.has('choir') && $('vowel').value === '0' && $('vowel').children.length === 5 &&
   $('vowel').children.map((o) => o.text).join(',') === 'ah,eh,ee,oh,oo', 'Choir defaults to off, Vowel offers ah eh ee oh oo and starts on ah');
+check($('choirMix').value === '0.5' && $('choirOctave').value === '1' && $('choirOctave').children.map((o) => `${o.value}:${o.text}`).join(',') === '-1:-1,0:Unison,1:+1,2:+2' &&
+  !stored.has('choirMix') && !stored.has('choirOctave') && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
+  'Mix defaults to 0.5 and Octave (-1, Unison, +1, +2) to +1, both dimmed while the choir is off');
 
 await fire(document.getElementById('audio'), 'click');
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
@@ -191,8 +215,9 @@ check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m
 check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
   'the engine received the linked settings (barrier box, scan, depth 2.2, LFO 1 synced at x2)');
 check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 31, 'params message is a Float64Array(31)');
-check(types[2] === 'voiceVowel' && nodeMessages[2].m.index === 0 && types[3] === 'choir' && nodeMessages[3].m.on === false,
-  `after params and eRef, the node gets the live vowel and the choir state (${types.slice(2, 4).join(',')})`);
+check(types[2] === 'voiceVowel' && nodeMessages[2].m.index === 0 && types[3] === 'choirMix' && nodeMessages[3].m.value === 0.5 &&
+  types[4] === 'choirOctave' && nodeMessages[4].m.value === 1 && types[5] === 'choir' && nodeMessages[5].m.on === false,
+  `after params and eRef, the node gets the live vowel, the choir's mix (0.5) and octave (+1), then the choir state (${types.slice(2, 6).join(',')})`);
 
 for (const fn of winListeners.keydown || []) fn({ code: 'KeyA', repeat: false, target: {}, preventDefault() {} });
 for (const fn of winListeners.keyup || []) fn({ code: 'KeyA', target: {}, preventDefault() {} });
@@ -285,16 +310,18 @@ check(!!scenery && scenery.version > sceneryVersion && hwImages[0] === scenery.c
   const sn = songNotes(parseMidi(base64ToBytes(SONGS[0].b64)));
   frame(t0 - 0.05);
   const ahead = (now) => { let n = 0; for (let i = 0; i < sn.count; ++i) if (t0 + sn.end[i] > now && t0 + sn.start[i] < now + TRAVEL) n++; return n; };
-  check(ahead(t0 - 0.05) > 3 && bars().length === ahead(t0 - 0.05), `song: before it starts, ${bars().length} peaks are already coming (${ahead(t0 - 0.05)} notes due in ${TRAVEL} s)`);
+  // everything is left behind: a song note appears at its key when it sounds and travels away
+  const behind = (now) => { let n = 0; for (let i = 0; i < sn.count; ++i) if (t0 + sn.start[i] <= now && now - (t0 + sn.end[i]) < TRAVEL) n++; return n; };
+  check(ahead(t0 - 0.05) > 3 && bars().length === 0, `song: before it starts, nothing is on the road yet (${bars().length} peaks; ${ahead(t0 - 0.05)} notes due)`);
   frame(t0 + evOn[0].time);
   check(atKey(evOn[0].note), 'the first song note reaches its key exactly when it sounds');
   audioCtx.currentTime = t0 + 1;
   for (let i = 0; i < 8; ++i) await tick();  // the scheduler runs every 25 ms
   frame(t0 + 1);
-  check(bars().length === ahead(t0 + 1), `1 s in: ${bars().length} peaks on the road for ${ahead(t0 + 1)} notes sounding or due`);
+  check(bars().length === behind(t0 + 1) && behind(t0 + 1) > 0, `1 s in: ${bars().length} peaks on the road for ${behind(t0 + 1)} notes played so far`);
   await fire(document.getElementById('play'), 'click');  // Stop
   frame(t0 + 1.1);
-  check(bars().length === 0, 'Stop clears the song from the road');
+  check(bars().length > 0 && bars().length === behind(t0 + 1.1), `Stop leaves what was played on the road, receding (${bars().length} peaks)`);
 
   // ---- transposition: Key + twice, then Oct - while the note is held
   const sent = () => nodeMessages.map((x) => x.m).filter((m) => m.type === 'noteOn' || m.type === 'noteOff');
@@ -409,10 +436,27 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('choir'), 'change');
   $('vowel').value = '2';
   await fire($('vowel'), 'change');
+  const lit = !$('choirMixLabel').classList.contains('inactive') && !$('choirOctaveLabel').classList.contains('inactive');
+  $('choirMix').value = '0.8';
+  await fire($('choirMix'), 'input');
+  const live = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'choirMix');
+  const unstored = !stored.has('choirMix');
+  await fire($('choirMix'), 'change');
+  $('choirOctave').value = '-1';
+  await fire($('choirOctave'), 'change');
   const sent = nodeMessages.slice(at).map((x) => x.m);
   check(stored.get('choir') === '1' && stored.get('vowel') === '2' && sent.some((m) => m.type === 'choir' && m.on === true) &&
     sent.some((m) => m.type === 'voiceVowel' && m.index === 2) && $('choir').blurs >= 1 && $('vowel').blurs >= 1,
     'Choir on and Vowel ee are remembered, sent to the worklet, and give the keys back');
+  check(lit && live.length === 1 && live[0].value === 0.8 && unstored && stored.get('choirMix') === '0.8' && stored.get('choirOctave') === '-1' &&
+    sent.some((m) => m.type === 'choirOctave' && m.value === -1) && $('choirMix').blurs >= 1 && $('choirOctave').blurs >= 1 &&
+    !/choir|mix/i.test(String(location.hash)),
+    'with the choir on, Mix and Octave are lit; Mix 0.8 is sent while dragging and remembered on release, Octave -1 is remembered and sent, both give the keys back and stay out of the link');
+  await fire($('choirMix'), 'dblclick');
+  check($('choirMix').value === '0.5' && stored.get('choirMix') === '0.5' && nodeMessages.at(-1).m.type === 'choirMix' && nodeMessages.at(-1).m.value === 0.5,
+    'double-clicking Mix resets it to 0.5');
+  $('choirOctave').value = '1';
+  await fire($('choirOctave'), 'change');
   // a song under Key +2 sings the same frames at t0 + t
   await fire($('keyUp'), 'click');
   await fire($('keyUp'), 'click');
@@ -438,7 +482,8 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('transposeReset'), 'click');
   $('choir').checked = false;
   await fire($('choir'), 'change');
-  check(stored.get('choir') === '0', 'Choir off is remembered');
+  check(stored.get('choir') === '0' && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
+    'Choir off is remembered, and Mix and Octave are dimmed again');
 }
 
 // ---- song mode: what happens at the end of a song
@@ -493,6 +538,19 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   check(stored.get('songMode') === 'all' && $('song').value === '1' && $('play').textContent === 'Stop' && next.length > 0 && next.every((m) => m.time >= end + 1.5),
     `Play all: the next song starts after the gap (song ${$('song').value}, ${next.length} notes from ${next.length ? (next[0].time - end).toFixed(2) : '-'} s after the end)`);
   await fire($('play'), 'click');  // Stop
+}
+
+// ---- Mix and Octave read back from storage at load: valid values, then junk (the defaults)
+for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1' }, mix: 0.3, octave: -1 },
+  { stored: { choirMix: '7', choirOctave: 'abc' }, mix: 0.5, octave: 1 },
+  { stored: { choirMix: 'abc', choirOctave: '7' }, mix: 0.5, octave: 1 }]) {
+  let out = '', ok = true;
+  try {
+    out = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, SMOKE_STORED: JSON.stringify(pre) }, stdio: 'pipe', timeout: 60000 }).toString();
+  } catch (e) { out = String(e.stdout || e.message); ok = false; }
+  const lines = out.split('\n').filter((l) => /^(PASS|FAIL) {2}smoke: stored/.test(l));
+  for (const l of lines) console.log(l);
+  check(ok && lines.length === 2 && lines.every((l) => l.startsWith('PASS')), `a page loaded with ${JSON.stringify(pre.stored)} stored restores and sends Mix ${pre.mix} and Octave ${pre.octave}`);
 }
 
 console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);

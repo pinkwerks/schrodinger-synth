@@ -1,4 +1,5 @@
-// AudioWorkletProcessor that owns one qs::Engine (qs.wasm) and renders it.
+// AudioWorkletProcessor that owns the qs::Engine (qs.wasm) and renders it, and a
+// second engine that sings the choir an octave away.
 //
 // Self-contained on purpose: no imports, no fetch, no timers. The main thread posts
 // the wasm bytes in processorOptions.wasmBytes; the module is instantiated here.
@@ -12,6 +13,8 @@
 //   { type: 'cancel', source }                      drop queued events from source
 //   { type: 'recycle', buffer }                     return a snapshot buffer
 //   { type: 'choir', on }                           the formant voice on or off
+//   { type: 'choirMix', value }                     0 the note alone .. 1 the choir alone
+//   { type: 'choirOctave', value }                  -1, 0 (unison), 1 or 2 octaves from the note
 //   { type: 'voiceVowel', index | frame }           the live vowel: 0..4 (ah eh ee oh oo)
 //                                                   or 13 floats (src/qs_wasm.cpp)
 //   { type: 'voiceFrames', times, frames, hold?, start? }
@@ -40,8 +43,9 @@
 //   { type: 'snapshot', buffer: Float32Array, count }   at most ~60 per second, transferred
 //   { type: 'error', message }
 //
-// The choir (qs::Voice, owned by the engine handle) shapes each quantum in place right
-// after the engine has rendered it. A voice frame for time T lands on sample
+// The choir (qs::Voice, owned by the engine handle) shapes a copy of each quantum right
+// after the engine has rendered it, and that is mixed with the note (see Mix below).
+// A voice frame for time T lands on sample
 // round(T * sampleRate) of the worklet's clock (currentFrame). The voice counts only
 // the samples it processes, so the worklet keeps its own copy of the scheduled frames
 // (absolute frames, a fixed ring) and the last one reached. Turning the choir on
@@ -68,6 +72,38 @@
 // The aspiration and frication noise does not pass through the engine's sound, so it is
 // scaled by Gain (relative to its default 0.5, at most 1) where frames enter the voice.
 //
+// Octave. In unison the voice shapes a copy of the engine's output. At -1, +1 or +2 it
+// shapes a second engine (h2: same params, and the eRef the held note latched) that plays
+// every note at freq * 2^octave: each qs_note_on, qs_set_pitch and qs_note_off is mirrored
+// to it on the same sample, and the quantum is split at the same frames. Snapshots come
+// from the first engine only. h2 runs only while the choir sounds at an octave other than
+// unison and the mix is above 0; it starts on the held note, if any (its own attack), and
+// with no note held it stays silent until the next note starts (it has no reset, so what
+// it held before is not replayed). A change of octave while the choir sounds fades the
+// choir's part out over one quantum and back in over the next, with a fresh voice; the
+// note keeps its mix gain through both. At -1 the formants F1..F4 are scaled by BASS_F
+// and B1..B4 by BASS_B where frames enter the voice (the copy keeps the frames as
+// scheduled), so the octave can change mid-song; the noise band is not.
+//
+// Step budget. On the Probe mapping both engines' solver steps per sample stay within
+// STEP_BUDGET, what the dearest single note costs: where the wanted octave would pass it,
+// the choir sings the nearest octave towards unison that fits (unison costs nothing). A
+// legato note can move it towards unison at the next quantum (the second engine falls
+// silent on the note's first sample), as can steps taken past the bound; only a note from
+// idle, or a new octave, moves it back. Scan presets are not limited.
+//
+// Mix m: equal power on loudness-matched parts. Slow followers (BAL_TAU) of the note's and
+// the choir's mean squares give bal, their level ratio within BAL_MAX either way (both start
+// from the note's first level, so bal starts at 1 and moves at the followers' pace); the
+// note goes out at cos(m pi / 2) * bal^-m and the choir at sin(m pi / 2) * bal^(1 - m),
+// so at 0.5 both sit at the geometric mean of their levels, and the gains are exactly
+// (1, 0) at 0 and (0, 1) at 1. Both are tanh outputs (|x| < 1), so the sum is bounded by
+// the gain sum B. It goes through a soft knee: unchanged up to k = max(KNEE_MIN,
+// (3 - B) / 2), above that k + (1 - k) tanh((|s| - k) / (1 - k)), which stays under 1 and
+// is the identity for B <= 1. So mix 0 is the note alone and mix 1 the choir alone, bit
+// for bit, and in between nothing reaches the output's clip. A change of the gains ramps
+// across one quantum. The worklet starts at mix 1, unison (the page sends its own defaults).
+
 // Params and eRef are applied at the start of every quantum, before its events,
 // as the plugin's processBlock does. Note handling is monophonic, last-note
 // priority, as SchrodingerAudioProcessor::handleMidi (which has no minimum gate).
@@ -86,6 +122,14 @@ const VOICE_GLIDE = 0.02; // seconds: glide to a new live vowel, or to the muted
 const VOICE_LEAD = 0.005; // seconds: a pass's held shape glides to its first frame this early
 const GAIN_INDEX = 21;    // gain in the packed params (src/qs_wasm.cpp)
 const GAIN_DEFAULT = 0.5; // the noise is at full level from this gain up
+const BASS_F = 0.8;       // formant scale at octave -1 (women's frames to about a bass)
+const BASS_B = 0.9;       // bandwidth scale at octave -1
+const STEP_BUDGET = 6;    // Probe solver steps per sample, both engines together: the dearest single note (qs::kMaxSubsteps)
+const MAPPING_INDEX = 1;  // mapping in the packed params (0 Probe, 1 Scan)
+const BAL_TAU = 0.4;      // seconds: the level followers behind the mix's loudness match
+const BAL_MAX = 8;        // the match scales the level ratio by at most this either way (18 dB)
+const BAL_FLOOR = 1e-8;   // a quantum quieter than this mean square (-80 dB) leaves the followers alone
+const KNEE_MIN = 0.5;     // the soft knee never starts lower
 
 function midiToHz(note) {
   return 440 * Math.pow(2, (note - 69) / 12);
@@ -100,6 +144,7 @@ class QsProcessor extends AudioWorkletProcessor {
     this.paramsDirty = false;
     this.eRef = 0;
     this.held = [];
+    this.bendMul = 1;           // pitch bend: every note's frequency times this
     this.pool = [];
     this.inFlight = 0;
     this.samplesPerSnapshot = Math.max(1, Math.ceil(sampleRate / 60));
@@ -129,8 +174,21 @@ class QsProcessor extends AudioWorkletProcessor {
     this.liveF = new Float32Array(VOICE_FIELDS);   // the live vowel
     this.liveIndex = 0;         // vowel index to load at init (-1: liveF is a custom frame)
     this.curF = new Float32Array(VOICE_FIELDS);    // scratch
-    this.dryL = new Float32Array(MAX_BLOCK);
-    this.dryR = new Float32Array(MAX_BLOCK);
+    // mix and octave
+    this.mix = 1;               // wanted: 0 the note alone .. 1 the choir alone
+    this.gD = 1; this.gW = 0;   // note and choir gains at the end of the last quantum
+    this.octave = 0;            // wanted
+    this.octUsed = 0;           // the running voice's octave (changes with a fresh voice)
+    this.octCap = 0;            // the octave the step budget allows for the wanted one
+    this.capFor = 0;            // the wanted octave octCap was found for
+    this.refadeAt = -1;         // frame of the fade in that follows an octave change's fade out
+    this.pN = 0; this.pC = 0;   // slow mean squares of the note and the choir (0: none yet)
+    this.bal = 1;               // the note's level over the choir's, clamped to BAL_MAX either way
+    this.eNote = 0;             // the eRef the first engine latched for its note (0: its classical estimate)
+    this.h2Run = false;         // the second engine is driven this quantum
+    this.h2Note = false;        // it holds a note started since it was driven
+    this.h2Mul = 1;             // its pitch factor
+    this.noteVel = 0;           // velocity of the note that started from no key held
     this.nextFrame = 0;         // first frame not yet rendered
     this.port.onmessage = (e) => this.onMessage(e.data);
 
@@ -171,6 +229,13 @@ class QsProcessor extends AudioWorkletProcessor {
     if (x.qs_voice_fields() !== VOICE_FIELDS) throw new Error(`qs.wasm voice frames have ${x.qs_voice_fields()} fields, worklet.js ${VOICE_FIELDS}`);
     this.fPtr = x.qs_malloc(4 * VOICE_FIELDS);
     this.heapF = new Float32Array(x.memory.buffer, this.fPtr, VOICE_FIELDS);
+    // the choir's own sound: a copy of the engine's (unison), or the second engine's
+    this.h2 = x.qs_create(GRID_POINTS);
+    x.qs_prepare(this.h2, sampleRate, MAX_BLOCK);
+    this.wlPtr = x.qs_malloc(4 * MAX_BLOCK);
+    this.wrPtr = x.qs_malloc(4 * MAX_BLOCK);
+    this.heapWL = new Float32Array(x.memory.buffer, this.wlPtr, MAX_BLOCK);
+    this.heapWR = new Float32Array(x.memory.buffer, this.wrPtr, MAX_BLOCK);
     if (this.liveIndex >= 0) this.loadVowel(this.liveIndex);
     if (this.anchorT < 0) this.anchorF.set(this.liveF);  // nothing reached yet: the live vowel
     this.nextFrame = Math.max(this.nextFrame, currentFrame);
@@ -199,12 +264,33 @@ class QsProcessor extends AudioWorkletProcessor {
       case 'allNotesOff':
         this.enqueue(m);
         break;
+      case 'bend': {  // pitch bend in semitones, applied at once to the sounding note (and the choir's)
+        const s = +m.semitones;
+        if (!Number.isFinite(s)) break;
+        this.bendMul = Math.pow(2, Math.max(-24, Math.min(24, s)) / 12);
+        if (this.x && this.held.length > 0) {
+          const hz = midiToHz(this.held[this.held.length - 1]) * this.bendMul;
+          this.x.qs_set_pitch(this.h, hz);
+          if (this.h2Run && this.h2Note) this.h2Follow(hz, false);
+        }
+        break;
+      }
       case 'cancel':
         this.queue = this.queue.filter((q) => q.ev.source !== m.source);
         break;
       case 'choir':
         this.choirOn = !!m.on;
         break;
+      case 'choirMix': {
+        const v = +m.value;
+        if (Number.isFinite(v)) this.mix = Math.min(1, Math.max(0, v));
+        break;
+      }
+      case 'choirOctave': {
+        const v = Math.round(+m.value);
+        if (v >= -1 && v <= 2) this.octave = v;
+        break;
+      }
       case 'voiceVowel':
         this.setLiveVowel(m);
         break;
@@ -251,23 +337,65 @@ class QsProcessor extends AudioWorkletProcessor {
       }
       this.removeHeld(ev.note);
       this.held.push(ev.note);
-      const hz = midiToHz(ev.note);
-      if (wasIdle) x.qs_note_on(h, hz, Math.min(1, Math.max(0, +ev.velocity)));
-      else x.qs_set_pitch(h, hz);  // legato
+      const hz = midiToHz(ev.note) * this.bendMul;
+      if (wasIdle) {
+        this.noteVel = Math.min(1, Math.max(0, +ev.velocity));
+        x.qs_note_on(h, hz, this.noteVel);
+        this.eNote = this.eRef > 0 ? this.eRef : 0;  // as Engine::noteOn latches it
+        this.octCap = this.fitOctave(this.octave);   // a note from idle may take the choir back up
+        this.capFor = this.octave;
+      } else x.qs_set_pitch(h, hz);  // legato
+      if (this.h2Run) this.h2Follow(hz, wasIdle || !this.h2Note);  // the choir's engine, on the same sample
     } else if (ev.type === 'noteOff') {
       if (this.held.length === 0) return;
       const wasSounding = this.held[this.held.length - 1] === ev.note;
       const before = this.held.length;
       this.removeHeld(ev.note);
       if (this.held.length === before) return;  // not held
-      if (this.held.length === 0) x.qs_note_off(h);
-      else if (wasSounding) x.qs_set_pitch(h, midiToHz(this.held[this.held.length - 1]));
+      const two = this.h2Run && this.h2Note;
+      if (this.held.length === 0) {
+        x.qs_note_off(h);
+        if (two) x.qs_note_off(this.h2);
+      } else if (wasSounding) {
+        const hz = midiToHz(this.held[this.held.length - 1]) * this.bendMul;
+        x.qs_set_pitch(h, hz);
+        if (two) this.h2Follow(hz, false);
+      }
     } else if (ev.type === 'allNotesOff') {
       if (this.held.length > 0) {
         this.held.length = 0;
         x.qs_note_off(h);
+        if (this.h2Run && this.h2Note) x.qs_note_off(this.h2);
       }
     }
+  }
+
+  // The second engine follows the first's note-on (`start`) or pitch change at hz, if the
+  // two still fit the step budget at the octave in use. If they do not, it falls silent
+  // here (on the note's first sample) and the next quantum moves the choir towards unison.
+  h2Follow(hz, start) {
+    const x = this.x;
+    if (!this.stepsFit(this.octUsed)) { this.h2Note = false; return; }
+    if (start) { x.qs_note_on(this.h2, hz * this.h2Mul, this.noteVel); this.h2Note = true; }
+    else x.qs_set_pitch(this.h2, hz * this.h2Mul);
+  }
+
+  // Both engines' Probe solver steps per sample fit STEP_BUDGET with the choir at octave o.
+  // The steps grow with the pitch (ceil of a constant times freq, the same constant for
+  // both: same params, same eRef), so the second engine's are at most ceil(s1 * 2^o).
+  // Scan steps once per hop and costs about the same at any octave.
+  stepsFit(o) {
+    if (o === 0 || !this.probe()) return true;
+    const s1 = this.x.qs_substeps(this.h);
+    return s1 + Math.min(6, Math.ceil(s1 * Math.pow(2, o))) <= STEP_BUDGET;
+  }
+
+  probe() { return !this.params || Math.round(this.params[MAPPING_INDEX]) === 0; }
+
+  // The octave nearest o, towards unison, that fits.
+  fitOctave(o) {
+    while (o !== 0 && !this.stepsFit(o)) o -= Math.sign(o);
+    return o;
   }
 
   // ---- choir
@@ -373,9 +501,18 @@ class QsProcessor extends AudioWorkletProcessor {
 
   scheduleWasm(frame, src, off) {
     for (let k = 0; k < VOICE_FIELDS; ++k) this.heapF[k] = src[off + k];
-    this.heapF[9] *= this.noiseScale;
-    this.heapF[10] *= this.noiseScale;
+    this.toVoice(this.heapF);
     this.x.qs_voice_schedule(this.h, Math.max(0, frame - this.voiceBase), this.fPtr);
+  }
+
+  // A frame of the copy as the voice gets it: the noise follows Gain, and at octave -1
+  // the formants are a bass's.
+  toVoice(f) {
+    f[9] *= this.noiseScale;
+    f[10] *= this.noiseScale;
+    if (this.octUsed === -1) {
+      for (let k = 0; k < 4; ++k) { f[k] *= BASS_F; f[4 + k] *= BASS_B; }
+    }
   }
 
   // Frames at or before `frame` have been reached: the last of them is the anchor.
@@ -405,8 +542,7 @@ class QsProcessor extends AudioWorkletProcessor {
   syncVoice(start) {
     const x = this.x, h = this.h;
     this.shapeAt(start, this.heapF);
-    this.heapF[9] *= this.noiseScale;
-    this.heapF[10] *= this.noiseScale;
+    this.toVoice(this.heapF);
     x.qs_voice_set_now(h, this.fPtr);  // also drops what the voice had pending
     for (let i = 0; i < this.vCount; ++i) {
       const slot = (this.vHead + i) % VOICE_CAP;
@@ -426,38 +562,128 @@ class QsProcessor extends AudioWorkletProcessor {
     this.syncVoice(start);
   }
 
-  // Shapes lPtr/rPtr[0..n) of the quantum starting at `start`.
+  // Both engines that feed the output are idle (the second only counts while it holds a note).
+  enginesIdle() {
+    const x = this.x;
+    return x.qs_active(this.h) === 0 && (!this.h2Run || !this.h2Note || x.qs_active(this.h2) === 0);
+  }
+
+  // Start driving the second engine at the start of a quantum, on the held note if any.
+  startH2() {
+    const x = this.x, h2 = this.h2;
+    this.h2Run = true;
+    this.h2Mul = Math.pow(2, this.octUsed);
+    if (this.params) x.qs_set_params(h2, this.pPtr);
+    // the reference the held note latched, so the two stay an exact octave apart even if
+    // eRef has moved since (0: the note is on its classical estimate, and so is this one)
+    x.qs_set_reference_energy(h2, this.eNote);
+    this.h2Note = this.held.length > 0;
+    if (this.h2Note) x.qs_note_on(h2, midiToHz(this.held[this.held.length - 1]) * this.h2Mul, this.noteVel);
+    x.qs_set_reference_energy(h2, this.eRef);  // for the notes that start later (ignored by this one once latched)
+  }
+
+  // The voice shapes the choir's sound in wlPtr/wrPtr[0..n) of the quantum starting at
+  // `start`, and the note in lPtr/rPtr becomes the mix of the two.
   runVoice(start, n) {
     const x = this.x, h = this.h;
+    const L = this.heapL, R = this.heapR, WL = this.heapWL, WR = this.heapWR;
     let fade = 0;  // +1 fade in, -1 fade out, over this quantum
     if (this.choirOn && !this.voiceLive) { this.startVoice(start); fade = 1; }
     else if (this.voiceBase + this.voiceDone !== start) this.startVoice(start);  // the clock jumped: realign
     else if (this.voiceSync) this.syncVoice(start);
-    if (!this.choirOn) fade = -1;
-    if (fade !== 0) for (let i = 0; i < n; ++i) { this.dryL[i] = this.heapL[i]; this.dryR[i] = this.heapR[i]; }
-    x.qs_voice_process(h, this.lPtr, this.rPtr, n);
+    if (!this.choirOn || this.octCap !== this.octUsed) fade = -1;  // off, or a fresh voice at the new octave next
+    // an octave change (the choir stays on) fades only the choir's part, out and then in;
+    // turning the choir on or off crosses between the note alone and the mix
+    const refresh = fade < 0 ? this.choirOn : fade > 0 && start === this.refadeAt;
+    if (this.octUsed === 0) for (let i = 0; i < n; ++i) { WL[i] = L[i]; WR[i] = R[i]; }  // unison: a copy of the note
+    else if (!this.h2Run) for (let i = 0; i < n; ++i) { WL[i] = 0; WR[i] = 0; }   // mix 0: the second engine rests
+    x.qs_voice_process(h, this.wlPtr, this.wrPtr, n);
     this.voiceDone += n;
-    if (fade !== 0) {
-      const L = this.heapL, R = this.heapR, dL = this.dryL, dR = this.dryR;
-      for (let i = 0; i < n; ++i) {
-        const g = fade > 0 ? (i + 1) / n : 1 - (i + 1) / n;  // wet share
-        L[i] = dL[i] + (L[i] - dL[i]) * g;
-        R[i] = dR[i] + (R[i] - dR[i]) * g;
+
+    // the loudness match: slow mean squares of the note and the choir, moved only by
+    // quanta where both sound; bal is the ratio of their levels
+    {
+      let eN = 0, eC = 0;
+      for (let i = 0; i < n; ++i) { eN += L[i] * L[i] + R[i] * R[i]; eC += WL[i] * WL[i] + WR[i] * WR[i]; }
+      eN /= 2 * n; eC /= 2 * n;
+      if (eN > BAL_FLOOR && eC > BAL_FLOOR) {
+        if (this.pN === 0) { this.pN = eN; this.pC = eN; }  // the first: the ratio starts at 1 and moves at the followers' pace
+        else {
+          const a = 1 - Math.exp(-n / (BAL_TAU * sampleRate));
+          this.pN += (eN - this.pN) * a;
+          this.pC += (eC - this.pC) * a;
+        }
+        this.bal = Math.min(BAL_MAX, Math.max(1 / BAL_MAX, Math.sqrt(this.pN / this.pC)));
       }
     }
+
+    // the mix: equal power on loudness-matched parts, note * cos(m pi / 2) * bal^-m and
+    // choir * sin(m pi / 2) * bal^(1 - m), so at 0.5 both sit at the geometric mean of
+    // their levels; exact at both ends; under a soft knee where the gains sum past 1
+    const m = this.mix, r = this.bal;
+    const td = m >= 1 ? 0 : m <= 0 ? 1 : Math.cos(m * Math.PI / 2) * Math.pow(r, -m);
+    const tw = m <= 0 ? 0 : m >= 1 ? 1 : Math.sin(m * Math.PI / 2) * Math.pow(r, 1 - m);
+    const pd = fade > 0 ? td : this.gD, pw = fade > 0 ? tw : this.gW;  // a fade in starts at the mix
+    const ramp = pd !== td || pw !== tw;
+    const knee = Math.max(KNEE_MIN, (3 - Math.max(pd + pw, td + tw)) / 2);
+    const span = 1 - knee;
+    for (let i = 0; i < n; ++i) {
+      const dL = L[i], dR = R[i];
+      let mL, mR;
+      if (refresh) {  // the note keeps its gain, the choir's fades
+        const a = ramp ? (i + 1) / n : 1;
+        const g = fade > 0 ? (i + 1) / n : 1 - (i + 1) / n;
+        const gd = pd + (td - pd) * a, gw = (pw + (tw - pw) * a) * g;
+        mL = gd * dL + gw * WL[i];
+        mR = gd * dR + gw * WR[i];
+        if (knee < 1) {
+          if (mL > knee) mL = knee + span * Math.tanh((mL - knee) / span);
+          else if (mL < -knee) mL = -knee - span * Math.tanh((-mL - knee) / span);
+          if (mR > knee) mR = knee + span * Math.tanh((mR - knee) / span);
+          else if (mR < -knee) mR = -knee - span * Math.tanh((-mR - knee) / span);
+        }
+        L[i] = mL;
+        R[i] = mR;
+        continue;
+      }
+      if (!ramp && td === 0) { mL = WL[i]; mR = WR[i]; }        // the choir alone
+      else if (!ramp && tw === 0) { mL = dL; mR = dR; }         // the note alone
+      else {
+        const a = ramp ? (i + 1) / n : 1;
+        const gd = pd + (td - pd) * a, gw = pw + (tw - pw) * a;
+        mL = gd * dL + gw * WL[i];
+        mR = gd * dR + gw * WR[i];
+        if (knee < 1) {
+          if (mL > knee) mL = knee + span * Math.tanh((mL - knee) / span);
+          else if (mL < -knee) mL = -knee - span * Math.tanh((-mL - knee) / span);
+          if (mR > knee) mR = knee + span * Math.tanh((mR - knee) / span);
+          else if (mR < -knee) mR = -knee - span * Math.tanh((-mR - knee) / span);
+        }
+      }
+      if (fade !== 0) {
+        const g = fade > 0 ? (i + 1) / n : 1 - (i + 1) / n;  // the choir's share
+        L[i] = dL + (mL - dL) * g;
+        R[i] = dR + (mR - dR) * g;
+      } else {
+        L[i] = mL;
+        R[i] = mR;
+      }
+    }
+    this.gD = td;
+    this.gW = tw;
+
     // qs::Voice's double filter state decays into subnormals after a note and stays
     // there (wasm has no flush-to-zero), which triples the idle choir's CPU cost. Once
-    // the engine is idle, nothing is scheduled, the shape makes no noise and the output
-    // has been exactly zero for 1 s, rebuild the voice: its output is already 0, so the
-    // reset is inaudible, and from a zero state with zero input it stays exactly 0.
-    let quiet = fade === 0 && this.vCount === 0 && x.qs_active(h) === 0;
+    // the engines are idle, nothing is scheduled, the shape makes no noise and the
+    // voice's output has been exactly zero for 1 s, rebuild the voice: its output is
+    // already 0, so the reset is inaudible, and from a zero state with zero input it stays exactly 0.
+    let quiet = fade === 0 && this.vCount === 0 && this.enginesIdle();
     if (quiet) {
       this.shapeAt(start + n, this.curF);
       quiet = this.curF[9] === 0 && this.curF[10] === 0 || this.noiseScale === 0;
     }
     if (quiet) {
-      const L = this.heapL, R = this.heapR;
-      for (let i = 0; i < n && quiet; ++i) if (L[i] !== 0 || R[i] !== 0) quiet = false;
+      for (let i = 0; i < n && quiet; ++i) if (WL[i] !== 0 || WR[i] !== 0) quiet = false;
     }
     if (!quiet) { this.voiceQuiet = 0; this.voiceRested = false; }
     else if (!this.voiceRested && (this.voiceQuiet += n) >= sampleRate) {
@@ -467,11 +693,17 @@ class QsProcessor extends AudioWorkletProcessor {
     if (fade < 0) {
       x.qs_voice_enable(h, 0);
       this.voiceLive = false;
+      if (this.choirOn) this.refadeAt = start + n;  // an octave change: the next quantum fades the choir back in
     }
   }
 
   render(from, to) {
-    if (to > from) this.x.qs_process(this.h, this.lPtr + 4 * from, this.rPtr + 4 * from, to - from);
+    if (to <= from) return;
+    const x = this.x;
+    x.qs_process(this.h, this.lPtr + 4 * from, this.rPtr + 4 * from, to - from);
+    if (!this.h2Run) return;
+    if (this.h2Note) x.qs_process(this.h2, this.wlPtr + 4 * from, this.wrPtr + 4 * from, to - from);
+    else for (let i = from; i < to; ++i) { this.heapWL[i] = 0; this.heapWR[i] = 0; }  // no note since it started
   }
 
   process(inputs, outputs) {
@@ -492,6 +724,24 @@ class QsProcessor extends AudioWorkletProcessor {
       x.qs_set_params(h, this.pPtr);
     }
     x.qs_set_reference_energy(h, this.eRef);
+    if (this.eNote === 0 && this.eRef > 0 && x.qs_active(h)) this.eNote = this.eRef;  // a note on the classical estimate takes the first one
+    // the step budget: a new wanted octave is fitted afresh; otherwise the choir only moves
+    // towards unison here (a legato note went up), and back up at a note from idle
+    if (this.octave !== this.capFor) { this.capFor = this.octave; this.octCap = this.fitOctave(this.octave); }
+    else if (!this.stepsFit(this.octCap)) this.octCap = this.fitOctave(this.octCap);
+    else if (this.h2Run && this.h2Note && this.octCap === this.octUsed && this.octCap !== 0 && this.probe() &&
+             x.qs_substeps(h) + x.qs_substeps(this.h2) > STEP_BUDGET) {
+      this.octCap = this.fitOctave(this.octCap - Math.sign(this.octCap));  // the steps taken, should they pass the bound
+    }
+    // the choir's engine: driven while the voice sounds at an octave other than unison and the mix lets it be heard
+    if (this.choirOn && !this.voiceLive) this.octUsed = this.octCap;  // a fresh voice starts in this quantum
+    const twoEngines = (this.choirOn || this.voiceLive) && this.octUsed !== 0 && (this.mix > 0 || this.gW !== 0);
+    if (twoEngines && !this.h2Run) this.startH2();
+    else if (!twoEngines) this.h2Run = false;
+    else {
+      if (this.params) x.qs_set_params(this.h2, this.pPtr);
+      x.qs_set_reference_energy(this.h2, this.eRef);
+    }
 
     const start = currentFrame;
     let pos = 0;
@@ -520,8 +770,9 @@ class QsProcessor extends AudioWorkletProcessor {
 
     this.pruneVoice(start);  // the copy stays current with the choir off too
     if (this.choirOn || this.voiceLive) this.runVoice(start, n);
+    if (!this.voiceLive) this.h2Run = false;  // faded out: a later start begins afresh
     this.nextFrame = start + n;
-    if (this.livePending && this.held.length === 0 && x.qs_active(h) === 0) {
+    if (this.livePending && this.held.length === 0 && this.enginesIdle()) {
       this.livePending = false;  // the muted release tail is over
       this.glideToLive();
     }
