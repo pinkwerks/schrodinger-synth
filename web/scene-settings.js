@@ -263,7 +263,10 @@ const CSS = `
 // The button and its panel, after #sceneToggle (or at the end of the header). Returns the
 // live settings object (updated in place), or the stored settings without a panel when
 // there is no page to put it in.
-export function mountSceneSettings(onChange = () => {}) {
+// The settings the 2D road uses (its panel shows only these).
+export const SETTINGS_2D = new Set(['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh', 'snow']);
+export function mountSceneSettings(onChange = () => {}, { renderer = 'gl' } = {}) {
+  const shows = (k) => renderer !== '2d' || SETTINGS_2D.has(k);
   const storage = (() => { try { return window.localStorage; } catch { return null; } })();
   const settings = loadSettings(storage);
   live = { settings, storage, onChange, show: () => {} };
@@ -325,8 +328,9 @@ export function mountSceneSettings(onChange = () => {}) {
     parent.appendChild(label);
     inputs[k] = { input, val };
   };
-  for (const [k, [, lo, hi]] of Object.entries(RANGES)) slider(k, lo, hi, panel);
+  for (const [k, [, lo, hi]] of Object.entries(RANGES)) if (shows(k)) slider(k, lo, hi, panel);
   for (const k of SWITCHES) {
+    if (!shows(k)) continue;
     const label = document.createElement('label');
     label.title = HELP[k];
     const name = document.createElement('span');
@@ -345,10 +349,10 @@ export function mountSceneSettings(onChange = () => {}) {
     sum.textContent = 'Advanced';
     sum.title = 'The numbers that shape the land, the fog and the camera';
     adv.appendChild(sum);
-    for (const [k, [, lo, hi]] of Object.entries(ADVANCED)) slider(k, lo, hi, adv);
-    panel.appendChild(adv);
+    for (const [k, [, lo, hi]] of Object.entries(ADVANCED)) if (shows(k)) slider(k, lo, hi, adv);
+    if (adv.children.length > 1) panel.appendChild(adv);
   }
-  {
+  if (renderer !== '2d') {
     // the mesh's edges over the ground, for looking at how it is built: not remembered
     const label = document.createElement('label');
     label.title = 'Draws the edges of the snow\'s mesh over it, to see how the ground is built (not remembered)';

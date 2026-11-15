@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, markUv, markWorld, markEnds, MARK_Z1, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_W, DEF_H,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -803,6 +803,42 @@ console.log('\n-- the 2D road travels as the WebGL scene does');
   const n3 = distanceRidges(3.0, ring, slotDist, out, far);
   let newest = true; for (let k = 0; k < n3; ++k) if (3 - out[2 * k] >= 0.975) newest &&= out[2 * k + 1] === 0;
   check(n3 > n1 && newest && 3 - out[0] >= -1e-9, 'with no snapshot since, the ground travelled on shows the newest row: the terrain keeps cruising when the engine is idle, no farther back than its oldest row');
+}
+
+console.log('\n-- the review: long sessions, the drain\'s clock, the live forest');
+{
+  // the travel passing a whole period: placed trees and presents keep their depth
+  const tree = new Float32Array(TREE_POOL * 8), gift = new Float32Array(48 * 12);
+  tree[1] = -8187; tree[2] = 1.5;            // a tree 2 deep with the travel at 8189
+  gift[2] = -8186; gift[3] = 0.1;            // a present 3 deep
+  const fake = { travelEpoch: 0, forest: [{ cpu: tree, buf: null }], gifts: [{ cpu: gift, buf: null }], gl: { bindBuffer() {}, bufferSubData() {} }, rebaseTravel: GLScene.prototype.rebaseTravel };
+  const t1 = GLScene.prototype.groundTravel.call(fake, { scroll: 8189 }), d1 = tree[1] + t1, g1 = gift[2] + t1;
+  const t2 = GLScene.prototype.groundTravel.call(fake, { scroll: 8191 }), d2 = tree[1] + t2, g2 = gift[2] + t2;
+  check(near(t1, 8189) && near(t2, 1) && near(d2 - d1, 2) && near(g2 - g1, 2) && fake.travelEpoch === 1, 'when the travel starts over, every tree and present is rebased: each just goes 2 farther as the ground goes 2');
+  let periodic = true;
+  for (const f of DRIFT_W) periodic &&= near((f * SCROLL_PERIOD) / (2 * Math.PI), Math.round((f * SCROLL_PERIOD) / (2 * Math.PI)), 1e-6);
+  check(periodic, 'the drifts are a whole number of turns over the period: the snow surface does not jump there');
+  let same = true;
+  for (let i = 0; i < 50; ++i) {
+    const seed = [hash01(4 * i), hash01(4 * i + 1), hash01(4 * i + 2), hash01(4 * i + 3)];
+    const a = flakeAt(seed, 3599.9, SNOW_TRAVEL - 0.1, 1.5, 0.9), b = flakeAt(seed, 3599.9 + SNOW_CLOCK, 2 * SNOW_TRAVEL - 0.1, 1.5, 0.9);
+    same &&= (a === null && b === null) || (a && b && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-6);
+  }
+  check(same, 'the snowfall is the same a whole travel and clock period later: no flake jumps at the wraps');
+  // the live window: trees past Tree distance leave it, oldest first
+  const cpu = new Float32Array(TREE_POOL * 8);
+  for (let i = 0; i < 5; ++i) { cpu[i * 8 + 1] = 10 - 3 * i; cpu[i * 8 + 2] = 1.5; }   // depths 10, 7, 4, 1, -2 with no travel
+  const fk = { forest: [{ cpu, count: 5, tail: 0 }], pruneForest: GLScene.prototype.pruneForest };
+  fk.pruneForest(1, 9);   // travel 1: depths 11, 8, 5, 2, -1; Tree distance 9
+  check(fk.forest[0].count === 4 && fk.forest[0].tail === 1 && fk.treeCount === 4, 'only the trees within Tree distance are drawn: the farthest, planted first, leaves the window');
+  // the snowfall's drain on the frame's clock: a Probe engine's sim time races ahead, the snow does not care
+  const me = { glView: { storm: 0, snowCount: 150 }, settings: { snowMin: 150, snowMax: 900 }, drain: new DrainMeter(), drainClock: 0, drainSeen: -1 };
+  let norm = 1, simT = 0;
+  for (let f = 0; f < 240; ++f) {
+    norm -= 0.5 / 60; simT += 900;   // half the probability a second; the engine's clock 54,000 times as fast
+    NoteHighway.prototype.snowfall.call(me, { count: f + 1, norm, snapTime: simT }, 1 / 60);
+  }
+  check(Math.abs(me.glView.storm - 0.5) < 0.02, `Leak snows by the probability lost per second of the frame's clock, whatever the engine's own time does (storm ${me.glView.storm.toFixed(3)})`);
 }
 
 console.log('\n-- the handheld drift: slow and smooth');

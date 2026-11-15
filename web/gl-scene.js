@@ -25,11 +25,12 @@
 //     levels (levelPartials); each lane reads its key's pitch and the position across it
 //     through a lookup texture built from keyLayout(), so a partial shows at its exact pitch,
 //     faintly, flowing away from the keys.
-//   - Left behind: pines planted around the packet's <x> (within its sigma_x, with twins
-//     mirrored across the road), as tall as the sound is loud, leaning with the probability
-//     flow; a sparse background forest no signal plants; and the notes' gifts (a present
-//     for a song's note, a candy cane for a live one, facing the way <p> points). All are
-//     instanced from ring pools and stand on the filtered surface.
+//   - Left behind: pines (ten models at random) planted around the packet's <x> (within its
+//     sigma_x, with twins mirrored across the road) while notes sound, as tall as the sound
+//     is loud, leaning with the probability flow; a background forest no signal plants; and
+//     the notes' presents (seventeen models, papers and sizes at random), thrown from their
+//     note's lane as hard as |<p>| says, tumbling until they land. All are instanced from
+//     ring pools and stand on the filtered surface.
 //   - Snow falls in the scene as point sprites hanging in the air as we pass, as hard as
 //     probability leaks out of the wavefunction (DrainMeter).
 //
@@ -68,7 +69,13 @@ export function gridRow(z) { const g = GRID; return z >= 0 ? Math.log(1 + (z * (
 export function cellX(x) { const g = GRID; x = Math.abs(x); return x <= g.xb ? g.xs : g.xs + (x - g.xb) * (g.xr - 1); }
 export function cellZ(z) { const g = GRID; return z >= 0 ? g.zs + z * (g.zr - 1) : g.zback; }
 const ROWS = 150;                 // rows of the old screen mesh (the probe's "before" footprint)
-const SCROLL_PERIOD = 26 * 315;   // world Z the ground's detail travels before it starts over (91 minutes)
+export const SCROLL_PERIOD = 26 * 315;   // world Z the shaders' travel runs before it starts over (91 minutes at 1x): placed things are rebased then
+// The drifts' rates along the ground, each a whole number of turns over SCROLL_PERIOD, so the
+// drifts are the same after the travel starts over.
+export const DRIFT_W = [1.3, 1.9, 5.0, 0.6].map((f) => (2 * Math.PI * Math.round((f * SCROLL_PERIOD) / (2 * Math.PI))) / SCROLL_PERIOD);
+// The snowfall's: its travel repeats every SNOW_TRAVEL (each flake's rate a whole number of
+// its turns over it) and its clock every SNOW_CLOCK s (rates quantised the same way).
+export const SNOW_TRAVEL = 1024, SNOW_CLOCK = 3600;
 export const MOON_RADIUS = 0.022;  // radians
 export const MOON_WRAP = 0.35;     // how far the moonlight wraps round the snow
 // The moon's share of light on snow facing N ([x, y, z]) with the light towards L: wrapped
@@ -532,13 +539,17 @@ export function snowCount(level, min = SNOW_FLURRY, max = SNOW_FULL) { return Ma
 // A flake's world position (true lengths: X, height above the snow, depth) at clock t with
 // the ground travelled dist, as the snow shader places it with the eye at eye above the snow;
 // null when that copy is below the snow. seed: its 4 numbers (aSeed).
-export function flakeAt(seed, t, dist, eye) {
+export function flakeAt(seed, t, dist, eye, halfW = 0.6) {
   const fr = (x) => x - Math.floor(x);
-  const z = fr(seed[2] + (dist / 16) * (0.97 + 0.06 * seed[3]));
-  const X = (seed[0] * 2 - 1) * 3.2 + 0.06 * Math.sin(t * (0.5 + seed[3]) + seed[2] * 40);
-  let yw = SNOW_TILE * fr(seed[1] - (t * (0.025 + 0.03 * seed[3]) * 2.5) / SNOW_TILE);
+  const rz = (62 + Math.floor(seed[3] * 4.999)) / 64;
+  const rf = Math.floor(((0.025 + 0.03 * seed[3]) * 2.5 / SNOW_TILE) * SNOW_CLOCK + 0.5) / SNOW_CLOCK;
+  const rw = (2 * Math.PI * Math.floor(((0.5 + seed[3]) * SNOW_CLOCK) / (2 * Math.PI) + 0.5)) / SNOW_CLOCK;
+  t %= SNOW_CLOCK; dist %= SNOW_TRAVEL;
+  const z = fr(seed[2] + (dist / 16) * rz), Z = 0.25 + 16 * z;
+  const X = (seed[0] * 2 - 1) * (0.6 + Z * halfW) + 0.06 * Math.sin(t * rw + seed[2] * 40);
+  let yw = SNOW_TILE * fr(seed[1] - t * rf);
   yw += SNOW_TILE * Math.floor((eye - yw) / SNOW_TILE + 0.5);
-  return yw < -0.05 ? null : [X, yw, 0.25 + 16 * z];
+  return yw < -0.05 ? null : [X, yw, Z];
 }
 
 // ---------------------------------------------------------------- the forest (pure)
@@ -655,7 +666,9 @@ export function giftPos(L, V, t, out = [0, 0, 0]) {
 // Where a present leaves from, in the eye's frame (true lengths: x, height above the snow,
 // depth): the eye (eye above the snow) a little below and to its note's side (u across the
 // keyboard), just in front so it is in view at once: we ride the sleigh and toss it off.
-export function presentLaunch(u, eye) { return [presentLaunchX(u, 0.35), eye - 0.15, 0.35]; }
+// Where a present leaves from (true lengths: X, height above the snow, depth): the snow at
+// the near edge (the eye's height out, ahead) under its note's lane (laneX there), just above it.
+export function presentLaunch(laneX, eye) { return [laneX, 0.03, eye]; }
 export function presentLaunchX(u, halfWidth) { return (2 * Math.min(1, Math.max(0, u)) - 1) * 1.1 * halfWidth; }
 // How fast a present is thrown (true lengths per second): the packet's momentum |<p>| at
 // that moment over a typical one, pRef, from min (a still packet: dropped close by) to max (a
@@ -802,6 +815,7 @@ uniform sampler2D uDeform;
 // depends on where it is, never on the camera. One grid, so no seams between levels.
 const float GX_S = ${GRID.xs.toFixed(4)}, GX_B = ${GRID.xb.toFixed(4)}, GX_R = ${GRID.xr.toFixed(4)}, GX_N0 = ${GRID.xn0.toFixed(1)};
 const float GZ_S = ${GRID.zs.toFixed(4)}, GZ_R = ${GRID.zr.toFixed(4)}, GZ_BACK = ${GRID.zback.toFixed(4)};
+const float GZ_NBACK = ${GRID.nBack.toFixed(1)}, GZ_ROWS = ${(GRID.nBack + GRID.nz + 1).toFixed(1)};
 float gridX(float i) { float a = abs(i); return sign(i) * (a <= GX_N0 ? a * GX_S : GX_B + GX_S * (pow(GX_R, a - GX_N0) - 1.0) / (GX_R - 1.0)); }
 float gridZ(float j) { return j >= 0.0 ? GZ_S * (pow(GZ_R, j) - 1.0) / (GZ_R - 1.0) : j * GZ_BACK; }
 float gridRow(float z) { return z >= 0.0 ? log(1.0 + z * (GZ_R - 1.0) / GZ_S) / log(GZ_R) : z / GZ_BACK; }
@@ -811,6 +825,8 @@ float cellZ(float z) { return z >= 0.0 ? GZ_S + z * (GZ_R - 1.0) : GZ_BACK; }
 float footX(float x, float z) { return max(cellX(x), 1.5 * max(z, 0.05) / uCam.x); }
 float footZ(float z) { return max(cellZ(z), 1.5 * max(z, 0.05) / uCam.x); }
 uniform vec4 uProbe;   // 1: the old screen-anchored footprint (the probe's "before"), 0, 0, 0
+uniform vec4 uBandOn;  // 1: the band's level comes from uBand (this frame's band pass), 0: worked out here
+uniform sampler2D uBand;
 // the old screen mesh's row spacing at view depth Z (kept for the probe's comparison)
 float screenRowDepth(float Z) { return Z * Z * abs(uCam.z - uCam.y) / uCam.w; }
 vec4 ridgeAt(float X, float Z, float dx, float dz) {
@@ -852,6 +868,11 @@ bool inside(vec2 uv) { return uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1
 // 1 inside the marks' texture, falling smoothly to 0 over its border texels
 float border(vec2 uv) { return smoothstep(0.0, 0.02, uv.x) * (1.0 - smoothstep(0.98, 1.0, uv.x)) * smoothstep(0.0, 0.02, uv.y); }
 float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def);
+// The land's own level under the road's band at view depth Z (|psi|^2, averaged across the band).
+float bandLevel(float Z) {
+  float c = uRoad.x + 0.5 * uRoad.y, Zt = Z / uLook2.y;
+  return ridgeAt(c * uLook2.y, Z, uRoad.y * uLook2.y, footZ(Zt) * uLook2.y).x;
+}
 // The snow's height at a ground point (true X, Z) as the mesh reads it there (its patch),
 // in the view's units.
 float groundTrue(float Xt, float Zt, out vec4 psi, out vec4 def) {
@@ -874,9 +895,10 @@ float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def)
   float c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y, ax = abs(X / uLook2.y - c);
   // the land's own level under the band, averaged across it: the band follows it (over
   // hills and dips), so the road never runs in a cut
-  vec4 lvl = ridgeAt(c * uLook2.y, Z, max(dx, uRoad.y * uLook2.y), dz);
+  // (it depends on the depth alone: one value per mesh row a frame, from the band pass)
+  float lvlX = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Z / uLook2.y) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : bandLevel(Z);
   float land = psi.x * uRidgeB.y;   // |psi|^2 alone shapes the land (V is its surface)
-  float bandLand = lvl.x * uRidgeB.y;
+  float bandLand = lvlX * uRidgeB.y;
   // within the band the land smooths towards that level (Band flattening), so the marks show
   float m = uRoad.z * (1.0 - smoothstep(0.6 * hw, hw + 0.5, ax));
   float h = mix(land, bandLand, m * uLook.x) - uLook2.w;   // and less the camera's rise over the land at the keys
@@ -896,8 +918,8 @@ float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def)
   float w = Z / uLook2.y - uMove.x, Xt = X / uLook2.y;   // where on the ground, in true lengths
   // (each faded where the patch spans a fifth of its wavelength, in true lengths)
   float dzt = dz / uLook2.y, dxt = dx / uLook2.y;
-  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * 1.3) * sin(Xt * 0.7 - w * 1.9 + 1.0);
-  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * 5.0 + 1.5 * sin(Xt * 1.7 - w * 0.6));
+  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * ${DRIFT_W[0].toFixed(9)}) * sin(Xt * 0.7 - w * ${DRIFT_W[1].toFixed(9)} + 1.0);
+  h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * ${DRIFT_W[2].toFixed(9)} + 1.5 * sin(Xt * 1.7 - w * ${DRIFT_W[3].toFixed(9)}));
   vec2 uv = deformUv(X, Z);
   vec2 mr = markRate(X / uLook2.y, Z / uLook2.y), dg = ON_FILTER * vec2(dx, dz) / uLook2.y * mr;
   def = inside(uv) ? textureGrad(uDeform, uv, vec2(dg.x, 0.0), vec2(0.0, dg.y)) * ON_DEFORM * (1.0 - smoothstep(0.88, 1.0, uv.y)) * border(uv) : vec4(0.0);
@@ -1048,6 +1070,8 @@ layout(location = 2) in vec4 aTree;   // world X, ground depth planted at (its Z
 layout(location = 4) in float aPart; // 0 needles, 1 bare wood (tree-models.js)
 layout(location = 3) in vec4 aLean;   // lean (radians, towards +X: the probability flow where it was planted), 1 for a background tree, 0, 0
 uniform vec4 uTree;    // the quietest tree's height and the tallest (true lengths), Tree variety, Tree distance (true)
+uniform vec4 uSeatRow; // this model's row in the seat texture, 1 if it is there, the first slot of this run, 0
+uniform sampler2D uSeat;
 out vec3 vCol;
 out vec3 vFogC;
 out float vFog;
@@ -1058,18 +1082,26 @@ void main() {
   // the frame's edges, the near plane clipping the rest), or gone into the fog
   float lv = clamp(aTree.z - 1.0, 0.0, 1.0); lv = lv * lv * (3.0 - 2.0 * lv);   // treeHeight: smoothstep, then log
   float H = exp(mix(log(uTree.x), log(uTree.y), lv)) * (0.85 + 0.3 * aTree.w) * uLook2.y;
+  // the lanes in front of the keys stay clear at any eye height: a tree whose foot is in the
+  // lanes' band (view X, which grows with the eye) near the keys sinks into the snow
+  {
+    float xv = aTree.x * uLook2.y, zv = (aTree.y + uMove.x) * uLook2.y, c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y * 1.15;
+    H *= 1.0 - (1.0 - smoothstep(hw, hw + 0.25, abs(xv - c))) * (1.0 - smoothstep(1.5, 2.5, zv));
+  }
   // kept out to Tree distance, and drawn only while more than a pixel and a half tall
   // (smaller, they have faded into the fog already: see vFog)
   if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float X = aTree.x * uLook2.y;
-  float id = float(gl_InstanceID);
+  int slot = (int(uSeatRow.z) + gl_InstanceID) % ${TREE_POOL};   // its pool slot: what it is keeps with it
+  float id = float(slot);
   // no two alike (Tree variety): its width, its taper, and its up a few degrees off true
   float var = uTree.z;
   float wide = 1.0 + 0.3 * var * (hash12(vec2(id, 3.7)) - 0.5), shade = hash12(vec2(id, 11.3));
   float taper = 1.0 + 0.3 * var * (hash12(vec2(id, 13.1)) - 0.5) * (aPos.y - 0.5);
   float tip = 0.07 * var * hash12(vec2(id, 17.3)), dir = 6.2831853 * hash12(vec2(id, 19.9));
   vec4 psi, def;
-  float g = seatAt(X, Z);   // the snow as the mesh draws it there
+  // the snow as the mesh draws it there: from this frame's seat pass, or worked out here
+  float g = uSeatRow.y > 0.5 ? texelFetch(uSeat, ivec2(slot, int(uSeatRow.x)), 0).r : seatAt(X, Z);
   // leaning like a tree in a wind blowing where the particle flowed, about its foot
   float cl = cos(aLean.x), sl = sin(aLean.x);
   vec3 lp = vec3(aPos.x * wide * taper * cl + aPos.y * sl, -aPos.x * wide * taper * sl + aPos.y * cl, aPos.z * wide * taper);
@@ -1124,6 +1156,7 @@ void main() {
   float Z = (g.z + uMove.x) * uLook2.y;   // thrown in true lengths, seen from the eye
   if (aGift.w <= 0.0 || trueZ(Z) > ${TREE_FOG[1].toFixed(1)} || (resting && Z < 0.3)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float S = aGift.w * uLook2.y * uGift.z * uGift.w * (0.85 + 0.3 * hash12(vec2(id, 8.9)));
+  if (aTime.y > 0.0) S *= smoothstep(0.0, 0.15, uGift.y - aTime.x);   // thrown: it grows in as it leaves the near edge
   // where it rests, it follows the snow as the mesh draws it there
   float gx = g.x * uLook2.y;
   vec3 at = resting ? vec3(gx, seatAt(gx, Z) - 1.0 + aTime.z * S, Z) : vec3(gx, g.y * uLook2.y - 1.0, Z);
@@ -1262,6 +1295,37 @@ out vec4 o;
 void main() { o = vOut; }
 `;
 
+// The trees' seats: one point per live slot of a model's pool, writing the snow's height
+// there (seatAt, as the mesh draws it) into the seat texture's row for that model.
+const SEAT_VS = COMMON + FOG + HEIGHT + `
+layout(location = 2) in vec4 aTree;   // as PINE_VS's
+uniform vec4 uSeatRow; // the model's row, rows, 0, 0
+uniform vec4 uTree;
+out float vSeat;
+void main() {
+  float Z = (aTree.y + uMove.x) * uLook2.y, X = aTree.x * uLook2.y;
+  vSeat = aTree.z > 0.0 && Z > -2.0 && trueZ(Z) <= uTree.w + 1.0 ? seatAt(X, max(Z, 0.02)) : 0.0;
+  gl_Position = vec4((float(gl_VertexID) + 0.5) / ${TREE_POOL.toFixed(1)} * 2.0 - 1.0, (uSeatRow.x + 0.5) / uSeatRow.y * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = 1.0;
+}
+`;
+// The band's level, one point per mesh row (its depth gridZ, behind the eye included).
+const BAND_VS = COMMON + FOG + HEIGHT + `
+out float vSeat;
+void main() {
+  float j = float(gl_VertexID) - GZ_NBACK;
+  vSeat = bandLevel(gridZ(j) * uLook2.y);
+  gl_Position = vec4((float(gl_VertexID) + 0.5) / GZ_ROWS * 2.0 - 1.0, 0.0, 0.0, 1.0);
+  gl_PointSize = 1.0;
+}
+`;
+const SEAT_FS = `#version 300 es
+precision highp float;
+in float vSeat;
+out vec4 o;
+void main() { o = vec4(vSeat, 0.0, 0.0, 1.0); }
+`;
+
 const PINE_FS = `#version 300 es
 precision mediump float;
 in vec3 vCol;
@@ -1370,7 +1434,7 @@ void main() {
   // slope; with the moon ahead their faces are in shadow (silhouettes darker than the sky
   // behind), with a thin bright rim along the ridges nearest the moon; seen through a little
   // haze, the far range lighter than the near hills, never brighter than the sky behind
-  if (ON_MOUNTAINS > 0.0 && uMount.x > 0.0 && d.y > -0.02) {
+  if (ON_MOUNTAINS > 0.0 && uMount.x > 0.0 && d.y > 0.0) {
     float az = atan(d.x, d.z), el = asin(clamp(d.y, -1.0, 1.0)), pa = pxAng;
     vec3 sky = c, L = uLight.xyz;
     vec3 back = normalize(vec3(-d.x, 0.0, -d.z)), side = vec3(cos(az), 0.0, -sin(az));
@@ -1381,15 +1445,18 @@ void main() {
       float cover = 1.0 - smoothstep(e - pa, e + pa, el);
       if (cover <= 0.0) continue;
       float slope = (layer == 0 ? (rangeAt(az + 0.004) - rangeAt(az - 0.004)) : (hillsAt(az + 0.004) - hillsAt(az - 0.004))) / 0.008;
-      vec3 N = normalize(back + vec3(0.0, 0.55, 0.0) - side * clamp(slope * 6.0, -2.0, 2.0));
-      float snowy = smoothstep(0.35, 0.95, el / max(e, 1e-4));
-      vec3 alb = mix(vec3(0.20, 0.22, 0.28), vec3(0.62, 0.68, 0.80), snowy);
-      vec3 m = alb * (vec3(0.025, 0.03, 0.05) + MOON * 0.9 * max(dot(N, L), 0.0));
-      // the rim: snow and ice on the ridge lit from behind, brightest towards the moon
-      float rim = exp(-max(e - el, 0.0) / (1.6 * pa)) * pow(towardMoon, 6.0) * smoothstep(0.0, 0.25, L.y + 0.2);
-      m = min(m, sky);                                                              // never brighter than the sky behind ...
-      m = mix(m, sky, layer == 0 ? 0.35 : 0.18);                                   // ... a little haze, more on the far range
-      m += MOON * 0.55 * rim;                                                       // ... but the rim
+      // the face turns with the skyline's slope near the ridge only, and tips up with depth
+      // below it, so no lit edge runs straight down
+      float below = clamp((e - el) / max(e, 1e-4), 0.0, 1.0), nearRidge = exp(-below / 0.15);
+      vec3 N = normalize(back + vec3(0.0, 0.55 + 0.8 * below, 0.0) - side * clamp(slope * 6.0, -2.0, 2.0) * nearRidge);
+      float lit = smoothstep(-0.1, 0.6, dot(N, L));
+      // relative to the sky behind: always darker (a silhouette), its moonlit faces less so
+      vec3 m = sky * mix(0.42, 0.82, lit) * (layer == 0 ? 1.0 : 0.85);
+      m = mix(m, sky, layer == 0 ? 0.25 : 0.1);                                    // a little haze, more on the far range
+      // the rim: snow and ice on the ridge lit from behind, brightest towards the moon,
+      // faint all along so the ridgeline reads everywhere
+      float rim = exp(-max(e - el, 0.0) / (1.6 * pa)) * max(pow(towardMoon, 6.0), 0.08) * smoothstep(0.0, 0.25, L.y + 0.2);
+      m += MOON * 0.55 * rim;
       c = mix(c, m, cover);
     }
   }
@@ -1400,21 +1467,26 @@ void main() {
 const SNOW_VS = COMMON + `
 layout(location = 0) in vec4 aSeed;   // across, height, depth phase, speed: each 0..1
 uniform vec4 uSnow;    // time (s), backing px per CSS px, alpha, the distance the ground has travelled (world Z)
-uniform vec4 uSnow2;   // flakes falling (eased: those above it fade out), their size's scale, 0, 0
+uniform vec4 uSnow2;   // flakes falling (eased: those above it fade out), their size's scale, the view's half width at depth 1 (true), 0
 out float vA;
 void main() {
   float t = uSnow.x;
   // the flakes hang in the air: as we travel they recede with the ground, a little wind
   // apart; they fall and drift sideways on the clock
-  float z = fract(aSeed.z + uSnow.w / 16.0 * (0.97 + 0.06 * aSeed.w));
+  // (each rate quantised so the travel's and the clock's wraps are no jump: SNOW_TRAVEL, SNOW_CLOCK)
+  float rz = (62.0 + floor(aSeed.w * 4.999)) / 64.0;
+  float rf = floor((0.025 + 0.03 * aSeed.w) * 2.5 / ${SNOW_TILE.toFixed(1)} * ${SNOW_CLOCK.toFixed(1)} + 0.5) / ${SNOW_CLOCK.toFixed(1)};
+  float rw = 6.2831853 * floor((0.5 + aSeed.w) * ${SNOW_CLOCK.toFixed(1)} / 6.2831853 + 0.5) / ${SNOW_CLOCK.toFixed(1)};
+  float z = fract(aSeed.z + uSnow.w / 16.0 * rz);
   // in the world, true lengths: each flake's height above the snow is a field SNOW_TILE tall
   // (repeating upwards), falling on the clock; the air around the eye shows each flake's
   // nearest copy (so moving the eye leaves every flake where it is), none below the snow,
   // and those near the box's top or bottom fade (so the wrap never pops)
   float s = uTilt.w, eye = 1.0 / max(s, 1e-3), tile = ${SNOW_TILE.toFixed(1)};
   float Z = 0.25 + 16.0 * z;
-  float X = (aSeed.x * 2.0 - 1.0) * 3.2 + 0.06 * sin(t * (0.5 + aSeed.w) + aSeed.z * 40.0);
-  float yw = tile * fract(aSeed.y - t * (0.025 + 0.03 * aSeed.w) * 2.5 / tile);   // its height above the snow
+  // across the whole view at its depth, not a corridor down the road
+  float X = (aSeed.x * 2.0 - 1.0) * (0.6 + Z * uSnow2.z) + 0.06 * sin(t * rw + aSeed.z * 40.0);
+  float yw = tile * fract(aSeed.y - t * rf);   // its height above the snow
   yw += tile * floor((eye - yw) / tile + 0.5);          // the copy nearest the eye
   float dy = yw - eye;
   vec4 p = project(vec3(X * s, dy * s, Z * s));
@@ -1564,9 +1636,9 @@ export class GLScene {
     this.gl = gl;
     this.off = off;
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
-    const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
+    const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
-    this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uWire'], off);
+    this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
@@ -1644,7 +1716,7 @@ export class GLScene {
         gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 48, off);
         gl.vertexAttribDivisor(loc, 1);
       }
-      return { vao, buf, verts: model.verts, head: 0, count: 0, model };
+      return { vao, buf, verts: model.verts, head: 0, count: 0, model, cpu: new Float32Array(GIFTS * 12) };
     });
 
     // the forest: a ring pool per tree model, each tree written once, instanced; and each
@@ -1673,8 +1745,37 @@ export class GLScene {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      return { vao, buf, verts: model.verts, edgeCount: edges.length, head: 0, count: 0 };
+      // the same instances as plain vertices, for the seat pass (one point per slot)
+      const seatVao = gl.createVertexArray();
+      gl.bindVertexArray(seatVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 0);
+      gl.bindVertexArray(null);
+      return { vao, buf, seatVao, verts: model.verts, edgeCount: edges.length, head: 0, tail: 0, count: 0, cpu: new Float32Array(TREE_POOL * 8) };
     });
+    // each tree's seat on the snow, computed once a frame per live tree (SEAT_VS) where the
+    // GPU can render to a float texture; per vertex otherwise
+    this.seatOk = !!gl.getExtension('EXT_color_buffer_float');
+    if (this.seatOk) {
+      this.seatTex = texture(gl, TREE_POOL, this.forest.length, gl.R32F, { filter: gl.NEAREST });
+      this.seatFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.seatFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.seatTex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.seatProg = program(gl, SEAT_VS, SEAT_FS, [...U_VIEW, ...U_HEIGHT, 'uSeatRow', 'uTree'], off);
+    }
+    this.travelEpoch = 0;
+    // the band's level per mesh row (R16F, filtered between rows)
+    this.bandReady = false;
+    if (this.seatOk) {
+      this.bandTex = texture(gl, GRID.nBack + GRID.nz + 1, 1, gl.R16F, {});
+      this.bandFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bandFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bandTex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.bandProg = program(gl, BAND_VS, SEAT_FS, [...U_VIEW, ...U_HEIGHT], off);
+    }
 
     // snowflakes: fixed seeds, animated in the vertex shader
     const seeds = new Float32Array(FLAKES * 4);
@@ -1800,7 +1901,9 @@ export class GLScene {
     }
     // the newest row's position, between the two newest rows, so the terrain glides
     // (never past the newest row written: beyond it is the ring's oldest row)
-    this.ridgePos = Math.min(d * ROWS_PER_Z - 0.5, this.rowIdx);
+    // (taken round the ring here, in doubles: the shader reads it through a repeating texture)
+    const pos = Math.min(d * ROWS_PER_Z - 0.5, this.rowIdx);
+    this.ridgePos = ((pos % rows) + rows) % rows;
     return wrote;
   }
 
@@ -1856,8 +1959,9 @@ export class GLScene {
     d[0] = X; d[1] = w; d[2] = 1 + level; d[3] = variation; d[4] = lean; d[5] = background ? 1 : 0;
     gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, slot * 32, d);
+    k.cpu.set(d, slot * 8);
     k.head = (slot + 1) % TREE_POOL;
-    if (k.count < TREE_POOL) { k.count++; this.treeCount++; }
+    if (k.count < TREE_POOL) { k.count++; this.treeCount++; } else k.tail = (k.tail + 1) % TREE_POOL;   // full: the oldest goes
     return slot;
   }
 
@@ -1873,6 +1977,7 @@ export class GLScene {
     d[8] = t0; d[9] = tc; d[10] = rest; d[11] = seed;
     gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, slot * 48, d);
+    k.cpu.set(d, slot * 12);
     k.head = (slot + 1) % GIFTS;
     if (k.count < GIFTS) k.count++;
   }
@@ -1897,7 +2002,58 @@ export class GLScene {
   }
 
   // The ground's travel as the shaders see it (uMove): planting depths are relative to it.
-  groundTravel(v) { return v.scroll % SCROLL_PERIOD; }
+  // When it passes a whole period, every tree and present placed against the old one is
+  // moved by that period (their depths are against the travel), so nothing jumps.
+  groundTravel(v) {
+    const epoch = Math.floor(v.scroll / SCROLL_PERIOD);
+    if (epoch !== this.travelEpoch) this.rebaseTravel((epoch - this.travelEpoch) * SCROLL_PERIOD, epoch);
+    return v.scroll - epoch * SCROLL_PERIOD;
+  }
+  rebaseTravel(shift, epoch) {
+    const gl = this.gl;
+    this.travelEpoch = epoch;
+    for (const k of this.forest) {
+      for (let i = 0; i < TREE_POOL; ++i) if (k.cpu[i * 8 + 2] > 0) k.cpu[i * 8 + 1] += shift;   // the travel dropped by shift: depth = w + travel kept
+      gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.cpu);
+    }
+    for (const k of this.gifts) {
+      for (let i = 0; i < GIFTS; ++i) if (k.cpu[i * 12 + 3] > 0) k.cpu[i * 12 + 2] += shift;
+      gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.cpu);
+    }
+  }
+
+  // Each tree model's live window: past its oldest trees once they are beyond Tree distance
+  // (they were planted in order, the oldest the farthest), so only the living are drawn.
+  pruneForest(travel, far) {
+    let total = 0;
+    for (const k of this.forest) {
+      while (k.count > 0) {
+        const o = k.tail * 8;
+        if (k.cpu[o + 2] > 0 && k.cpu[o + 1] + travel <= far) break;
+        k.tail = (k.tail + 1) % TREE_POOL; k.count--;
+      }
+      total += k.count;
+    }
+    this.treeCount = total;
+  }
+
+  // Draws model k's live trees, in at most two runs (its window may wrap the pool): the
+  // instance data re-pointed at each run's first slot, which the shader is told.
+  drawForest(k, u, mode, verts, wire) {
+    const gl = this.gl;
+    const runs = [[k.tail, Math.min(k.count, TREE_POOL - k.tail)], [0, k.count - Math.min(k.count, TREE_POOL - k.tail)]];
+    for (const [start, n] of runs) {
+      if (n <= 0) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, start * 32);
+      gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 32, start * 32 + 16);
+      gl.uniform4f(u.uSeatRow, this.forest.indexOf(k), this.seatOk ? 1 : 0, start, 0);
+      if (wire) gl.drawElementsInstanced(gl.LINES, verts, gl.UNSIGNED_SHORT, 0, n);
+      else gl.drawArraysInstanced(mode, 0, verts, n);
+    }
+  }
 
   // One note's mark: lane fractions u0..u1, world Z from the near end of its release tail
   // to its note-on, height and key tint (0..1), gold (black key), seconds per unit Z along
@@ -1965,6 +2121,22 @@ export class GLScene {
     const moonSX = v.vx + (v.f * mp[0]) / Math.max(1e-3, mp[2]), moonSY = v.hy - (v.f * mp[1]) / Math.max(1e-3, mp[2]);
     const moonX = moonOn ? moonSX : v.cw * 0.25, moonRx = v.cw * 0.32, moonRy = Math.max(60, (v.ch - v.hy) * 0.3);
 
+    // the band's level, once per mesh row (it depends on the depth alone)
+    if (this.bandTex) {
+      const B = this.bandProg, rows = GRID.nBack + GRID.nz + 1;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bandFbo);
+      gl.viewport(0, 0, rows, 1);
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(B.p);
+      this.bandReady = false;
+      this.setHeight(B.u, v, zMin, moonX, moonRx, moonRy);
+      gl.bindVertexArray(this.emptyVao);
+      gl.drawArrays(gl.POINTS, 0, rows);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, v.bw, v.bh);
+      gl.enable(gl.DEPTH_TEST);
+      this.bandReady = true;
+    }
     const G = this.ground, gu = G.u;
     gl.useProgram(G.p);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
@@ -2013,23 +2185,49 @@ export class GLScene {
     }
 
 
+    // the forest's live trees, and their seats on the snow (one point each, offscreen)
+    this.pruneForest(this.groundTravel(v), v.treeDist);
+    if (this.seatOk && this.treeCount > 0 && v.treesOn && !this.off.has('pines')) {
+      const P = this.seatProg;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.seatFbo);
+      gl.viewport(0, 0, TREE_POOL, this.forest.length);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+      gl.useProgram(P.p);
+      this.setHeight(P.u, v, zMin, moonX, moonRx, moonRy);
+      gl.uniform4f(P.u.uTree, v.treeMin, v.treeMax, v.treeVariety, v.treeDist);
+      this.forest.forEach((k, row) => {
+        if (k.count === 0) return;
+        gl.uniform4f(P.u.uSeatRow, row, this.forest.length, 0, 0);
+        gl.bindVertexArray(k.seatVao);
+        const n1 = Math.min(k.count, TREE_POOL - k.tail);
+        gl.drawArrays(gl.POINTS, k.tail, n1);
+        if (k.count > n1) gl.drawArrays(gl.POINTS, 0, k.count - n1);
+      });
+      gl.bindVertexArray(null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, v.bw, v.bh);
+      gl.enable(gl.DEPTH_TEST);
+    }
     if (this.treeCount > 0 && v.treesOn && !(this.skip & SKIP_PINES) && !this.off.has('pines')) {
       const T = this.pine;
       gl.useProgram(T.p);
       this.setHeight(T.u, v, zMin, moonX, moonRx, moonRy);
       gl.uniform4f(T.u.uTree, v.treeMin, v.treeMax, v.treeVariety, v.treeDist);
+      if (this.seatOk) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.seatTex); gl.uniform1i(T.u.uSeat, 5); }
       for (const k of this.forest) {
         if (k.count === 0) continue;
         gl.bindVertexArray(k.vao);
         gl.uniform4f(T.u.uWire, 0, 0, 0, 0);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, k.verts, k.count);
+        this.drawForest(k, T.u, gl.TRIANGLES, k.verts, false);
         if (v.wire) {   // its edges, over it
           gl.uniform4f(T.u.uWire, 1, 0, 0, 0);
           gl.depthFunc(gl.LEQUAL);
-          gl.drawElementsInstanced(gl.LINES, k.edgeCount, gl.UNSIGNED_SHORT, 0, k.count);
+          this.drawForest(k, T.u, gl.LINES, k.edgeCount, true);
           gl.depthFunc(gl.LESS);
         }
       }
+      gl.bindVertexArray(null);
     }
 
     // the night sky, where the ground left the canvas clear
@@ -2057,8 +2255,8 @@ export class GLScene {
       gl.uniform4f(F.u.uView, v.cw, v.ch, v.vx, v.hy);
       gl.uniform4f(F.u.uCam, v.f, 1 / zMin, 1 / Z_FAR, ROWS - 1);
       gl.uniform4f(F.u.uTilt, v.pitch, v.roll, v.yaw, v.look[5]);
-      gl.uniform4f(F.u.uSnow, v.snowTime % 3600, 1 / pixX, 1, v.scroll % (16 * 400));
-      gl.uniform4f(F.u.uSnow2, v.snowCount, 1 + 0.35 * v.storm, 0, 0);
+      gl.uniform4f(F.u.uSnow, v.snowTime % SNOW_CLOCK, 1 / pixX, 1, v.scroll % SNOW_TRAVEL);
+      gl.uniform4f(F.u.uSnow2, v.snowCount, 1, (1.1 * Math.max(v.vx, v.cw - v.vx)) / v.f, 0);   // the leak sets how many fall, not their size
       gl.bindVertexArray(this.snowVao);
       gl.drawArrays(gl.POINTS, 0, FLAKES);
       gl.disable(gl.BLEND);
@@ -2122,8 +2320,10 @@ export class GLScene {
     gl.uniform4f(u.uRoad, v.roadX0, v.roadW, v.roadOk ? 1 : 0, v.moundH);
     gl.uniform4f(u.uRidgeA, this.ridgePos, this.rowsFilled, v.gridX0, v.gridPerX);
     gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.vH, this.ridgeRows);
-    gl.uniform4f(u.uMove, v.scroll % SCROLL_PERIOD, 0, 0, 0);
+    gl.uniform4f(u.uMove, this.groundTravel(v), 0, 0, 0);
     gl.uniform4f(u.uProbe, 0, 0, 0, 0);
+    gl.uniform4f(u.uBandOn, this.bandReady ? 1 : 0, 0, 0, 0);
+    if (this.bandTex) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.bandTex); gl.uniform1i(u.uBand, 6); }
     gl.uniform4f(u.uLook, v.look[0], v.look[1], v.look[2], v.look[3]);
     gl.uniform4f(u.uLook2, v.look[4], v.look[5], v.look[6], v.camRise);
     gl.uniform4f(u.uLight, v.light[0], v.light[1], v.light[2], 0);
