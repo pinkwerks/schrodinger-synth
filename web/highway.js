@@ -62,7 +62,7 @@ import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.j
 import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, spiralStart, spiralStep, spiralOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { PRESENT_MODELS, presentSizeM } from './present-models.js';
-import { mountSceneSettings, loadSettings, SETTINGS_2D } from './scene-settings.js';
+import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
 export const TRAVEL = 3.5;     // seconds of road: how far ahead song notes show, how long live notes take to leave
 export const FAR_SCALE = 0.16; // size of a note TRAVEL seconds from the keys, relative to the near edge
@@ -328,12 +328,13 @@ const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
 // and km/h; lowering the eye (Eye height, or crouching when looking up) with the near edge
 // kept on the piano is the world scaled up about the camera by EYE_M / eye (uLook2.y).
 const EYE_M = 1.8;
+const DEG = Math.PI / 180;
 const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
 const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
-const HORIZON_LOW = 0.15;   // ... and this much above the piano's top
+const HORIZON_ABOVE_KEYS = 12;   // looking up, the horizon stays at least this far above the piano's top (CSS px)
 const LAUNCH_PX = 60;       // a present starts this far past the frame's edge (CSS px), the size of a big one up close
 const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
-const MAX_PITCH = 0.65;    // radians: the most the view tilts, pointer, handheld and all (the
+const MAX_PITCH = 1.05;    // radians (60 degrees): the most the view tilts, pointer, handheld and all (the
 const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
 
 export class NoteHighway {
@@ -933,9 +934,9 @@ export class NoteHighway {
     const version = this.piano.layoutVersion;
     const hfrac = this.settings.horizon;
     if (cw === this.cw && ch === this.ch && dpr === this.dpr && px === this.px && pw === this.pw && ny === this.ny &&
-        version === this.layoutVersion && hfrac === this.hfrac && this.settings.lookDown === this.lookDownSeen) return false;
+        version === this.layoutVersion && hfrac === this.hfrac && this.settings.lookDownDeg === this.lookDownSeen) return false;
     this.hfrac = hfrac;
-    this.lookDownSeen = this.settings.lookDown;
+    this.lookDownSeen = this.settings.lookDownDeg;
     if (version !== this.layoutVersion || !this.layout) {
       this.layout = this.piano.layout || keyLayout(this.piano.lo, this.piano.hi);
       this.scene.setLayout(this.layout);
@@ -947,7 +948,7 @@ export class NoteHighway {
     if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
     // the horizon from the scene settings, but low enough below the header (its limit,
     // HORIZON_MARGIN under it) that the view can still look down most of Look down
-    const hy0 = ch * hfrac, room = this.headerBottom() + HORIZON_MARGIN * ch + 0.6 * Math.max(0, ny - hy0) * Math.tan(this.settings.lookDown);
+    const hy0 = ch * hfrac, room = this.headerBottom() + HORIZON_MARGIN * ch + 0.6 * Math.max(0, ny - hy0) * Math.tan(this.settings.lookDownDeg * DEG);
     const hy = Math.min(0.45 * ch, Math.max(hy0, room)), vx = cw * VANISH_X_FRAC;
     this.hy = hy; this.vx = vx;
     this.roadOk = pw > 0 && ny - hy >= MIN_ROAD;
@@ -1350,14 +1351,15 @@ export class NoteHighway {
       crane = 0.5 - 0.5 * y;                        // 0 with the pointer at the bottom, 1 at the top
       side = Math.max(0, Math.min(1, this.pointerX / this.cw));   // 0 at the left edge, 1 at the right
     }
-    const bend = still ? 0 : -set.rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
+    const rollAmt = set.rollDeg * DEG, lookUp = set.lookUpDeg * DEG, lookDown = set.lookDownDeg * DEG;
+    const bend = still ? 0 : -rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
     const k = still ? 1 : 1 - Math.exp(-dt / set.swayTau);
     v.crane += (crane - v.crane) * k;
     v.side += (side - v.side) * k;
     v.swayBend += (bend - v.swayBend) * k;
     // the crane: the eye's height and the pitch it asks for, both from the pointer's height
     const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
-    const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, set.lookUp * set.sway, set.lookDown * set.sway, this.pose);
+    const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, lookUp * set.sway, lookDown * set.sway, this.pose);
     v.eye = pose[0];
     // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
     const hand = still ? 0 : set.handheld;
@@ -1365,9 +1367,9 @@ export class NoteHighway {
     // the roll: one smooth range across the window's width (rollFromSide), its ends the Roll
     // amount brought inside what lets the tilted horizon fit on screen (rollLimit); the bend
     // and the handheld drift on top, scaled into what room is left
-    const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, this.ny - HORIZON_LOW * v.ch));
-    const R = still ? 0 : Math.min(rl, set.rollAmt * set.sway);
-    const extraMax = set.rollAmt * set.bendRoll + hand * HANDHELD_AMP[1];
+    const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
+    const R = still ? 0 : Math.min(rl, rollAmt * set.sway);
+    const extraMax = rollAmt * set.bendRoll + hand * HANDHELD_AMP[1];
     v.roll = rollWithin(rollFromSide(v.side, R), v.swayBend + hand * HANDHELD_AMP[1] * handheld(t, 1), extraMax, rl);
     v.yaw = hand * HANDHELD_AMP[2] * handheld(t, 2);
     // the pitch from the same crane value, on a curve shaped by what the projection allows
@@ -1375,19 +1377,22 @@ export class NoteHighway {
     // the canvas's bottom corners: pitchRange), leaving room for the handheld drift on top
     const r = this.pitchRange(), drift = hand * HANDHELD_AMP[0];
     const lo = Math.min(r[0] + drift, r[1]), hi = Math.max(r[1] - drift, lo);
-    v.swayPitch = cranePitch(still ? 0.5 : v.crane, lo, hi, set.lookUp * set.sway, set.lookDown * set.sway);
+    v.swayPitch = cranePitch(still ? 0.5 : v.crane, lo, hi, lookUp * set.sway, lookDown * set.sway);
+    // where this window caps Low tilt (level, as the pointer's middle has it): its slider shows it
+    const hi0 = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), 0), pitchCeil(v.hy, v.f, v.cw, v.vx, 0, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
+    if (v.roadOk !== false && v.cw > 0) setSettingCap('lookUpDeg', set.sway > 0 ? (hi0 - drift) / set.sway / DEG : null);
     v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
     return Math.abs(crane - v.crane) > 1e-4 || Math.abs(side - v.side) > 1e-4 || Math.abs(bend - v.swayBend) > 1e-5;
   }
 
   // The pitch the view may have now, [most down, most up] in radians: the horizon at least
-  // HORIZON_MARGIN of the canvas below the header and HORIZON_LOW above the piano's top
-  // across the canvas at the current roll (pitchFloor, pitchCeil), and the ground under the
-  // canvas's bottom corners (maxPitch).
+  // HORIZON_MARGIN of the canvas below the header and HORIZON_ABOVE_KEYS above the piano's top
+  // (or the canvas's bottom, whichever is higher) across the canvas at the current roll
+  // (pitchFloor, pitchCeil), and the ground under the canvas's bottom corners (maxPitch).
   pitchRange() {
     const v = this.glView, r = this.pitchSpan;
     const lo = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch);
-    const hi = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH), pitchCeil(v.hy, v.f, v.cw, v.vx, v.roll, this.ny - HORIZON_LOW * v.ch));
+    const hi = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH, Math.max(v.vx, v.cw - v.vx), v.roll), pitchCeil(v.hy, v.f, v.cw, v.vx, v.roll, Math.min(this.ny, v.ch) - HORIZON_ABOVE_KEYS));
     if (lo <= hi) { r[0] = lo; r[1] = hi; } else { r[0] = r[1] = 0.5 * (lo + hi); }
     return r;
   }

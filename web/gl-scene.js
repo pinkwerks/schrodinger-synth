@@ -215,13 +215,14 @@ export function cranePitch(c, lo, hi, lowTilt, highTilt) {
 
 
 // The most the world may pitch up (radians) and still have ground under the canvas's bottom
-// edge (nearestZ finds a row that reaches it with the nearest row no closer than 0.1).
-export function maxPitch(f, h, most = 0.65) {
-  const ok = (a) => { const den = h * Math.cos(a) - f * Math.sin(a); return den > 0 && (h - f) / den <= 0.85; };
-  if (ok(most)) return most;
-  let lo = 0, hi = most;
-  for (let i = 0; i < 30; ++i) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
-  return lo;
+// corners: every ray through the bottom edge (h below the horizon, at most halfW to the side
+// of the vanishing point, at roll) still looks down at the snow, by MAX_PITCH_MARGIN. (The
+// ground mesh is fixed in the world around the eye, so wherever such a ray meets the snow
+// there is ground to meet: no nearest row to keep in view.)
+export const MAX_PITCH_MARGIN = 0.05;
+export function maxPitch(f, h, most = 0.65, halfW = 0, roll = 0) {
+  const down = (h / f) * Math.cos(roll) - (halfW / f) * Math.abs(Math.sin(roll));   // the shallowest bottom ray's slope, untilted
+  return Math.min(most, Math.atan(Math.max(0, down)) - MAX_PITCH_MARGIN);
 }
 
 // World X of a point at CSS x on the near edge (Z = 1).

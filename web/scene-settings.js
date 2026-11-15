@@ -52,9 +52,9 @@ export const ADVANCED = {
   lowEyeM: [0.4, 0.2, 1.8],       // the eye's height above the snow with the pointer at the bottom (looking up), metres
   highAboveM: [5, 0, 30],         // ... with it at the top: this far above the tallest trees (looking down)
   horizon: [0.22, 0.12, 0.35],    // the horizon's height, as a fraction of the window from the top (room to look down below the header)
-  lookUp: [0.36, 0, 0.5],         // radians the view tilts up with the eye low (Camera sway 1)
-  lookDown: [0.19, 0, 0.6],       // radians it tilts down with the eye high (the horizon always stays in view)
-  rollAmt: [0.14, 0, 0.25],       // radians it rolls at the left or right edge
+  lookUpDeg: [21, 0, 60],         // degrees the view tilts up with the eye low (Camera sway 1; the window may cap it: tiltCap)
+  lookDownDeg: [11, 0, 34],       // degrees it tilts down with the eye high (the horizon always stays in view)
+  rollDeg: [8, 0, 14],            // degrees it rolls at the left or right edge
   swayTau: [0.45, 0.05, 2],       // seconds the sway takes to follow the pointer
   handheldSpeed: [1, 0.25, 3],    // how fast the handheld drift wanders, times the usual
   moonHeight: [9, 2, 60],         // degrees above the horizon: the moon, and the light on the snow
@@ -68,7 +68,7 @@ export const ADVANCED = {
 };
 export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'trails'];
 const LOG = new Set(['spiralSpeed', 'speedKmh', 'treeMax', 'treeMinM', 'presentMinM', 'presentMaxM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', spiralMinM: ' m', spiralMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', presentMinM: ' m', presentMaxM: ' m', leanMaxDeg: '°', throwMinMs: ' m/s', throwMaxMs: ' m/s', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', sleighDropM: ' m', spiralMinM: ' m', spiralMaxM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°', lookUpDeg: '°', lookDownDeg: '°', rollDeg: '°' };
 
 export function defaultSettings() {
   const s = {};
@@ -91,9 +91,12 @@ export function clampSettings(x) {
   return s;
 }
 
+// The settings that were radians before version 10: [old name, new name in degrees, old default].
+const RADIAN_KEYS = [['lookUp', 'lookUpDeg', 0.36], ['lookDown', 'lookDownDeg', 0.19], ['rollAmt', 'rollDeg', 0.14]];
+
 // From a Storage (localStorage), or the defaults when it is missing, empty, unreadable or
 // not JSON.
-export const SETTINGS_VERSION = 9;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
+export const SETTINGS_VERSION = 10;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
 export function loadSettings(storage) {
   try {
     const raw = storage ? storage.getItem(SETTINGS_KEY) : null;
@@ -109,7 +112,15 @@ export function loadSettings(storage) {
       if (x.moonSide === -35) delete x.moonSide;   // still the old default: the new one
     }
     if (x && typeof x === 'object' && (x.v === undefined || x.v < 8)) delete x.spectrum;   // 8: the energy levels, on by default
-    if (x && typeof x === 'object' && (x.v === undefined || x.v < 9)) { delete x.vSurface; delete x.spectrum; }   // 9: plain snow, and the light trails carry the energy levels (the paint off)
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 9)) { delete x.vSurface; delete x.spectrum; }
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 10)) {
+      // 10: the tilts and the roll in degrees, under new names (the old radians converted; the
+      // old defaults give way to the new ones)
+      for (const [from, to, old] of RADIAN_KEYS) {
+        if (typeof x[from] === 'number' && Math.abs(x[from] - old) > 1e-9) x[to] = (x[from] * 180) / Math.PI;
+        delete x[from];
+      }
+    }   // 9: plain snow, and the light trails carry the energy levels (the paint off)
     return clampSettings(x);
   } catch {
     return defaultSettings();
@@ -137,7 +148,7 @@ export const LINK_NAMES = {
   speedKmh: 'sSpeed', tempo: 'sTempo', sway: 'sSway', handheld: 'sHand', bendRoll: 'sBend', treeMax: 'sTree', presentMinM: 'sGiftMin', presentMaxM: 'sGiftMax', treeMinM: 'sTreeMin', leanMaxDeg: 'sLean', throwMinMs: 'sThrowMin', throwMaxMs: 'sThrowMax', snowMin: 'sSnowMin', snowMax: 'sSnowMax', speedMinKmh: 'sSpeedMin', speedMaxKmh: 'sSpeedMax',
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
   highAboveM: 'sHigh', psiM: 'sPsi', vSurface: 'sV', phaseTint: 'sPhase', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
-  fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUp: 'sUp', lookDown: 'sDown', rollAmt: 'sRoll',
+  fogM: 'sFog', lowEyeM: 'sLow', horizon: 'sHor', lookUpDeg: 'sUpDeg', lookDownDeg: 'sDownDeg', rollDeg: 'sRollDeg',
   swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeFadeM: 'sTreeFade', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', sleighDropM: 'sDrop', spiralMinM: 'sSpiralMin', spiralMaxM: 'sSpiralMax', spiralSpeed: 'sSpiral', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
 };
 const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
@@ -158,11 +169,13 @@ export function decodeScene(fragment) {
   const byName = new Map(Object.entries(LINK_NAMES).map(([k, n]) => [n, k]));
   const out = {};
   let any = false;
+  const oldNames = { sUp: 'lookUpDeg', sDown: 'lookDownDeg', sRoll: 'rollDeg' };   // radians, before version 10
   for (const [name, raw] of q) {
-    const k = byName.get(name);
+    const k = byName.get(name) || oldNames[name];
     if (!k) continue;
     if (SWITCHES.includes(k)) { if (raw === '1' || raw === '0') { out[k] = raw === '1'; any = true; } continue; }
-    const v = Number(raw);
+    if (oldNames[name] && q.has(LINK_NAMES[k])) continue;   // the new name wins
+    const v = Number(raw) * (oldNames[name] ? 180 / Math.PI : 1);
     if (raw.trim() === '' || !Number.isFinite(v)) continue;
     const [, lo, hi] = RANGES[k] || ADVANCED[k];
     out[k] = Math.min(hi, Math.max(lo, v));
@@ -177,6 +190,17 @@ let notifyTimer = null;
 function notify() {
   if (notifyTimer !== null) clearTimeout(notifyTimer);
   notifyTimer = setTimeout(() => { notifyTimer = null; for (const cb of listeners) { try { cb(); } catch { /* a listener's own error */ } } }, 300);
+}
+
+// Where the window caps a setting now (the highway: Low tilt, as far as the horizon may come
+// down above the keys), in the setting's own units, or null for none. The slider marks it, and
+// its value shows the cap when it is set past it: the cap is shown, never silently applied.
+export function setSettingCap(key, value) {
+  if (!live) return;
+  const v = Number.isFinite(value) ? value : null;
+  if (live.caps[key] === v || (v !== null && live.caps[key] !== undefined && live.caps[key] !== null && Math.abs(live.caps[key] - v) < 0.05)) return;
+  live.caps[key] = v;
+  live.showCap(key);
 }
 
 // Uses (and saves) the settings in partial, a link's (decodeScene); the rest stay.
@@ -235,9 +259,9 @@ const HELP = {
   lowEyeM: 'How low the eye drops, looking up, with the pointer at the bottom: the trees and the sky tower over you',
   highAboveM: 'How far above the tallest trees the eye rises, looking down over the forest, with the pointer at the top',
   horizon: 'Where the horizon sits, from the window\'s top: lower widens the view down to the keys',
-  lookUp: 'How far the view tilts up with the eye low (the pointer at the bottom), showing the trees and the sky above you',
-  lookDown: 'How far the view tilts down with the eye high (the pointer at the top), over the forest; the horizon never leaves the window',
-  rollAmt: 'How far the view rolls after the pointer',
+  lookUpDeg: 'How far the view tilts up with the eye low (the pointer at the bottom), showing the trees and the sky above you; the horizon stays just above the keys, so the window may cap it (the mark on the slider)',
+  lookDownDeg: 'How far the view tilts down with the eye high (the pointer at the top), over the forest; the horizon never leaves the window',
+  rollDeg: 'How far the view rolls with the pointer at the left or right edge',
   swayTau: 'How slowly the view follows the pointer, in seconds',
   handheldSpeed: 'How quickly the handheld drift wanders',
   speedKmh: 'How fast the road, the terrain and everything left on it travel away (9.7 km/h, a horse\'s trot, is the usual pace)',
@@ -252,8 +276,8 @@ const HELP = {
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
 const LABEL = { ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', phaseTint: 'Phase colour on the land', trails: 'Light trails', sleighDropM: 'Sleigh drop', spiralMinM: 'Spiral radius min', spiralMaxM: 'Spiral radius max', spiralSpeed: 'Spiral speed', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
-  mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUp: 'Low tilt', lookDown: 'High tilt',
-  rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
+  mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUpDeg: 'Low tilt', lookDownDeg: 'High tilt',
+  rollDeg: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
 const CSS = `
 #sceneSettings { position: relative; }
@@ -268,6 +292,9 @@ const CSS = `
 #sceneSettingsPanel input[type="range"] { width: 120px; }
 #sceneSettingsPanel .val { font-family: ui-monospace, monospace; font-size: 12px; width: 4.6em; text-align: right; color: var(--muted, #a7b8a4); }
 #sceneSettingsPanel .ss-row { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
+#sceneSettingsPanel .ss-track { position: relative; display: inline-flex; }
+#sceneSettingsPanel .ss-cap { position: absolute; top: 15%; bottom: 15%; width: 2px; margin-left: -1px; background: rgba(200, 200, 200, 0.75); pointer-events: auto; }
+#sceneSettingsPanel .ss-cap[hidden] { display: none; }
 #sceneSettingsPanel button { align-self: flex-end; }
 #sceneSettingsPanel details { display: flex; flex-direction: column; gap: 6px; }
 #sceneSettingsPanel details > label { margin-top: 6px; }
@@ -286,7 +313,7 @@ const CSS = `
 // first two open at first, then each remembers being open or closed (SECTIONS_KEY).
 export const SECTIONS = [
   { name: 'Travel', help: 'How fast the sleigh carries you through the night, and whether a song\'s tempo sets it', keys: ['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh'] },
-  { name: 'Camera', help: 'Where the pointer takes the eye: low and looking up at the bottom, high and looking down at the top; rolling to the sides', keys: ['lowEyeM', 'lookUp', 'highAboveM', 'lookDown', 'rollAmt', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon'] },
+  { name: 'Camera', help: 'Where the pointer takes the eye: low and looking up at the bottom, high and looking down at the top; rolling to the sides', keys: ['lowEyeM', 'lookUpDeg', 'highAboveM', 'lookDownDeg', 'rollDeg', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon'] },
   { name: 'Ribbons (notes)', help: 'The light ribbons each note streams from under the sleigh, one per energy level', keys: ['trails', 'ribbonMinCm', 'ribbonMaxCm', 'sleighDropM', 'spiralMinM', 'spiralMaxM', 'spiralSpeed', 'spectrum'] },
   { name: 'Presents', help: 'The present each note leaves when it ends', keys: ['gifts', 'giftsFly', 'presentMinM', 'presentMaxM', 'throwMinMs', 'throwMaxMs'] },
   { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM', 'treeFadeM'] },
@@ -305,7 +332,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
   const shows = (k) => renderer !== '2d' || SETTINGS_2D.has(k);
   const storage = (() => { try { return window.localStorage; } catch { return null; } })();
   const settings = loadSettings(storage);
-  live = { settings, storage, onChange, show: () => {} };
+  live = { settings, storage, onChange, show: () => {}, caps: {}, showCap: () => {} };
   settings.wire = typeof location !== 'undefined' && /[?&]glwire=1(&|$)/.test(location.search || '');
   if (typeof document === 'undefined' || typeof HTMLElement === 'undefined' || typeof document.addEventListener !== 'function') return settings;
   const anchor = document.getElementById('sceneToggle');
@@ -354,15 +381,23 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     val.className = 'val';
     input.addEventListener('input', () => {
       settings[k] = log ? Math.min(hi, Math.max(lo, 2 ** +input.value)) : +input.value;
+      showCap(k);
       val.textContent = shown(k);
       onChange(settings);
       notify();
     });
     input.addEventListener('change', () => changed(input));
-    row.append(input, val);
+    // the input on a track that can carry a mark: where the window caps it (setSettingCap)
+    const track = document.createElement('span');
+    track.className = 'ss-track';
+    const cap = document.createElement('span');
+    cap.className = 'ss-cap';
+    cap.hidden = true;
+    track.append(input, cap);
+    row.append(track, val);
     label.append(name, row);
     parent.appendChild(label);
-    inputs[k] = { input, val };
+    inputs[k] = { input, val, cap, lo, hi, log };
   };
   const toggle = (k, parent) => {
     const label = document.createElement('label');
@@ -455,15 +490,33 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
   reset.addEventListener('click', () => { const wire = settings.wire; Object.assign(settings, defaultSettings(), { wire }); show(); changed(reset); });
   panel.appendChild(reset);
 
-  function shown(k) {
-    const x = settings[k], u = UNITS[k];
+  function fmt(k, x) {
+    const u = UNITS[k];
     if (u) return `${x >= 10 ? x.toFixed(0) : x.toFixed(x >= 1 ? 1 : 2)}${u}`;
     return x.toFixed(Math.abs(x) < 0.1 && x !== 0 ? 3 : 2);
+  }
+  function shown(k) {
+    const c = live.caps[k];
+    return c !== null && c !== undefined && settings[k] > c + 0.05 ? `${fmt(k, c)}*` : fmt(k, settings[k]);
+  }
+  // a setting's cap on its slider: a grey mark where the window stops it, its value starred
+  // (showing the cap) while it is set past it
+  function showCap(k) {
+    const it = inputs[k];
+    if (!it || !it.cap) return;
+    const c = live.caps[k];
+    if (c === null || c === undefined || c >= it.hi) { it.cap.hidden = true; it.val.title = ''; it.val.textContent = shown(k); return; }
+    const at = it.log ? (Math.log2(Math.max(c, it.lo)) - Math.log2(it.lo)) / (Math.log2(it.hi) - Math.log2(it.lo)) : (Math.max(c, it.lo) - it.lo) / (it.hi - it.lo);
+    it.cap.hidden = false;
+    it.cap.style.left = `${(100 * Math.min(1, Math.max(0, at))).toFixed(2)}%`;
+    it.cap.title = `This window lets it go to ${fmt(k, c)} (the horizon stays above the keys)`;
+    it.val.title = settings[k] > c + 0.05 ? `Set to ${fmt(k, settings[k])}; this window stops it at ${fmt(k, c)}` : '';
+    it.val.textContent = shown(k);
   }
   function show() {
     for (const [k, { input, val }] of Object.entries(inputs)) {
       if (input.type === 'checkbox') input.checked = settings[k];
-      else { input.value = String(LOG.has(k) ? Math.log2(settings[k]) : settings[k]); val.textContent = shown(k); }
+      else { input.value = String(LOG.has(k) ? Math.log2(settings[k]) : settings[k]); val.textContent = shown(k); showCap(k); }
     }
   }
   // fixed to the viewport under the button, kept on screen: the header wraps on narrow windows
@@ -494,6 +547,8 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
   window.addEventListener('scroll', place, { passive: true });
   show();
   live.show = show;
+  live.showCap = showCap;
+  for (const k of Object.keys(live.caps)) showCap(k);
   button.addEventListener('click', () => { open(panel.hidden); button.blur(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) open(false); });
   document.addEventListener('pointerdown', (e) => { if (!panel.hidden && !wrap.contains(e.target)) open(false); });

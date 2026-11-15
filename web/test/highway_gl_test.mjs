@@ -264,17 +264,19 @@ console.log('\n-- the camera tilt: the near edge stays put');
   check(near(Math.atan2(r[1] + 1, r[0]), 0.14, 1e-5), 'at the horizon the roll is the full angle');
 }
 {
-  // the nearest mesh row still reaches below the canvas at any pitch up to sway 2 (0.48 rad)
+  // every ray through the canvas's bottom corners still looks down at the snow at any pitch
+  // the view allows, any roll (the ground mesh is fixed in the world around the eye: where such
+  // a ray meets the snow there is ground)
   let ok = true, worst = Infinity;
-  for (const [f, h] of [[806, 994], [510, 994], [400, 994], [806, 830]]) for (const want of [-0.65, 0, 0.12, 0.24, 0.48, 0.65]) {
-    const pitch = Math.min(want, maxPitch(f, h));   // as the highway clamps it
-    const z = nearestZ(f, h, pitch);
-    const p = tiltPoint([0, -1, z], pitch, 0);
-    const y = (f * -p[1]) / p[2];   // px below the horizon
-    ok &&= p[2] > 0 && y >= h;
-    worst = Math.min(worst, y - h);
+  for (const [cw, f, h] of [[1600, 806, 994], [1280, 369, 624], [1280, 510, 994], [900, 400, 994], [1600, 806, 830]]) for (const roll of [-0.24, 0, 0.14]) for (const want of [-0.65, 0, 0.24, 0.48, 0.8, 1.05]) {
+    const pitch = Math.min(want, maxPitch(f, h, 1.05, cw / 2, roll));   // as the highway clamps it
+    for (const sx of [0, cw]) {
+      const d = skyRay(sx, h, { vx: cw / 2, hy: 0, f, pitch, roll, yaw: 0 });
+      ok &&= d[1] < 0;
+      worst = Math.min(worst, -Math.asin(d[1]));
+    }
   }
-  check(ok, `the nearest row of ground stays below the canvas's bottom edge at every pitch the view allows (margin ${worst.toFixed(1)} px at worst)`);
+  check(ok && worst > 0.01, `the canvas's bottom corners still look down at the snow at every pitch the view allows, at any roll (${(worst * 180 / Math.PI).toFixed(1)} degrees down at the shallowest)`);
 }
 
 console.log('\n-- the forest: where the trees grow and how tall');
@@ -420,10 +422,10 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
 console.log('\n-- scene settings: the Advanced constants');
 {
   const d = defaultSettings();
-  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.19 && d.highAboveM === 5 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
-    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left');
-  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, rollAmt: 9, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
-  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 && c.rollAmt === 0.25 && c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
+  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUpDeg === 21 && d.lookDownDeg === 11 && d.highAboveM === 5 && d.rollDeg === 8 && d.swayTau === 0.45 && d.bendRoll === 1,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left, the tilts 21° up low and 11° down high, rolling 8°');
+  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, rollDeg: 90, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
+  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 && c.rollDeg === ADVANCED.rollDeg[2] && c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
     'each is clamped to a range that keeps the scene whole; junk falls back to the default');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -1105,6 +1107,27 @@ console.log('\n-- the settings panel: sections by subject');
   check(SECTIONS.map((x) => x.name).join('|') === 'Travel|Camera|Ribbons (notes)|Presents|Forest|Land|Snow and sky' && SECTIONS.every((x) => x.help && x.keys.length), 'Travel, Camera, Ribbons, Presents, Forest, Land, Snow and sky, each with its help (and Debug after them)');
   check(sectionOpen({}, 'Travel', 0) && sectionOpen(null, 'Camera', 1) && !sectionOpen({}, 'Presents', 3) && !sectionOpen({}, 'Debug', SECTIONS.length) && sectionOpen({ Presents: true }, 'Presents', 3) && !sectionOpen({ Travel: false }, 'Travel', 0),
     'the first two open at first, Debug and the rest closed, then each as it was left');
+}
+
+console.log('\n-- the tilts and the roll in degrees');
+{
+  check(ADVANCED.lookUpDeg[2] === 60 && ADVANCED.lookUpDeg[0] === 21 && ADVANCED.lookDownDeg[0] === 11 && ADVANCED.rollDeg[0] === 8, 'Low tilt 21 degrees up to 60, High tilt 11, Roll 8');
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.5, lookDown: 0.3, rollAmt: 0.2, sway: 1.1 }));
+  const l = loadSettings(storage);
+  check(near(l.lookUpDeg, 28.6479, 1e-3) && near(l.lookDownDeg, 17.1887, 1e-3) && near(l.rollDeg, 11.4592, 1e-3) && !('lookUp' in l) && l.sway === 1.1, 'a browser\'s saved radians come back as the same angles in degrees');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, lookUp: 0.36, rollAmt: 0.14 }));
+  check(loadSettings(storage).lookUpDeg === 21 && loadSettings(storage).rollDeg === 8, 'and the old defaults give way to the new ones');
+  const a = decodeScene('sUp=0.5&sDown=0.2&sRoll=0.1'), b = decodeScene('sUp=0.5&sUpDeg=40');
+  check(near(a.lookUpDeg, 28.6479, 1e-3) && near(a.lookDownDeg, 11.4592, 1e-3) && near(a.rollDeg, 5.7296, 1e-3) && b.lookUpDeg === 40, 'an old link\'s radians (sUp, sDown, sRoll) load as degrees; a new link\'s degrees (sUpDeg) win');
+  const e = encodeScene({ ...defaultSettings(), lookUpDeg: 40 });
+  check(e.some(([n, v]) => n === 'sUpDeg' && v === '40') && !e.some(([n]) => n === 'sUp'), 'and a link is written in degrees, under the new names');
+  // the most it can tilt up: the horizon just above the keys (pitchCeil), the bottom corners on the snow (maxPitch)
+  const cw = 1280, hy = 176, ny = 545, ch = 800, f = ny - hy;
+  const cap = Math.min(maxPitch(f, ch - hy, 1.05, cw / 2, 0), pitchCeil(hy, f, cw, cw / 2, 0, Math.min(ny, ch) - 12));
+  const yH = hy + f * Math.tan(cap);
+  check(cap > 0.7 && yH <= ny - 12 + 1e-6 && yH > ny - 13, `looking up, the horizon may come down to 12 px above the keys (${(cap * 180 / Math.PI).toFixed(1)} degrees in a 1280 x 800 window with the piano at 545)`);
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);
