@@ -77,6 +77,7 @@ button.primary:hover { background: #932534; }
 .view { display: flex; flex-direction: column; gap: 4px; }
 .readout-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 26px; }
 .legend { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.readout-row .fade { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .sw { display: inline-block; width: 10px; height: 3px; margin: 0 4px 3px 10px; vertical-align: middle; }
 .sw.v { background: var(--v); }
 .sw.re { background: var(--re); }

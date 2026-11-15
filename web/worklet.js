@@ -145,6 +145,10 @@ class QsProcessor extends AudioWorkletProcessor {
     this.eRef = 0;
     this.held = [];
     this.bendMul = 1;           // pitch bend: every note's frequency times this
+    // the envelope's level, mirrored from Engine::nextEnv (same segments, advanced once a
+    // quantum, reset at the events that reset the engine's), sent in each snapshot (slot 14)
+    this.envStage = 0;          // 0 idle, 1 attack, 2 decay, 3 sustain, 4 release
+    this.env = 0;
     this.pool = [];
     this.inFlight = 0;
     this.samplesPerSnapshot = Math.max(1, Math.ceil(sampleRate / 60));
@@ -341,6 +345,7 @@ class QsProcessor extends AudioWorkletProcessor {
       if (wasIdle) {
         this.noteVel = Math.min(1, Math.max(0, +ev.velocity));
         x.qs_note_on(h, hz, this.noteVel);
+        this.envStage = 1; this.env = 0;
         this.eNote = this.eRef > 0 ? this.eRef : 0;  // as Engine::noteOn latches it
         this.octCap = this.fitOctave(this.octave);   // a note from idle may take the choir back up
         this.capFor = this.octave;
@@ -355,6 +360,7 @@ class QsProcessor extends AudioWorkletProcessor {
       const two = this.h2Run && this.h2Note;
       if (this.held.length === 0) {
         x.qs_note_off(h);
+        if (this.envStage !== 0) this.envStage = 4;
         if (two) x.qs_note_off(this.h2);
       } else if (wasSounding) {
         const hz = midiToHz(this.held[this.held.length - 1]) * this.bendMul;
@@ -365,6 +371,7 @@ class QsProcessor extends AudioWorkletProcessor {
       if (this.held.length > 0) {
         this.held.length = 0;
         x.qs_note_off(h);
+        if (this.envStage !== 0) this.envStage = 4;
         if (this.h2Run && this.h2Note) x.qs_note_off(this.h2);
       }
     }
@@ -767,6 +774,7 @@ class QsProcessor extends AudioWorkletProcessor {
       if (ev.type === 'noteOn' && wasIdle) this.onFrame = start + pos;
     }
     this.render(pos, n);
+    this.advanceEnv(n);
 
     this.pruneVoice(start);  // the copy stays current with the choir off too
     if (this.choirOn || this.voiceLive) this.runVoice(start, n);
@@ -790,6 +798,28 @@ class QsProcessor extends AudioWorkletProcessor {
     return true;
   }
 
+  // Advances the mirrored envelope by n samples (Engine::nextEnv, a segment at a time).
+  advanceEnv(n) {
+    const P = this.params;
+    if (!P || this.envStage === 0) { this.env = 0; return; }
+    const a = Math.max(P[22], 1e-4) * sampleRate, d = Math.max(P[23], 1e-4) * sampleRate;
+    const s = Math.min(1, Math.max(0, P[24])), r = Math.max(P[25], 1e-4) * sampleRate;
+    let left = n;
+    while (left > 0 && this.envStage !== 0) {
+      if (this.envStage === 1) {
+        const need = Math.ceil((1 - this.env) * a);
+        if (need > left) { this.env += left / a; left = 0; } else { this.env = 1; this.envStage = 2; left -= need; }
+      } else if (this.envStage === 2) {
+        const rate = (1 - s) / d, need = rate > 0 ? Math.ceil((this.env - s) / rate) : 0;
+        if (need > left) { this.env -= left * rate; left = 0; } else { this.env = s; this.envStage = 3; left -= need; }
+      } else if (this.envStage === 3) { this.env = s; left = 0; }
+      else {
+        const need = Math.ceil(this.env * r);
+        if (need > left) { this.env -= left / r; left = 0; } else { this.env = 0; this.envStage = 0; left = 0; }
+      }
+    }
+  }
+
   postSnapshot() {
     let buf = this.pool.pop();
     if (!buf) {
@@ -798,6 +828,7 @@ class QsProcessor extends AudioWorkletProcessor {
     }
     const count = this.x.qs_snapshot(this.h, this.sPtr);
     buf.set(this.heapS.subarray(0, count));
+    buf[14] = this.x.qs_active(this.h) ? this.env : 0;  // the envelope's level (qs-api.js SNAP.env)
     this.inFlight++;
     this.port.postMessage({ type: 'snapshot', buffer: buf, count }, [buf.buffer]);
   }

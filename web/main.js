@@ -402,6 +402,19 @@ function onWorkletMessage(e) {
 }
 
 const plot = new PlotView($('plot'));
+{
+  // Fade with envelope: on unless switched off before (this browser)
+  let on = true;
+  try { on = localStorage.getItem('plotFade') !== '0'; } catch { /* no storage */ }
+  plot.fade = on;
+  $('plotFade').checked = on;
+  $('plotFade').addEventListener('change', () => {
+    plot.fade = $('plotFade').checked;
+    try { localStorage.setItem('plotFade', plot.fade ? '1' : '0'); } catch { /* no storage */ }
+    plotDirty = true;
+    $('plotFade').blur();  // give the keys back to play
+  });
+}
 // the background scenery, drawn by the highway under its road (one animated background
 // layer); its near edge is the piano's top, as the road's
 const landscape = new Landscape($('highway'), $('piano'));

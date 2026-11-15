@@ -25,6 +25,7 @@ export class PlotView {
     this.ampScale = 0;
     this.probScale = 0;
     this.snap = null;
+    this.fade = true;   // fade the wavefunction's curves with the envelope (snapshot SNAP.env)
   }
 
   // Peak-hold with a slow decay keeps the scale steady while the packet breathes.
@@ -144,9 +145,14 @@ export class PlotView {
       g.lineCap = 'round';
       g.stroke();
     };
+    // with Fade on, the curves follow the envelope: they fade through the release with
+    // the sound (the wavefunction itself keeps its size: the envelope shapes only the output)
+    const env = this.snap ? this.snap[SNAP.env] : 1;
+    g.globalAlpha = this.fade ? Math.min(1, Math.max(0, Number.isFinite(env) ? env : 1)) : 1;
     line(re, amp, ampH, C.re, 1);
     line(im, amp, ampH, C.im, 1);
     line(pr, prob, probH, C.prob, 2.6);
+    g.globalAlpha = 1;
     g.restore();
 
     // axis ends

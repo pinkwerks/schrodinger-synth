@@ -34,6 +34,7 @@ void qs_process(Handle*, float*, float*, int);
 int qs_substeps(Handle*);
 void qs_step(Handle*, int);
 double qs_analyse(const double*, int, double*);
+int qs_analysis_count();
 void qs_voice_enable(Handle*, int);
 int qs_voice_schedule(Handle*, double, const float*);
 void qs_voice_process(Handle*, float*, float*, int);
@@ -51,8 +52,8 @@ int main(int argc, char** argv) {
     if (argc < 2) return 2;
     if (!std::strcmp(argv[1], "analyse")) {
         const auto p = readParams(argv, 2, argc);
-        double a[6];
-        const double e = qs_analyse(p.data(), 512, a);
+        std::vector<double> a(static_cast<size_t>(qs_analysis_count()));  // the whole analysis buffer
+        const double e = qs_analyse(p.data(), 512, a.data());
         std::printf("eRef %.17g valid %d raw %.17g eMean %.17g eSpread %.17g eClassical %.17g levels %d\n", e,
                     static_cast<int>(a[0]), a[1], a[2], a[3], a[4], static_cast<int>(a[5]));
         return 0;

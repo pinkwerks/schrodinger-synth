@@ -19,6 +19,7 @@ export const SNAP_HEADER = 16;
 export const SNAP = {
   n: 0, xMin: 1, xMax: 2, vDisplayMax: 3, time: 4, norm: 5, energy: 6, probeX: 7,
   scanLo: 8, scanHi: 9, substeps: 10, eRef: 11, active: 12, serial: 13,
+  env: 14,  // the envelope's level 0..1, filled in by worklet.js (the wasm leaves it 0)
 };
 export const MAX_GRID = 1024;
 export const VOICE_FIELDS = 13;  // qs::kVoiceFields: F1-F4, B1-B4, voiced, aspiration, frication, fricF, fricB
