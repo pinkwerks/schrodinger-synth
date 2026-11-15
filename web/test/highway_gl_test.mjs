@@ -663,6 +663,45 @@ console.log('\n-- the forest and the land stay put in the world, whatever the ey
   };
   const a = plant(0.4), b = plant(1.8), c = plant(20);
   check(a.length > 0 && a === b && b === c, `every tree's world X is the same with the eye at 0.4, 1.8 and 20 m (${b.split(',').length} trees)`);
+  // which way each faces, set once at planting: a signal tree by the phase of psi where it
+  // grows (its twin mirrored), a background tree by its hash
+  const planted = [];
+  const me = {
+    glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
+    settings: { trees: true, bgTrees: 1, treeDensity: 1, treesBehindM: 7, leanMaxDeg: 12 },
+    scene: { groundTravel: () => 0.7, plantTree: (X, w, level, variation, lean, background, yaw) => planted.push({ X, background, yaw }) },
+    roadOk: true, dist: 30, plantNext: 0, bgNext: 0, bgSeq: 0, plantSeq: 0, bgTree: new Float64Array(4), treeX: new Float64Array(3), treeK: new Int32Array(3),
+    nearTrees: new Float64Array(3 * TREE_NEAR), nearHead: 0, level: () => 0.8, noteLevel: 1,
+    rand: (() => { let n = 0; return (j) => hash01(++n * 131 + j * 13 + 5); })(),   // fresh draws, as the highway's
+    tryPlant: NoteHighway.prototype.tryPlant,
+  };
+  NoteHighway.prototype.plantTrees.call(me, 0, ring, false);
+  const sig = planted.filter((t) => !t.background), bg = planted.filter((t) => t.background);
+  // the newest snapshot's phase across the grid (the ring's, as plantTrees reads it; psi ~ exp(2ix))
+  const phases = new Set(Array.from(ring.phase.subarray(ring.slot(0) * ring.points, (ring.slot(0) + 1) * ring.points)));
+  // (a tree may be refused for standing too near another, so pair each with its mirror by place)
+  const c0 = me.glView.roadX0 + 0.5 * me.glView.roadW;
+  let fromPhase = sig.length > 0, twins = 0;
+  for (const t of sig) {
+    fromPhase &&= phases.has(t.yaw) || phases.has(-t.yaw);
+    const tw = sig.find((u) => u !== t && near(u.X, mirrorX(t.X, c0), 1e-9));
+    if (tw) { fromPhase &&= tw.yaw === -t.yaw; twins++; }
+  }
+  twins /= 2;
+  const spread = new Set(sig.map((t) => t.yaw.toFixed(3))).size;
+  check(fromPhase && spread > 2, `a signal tree faces the phase of psi where it is planted, its twin the mirrored way (${twins} pairs, ${spread} directions)`);
+  const bgYaws = bg.map((t) => t.yaw);
+  check(bg.length > 4 && bgYaws.every((y) => y >= 0 && y < 2 * Math.PI) && new Set(bgYaws.map((y) => y.toFixed(9))).size === bg.length, `a background tree faces a way of its own, from its hash (${bg.length} trees)`);
+  const o1 = new Float64Array(4), o2 = new Float64Array(4);
+  let same = true; for (let i = 0; i < 50; ++i) { backgroundTree(i, 3, -1, 1, o1); backgroundTree(i, 3, -1, 1, o2); same &&= o1[3] === o2[3]; }
+  check(same, 'and the same tree always the same way');
+  // the yaw turns the model about its trunk only: the seat pass and the wireframe read the same
+  // foot (aTree) and the same vertex shader, so neither changes
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const seatVs = src.slice(src.indexOf('const SEAT_VS'), src.indexOf('`;', src.indexOf('const SEAT_VS')));
+  const pineVs = src.slice(src.indexOf('const PINE_VS'), src.indexOf('const PINE_FS'));
+  check(!/aLean/.test(seatVs) && /vec3 mp = vec3\(aPos\.x \* cy - aPos\.z \* sy, aPos\.y, aPos\.x \* sy \+ aPos\.z \* cy\)/.test(pineVs) && !/aPos\.[xz]\b(?![^;]*cy)/.test(pineVs.slice(pineVs.indexOf('vec3 mp'))),
+    'the seat pass does not read the yaw; the pine shader turns positions and normals about the trunk (y unchanged) before the lean, for the shaded and the wireframe pass alike');
 }
 
 console.log('\n-- the ground mesh: fixed in the world, one grid');

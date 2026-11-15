@@ -27,8 +27,10 @@
 //   partial's drift against the note's harmonics -> its height (Trail height min..max, a wave
 //   as fast as it is inharmonic). |psi|^2 -> the land's height (0..|psi|² height); V and the
 //   phase -> nothing on the land by default (plain snow; V surface and Phase colour on the
-//   land bring them back); the packet's <x> and sigma_x -> where trees are planted while notes sound
-//   (and their mirrored twins); probability flow -> how trees lean (0..Tree lean max); |<p>| -> how hard
+//   land bring them back); the phase of psi where a tree is planted -> which way it faces
+//   (its yaw; its twin's mirrored); the packet's <x> and sigma_x -> where trees are planted
+//   while notes sound (and their mirrored twins); probability flow -> how trees lean (0..Tree
+//   lean max); |<p>| -> how hard
 //   presents are thrown (Throw speed min..max); output loudness -> tree height (Shortest..
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
@@ -36,7 +38,7 @@
 //   on the snow down their lanes; the pointer's height -> the
 //   crane (Low..High eye height and tilt); the pointer's side and pitch bend -> the roll.
 //   Random, not a signal: the presents' models, papers and sizes (Present size min..max),
-//   the trees' models.
+//   the trees' models, and which way a background tree faces.
 // Note timing uses only the AudioContext's currentTime, the clock the player
 // schedules on.
 //
@@ -439,7 +441,7 @@ export class NoteHighway {
     this.flyEpoch = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;   // the flight clock's zero
     this.bgNext = 0;               // distance at which the next background tree is planted
     this.bgSeq = 0;
-    this.bgTree = new Float64Array(3);
+    this.bgTree = new Float64Array(4);
     this.nearTrees = new Float64Array(3 * TREE_NEAR);   // the last trees planted: X, ground depth, height
     this.nearHead = 0;
     this.rand = (j) => hash01(this.plantSeq * 8 + j);
@@ -1296,7 +1298,7 @@ export class NoteHighway {
     if (set.bgTrees > 0 && set.treeDensity > 0) {
       const step = BG_STEP / (set.bgTrees * set.treeDensity);
       for (let guard = 0; this.bgNext <= D && guard < 256; ++guard) {
-        if (backgroundTree(this.bgSeq++, this.bgNext, bandL, bandR, this.bgTree)) this.tryPlant(this.bgTree[0], at(this.bgNext), this.bgTree[1], this.bgTree[2], 0, true);
+        if (backgroundTree(this.bgSeq++, this.bgNext, bandL, bandR, this.bgTree)) this.tryPlant(this.bgTree[0], at(this.bgNext), this.bgTree[1], this.bgTree[2], 0, true, this.bgTree[3]);
         this.bgNext += step;
       }
     } else this.bgNext = D;
@@ -1313,21 +1315,22 @@ export class NoteHighway {
       for (let j = 0; j < n; ++j) {
         const k = this.treeK[j], X = this.treeX[j];
         const vr = this.rand(10 + j), lean = treeLean(ring.flow[k], ring.height[base + k], (set.leanMaxDeg * Math.PI) / 180);
-        this.tryPlant(X, w, lvl, vr, lean);
-        this.tryPlant(mirrorX(X, c), w, lvl, vr, -lean);   // its twin across the road, leaning the mirrored way
+        const yaw = ring.phase[base + k];   // turned about its trunk by the phase of psi where it grows
+        this.tryPlant(X, w, lvl, vr, lean, false, yaw);
+        this.tryPlant(mirrorX(X, c), w, lvl, vr, -lean, false, -yaw);   // its twin across the road, leaning and turned the mirrored way
       }
     }
   }
 
   // Plants a tree unless it would stand too close to one of the last trees planted
   // (treeClear); its height is from its level as the shader makes it.
-  tryPlant(X, w, level, variation, lean, background = false) {
+  tryPlant(X, w, level, variation, lean, background = false, yaw = 0) {
     const v = this.glView, h = treeHeight(level, variation, v.treeMin, v.treeMax);
     if (!treeClear(X, w, h, this.nearTrees, TREE_NEAR)) return false;
     const j = this.nearHead;
     this.nearTrees[3 * j] = X; this.nearTrees[3 * j + 1] = w; this.nearTrees[3 * j + 2] = h;
     this.nearHead = (j + 1) % TREE_NEAR;
-    this.scene.plantTree(X, w, level, variation, lean, background);
+    this.scene.plantTree(X, w, level, variation, lean, background, yaw);
     return true;
   }
 

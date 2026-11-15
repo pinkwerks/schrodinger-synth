@@ -619,8 +619,8 @@ export function packetSites(meanK, sigmaK, P, x0, perX, bandL, bandR, n, rand, o
 // candidate, planted at travel distance d, stands up to BG_WIDTH units beyond the notes'
 // band, kept by a density that is low at the band's edge and fills in over the first 3
 // units, times groves and clearings from a low-frequency noise over the ground. Writes
-// its world X, its level (0..1, as a signal tree's loudness) and its variation; returns whether it is planted. From
-// hashes of i and d alone.
+// its world X, its level (0..1, as a signal tree's loudness), its variation and its yaw (radians
+// about its trunk); returns whether it is planted. From hashes of i (and d's groves) alone.
 export const BG_STEP = 0.3;      // true lengths of travel between background candidates at density 1
 export const BG_WIDTH = 12;
 export const BG_CLEAR = 2.2;     // true lengths (4 m): the clearing either side of the road
@@ -638,6 +638,7 @@ export function backgroundTree(i, d, bandL, bandR, out) {
   out[0] = left ? bandL - off : bandR + off;
   out[1] = 0.5 * (hash01(4 * i + 2) + hash01(4 * i + 5));   // its level: mid heights the likeliest, so a mixed forest
   out[2] = hash01(4 * i + 6);
+  out[3] = 2 * Math.PI * hash01(4 * i + 7);   // its yaw about its trunk
   const edge = Math.min(1, (off - BG_CLEAR) / 3), keep = edge * edge * (3 - 2 * edge);
   const grove = Math.min(1, Math.max(0, (valueNoise(out[0] * 0.3, d * 0.3) - 0.3) / 0.4));
   return hash01(4 * i + 3) < keep * grove;
@@ -1063,7 +1064,7 @@ layout(location = 0) in vec3 aPos;    // in tree heights, base at 0
 layout(location = 1) in vec3 aNrm;
 layout(location = 2) in vec4 aTree;   // world X, ground depth planted at (its Z less the travel then), 1 + level (0 not planted), variation
 layout(location = 4) in float aPart; // 0 needles, 1 bare wood (tree-models.js)
-layout(location = 3) in vec4 aLean;   // lean (radians, towards +X: the probability flow where it was planted), 1 for a background tree, 0, 0
+layout(location = 3) in vec4 aLean;   // lean (radians, towards +X: the probability flow where it was planted), 1 for a background tree, yaw (radians about its trunk), 0
 uniform vec4 uTree;    // the quietest tree's height and the tallest (true lengths), Tree variety, Tree distance (true)
 uniform vec4 uSeatRow; // this model's row in the seat texture, 1 if it is there, the first slot of this run, 0
 uniform sampler2D uSeat;
@@ -1098,14 +1099,19 @@ void main() {
   float tip = 0.07 * var * hash12(vec2(id, 17.3)), dir = 6.2831853 * hash12(vec2(id, 19.9));
   // the snow as the mesh draws it there: from this frame's seat pass, or worked out here
   float g = uSeatRow.y > 0.5 ? texelFetch(uSeat, ivec2(slot, int(uSeatRow.x)), 0).r : seatAt(X, Z);
-  // leaning like a tree in a wind blowing where the particle flowed, about its foot
+  // turned about its trunk by its yaw, set at planting (a signal tree's: the phase of psi
+  // where it was planted; a background tree's: its hash), then leaning like a tree in a wind
+  // blowing where the particle flowed, about its foot
+  float cy = cos(aLean.z), sy = sin(aLean.z);
+  vec3 mp = vec3(aPos.x * cy - aPos.z * sy, aPos.y, aPos.x * sy + aPos.z * cy);
+  vec3 mn = vec3(aNrm.x * cy - aNrm.z * sy, aNrm.y, aNrm.x * sy + aNrm.z * cy);
   float cl = cos(aLean.x), sl = sin(aLean.x);
-  vec3 lp = vec3(aPos.x * wide * taper * cl + aPos.y * sl, -aPos.x * wide * taper * sl + aPos.y * cl, aPos.z * wide * taper);
+  vec3 lp = vec3(mp.x * wide * taper * cl + mp.y * sl, -mp.x * wide * taper * sl + mp.y * cl, mp.z * wide * taper);
   lp.xz += aPos.y * tip * vec2(cos(dir), sin(dir));   // tipped about its foot
   vec3 p = vec3(X + lp.x * H, g - 1.0 + (lp.y - 0.04) * H, Z + lp.z * H);
   vec4 cp = project(p);
   gl_Position = cp;
-  vec3 N = normalize(vec3(aNrm.x * cl + aNrm.y * sl, -aNrm.x * sl + aNrm.y * cl, aNrm.z));
+  vec3 N = normalize(vec3(mn.x * cl + mn.y * sl, -mn.x * sl + mn.y * cl, mn.z));
   float snow = smoothstep(0.45, 0.8, N.y + 0.3 * (fract(shade * 13.7 + aPos.y * 3.1) - 0.5)) * (aPart > 0.5 ? 0.4 : 1.0);
   vec3 needles = aPart > 0.5 ? vec3(0.16, 0.11, 0.07) * (0.8 + 0.4 * shade) : PINE * (0.7 + 0.6 * shade);   // bare wood or needles
   needles *= 1.0 - 0.3 * aLean.y;   // background trees a little dimmer
@@ -1938,13 +1944,13 @@ export class GLScene {
   // Plants a tree: at world X, at ground depth w (its Z less the ground's travel, uMove),
   // level (0..1: quiet to loud, how tall it is between the quietest and the Tallest trees)
   // with its variation, leaning lean radians towards +X, background for the forest no
-  // signal planted. Replaces the oldest when the
+  // signal planted, turned yaw radians about its trunk. Replaces the oldest when the
   // pool is full. Returns its slot.
-  plantTree(X, w, level, variation, lean, background = false) {
+  plantTree(X, w, level, variation, lean, background = false, yaw = 0) {
     // its model at random (a hash of how many have been planted: variety, not a signal)
     const gl = this.gl, d = this.treeData, k = this.forest[Math.min(this.forest.length - 1, Math.floor(hash01(this.treeSeq++ * 7 + 3) * this.forest.length))];
     const slot = k.head;
-    d[0] = X; d[1] = w; d[2] = 1 + level; d[3] = variation; d[4] = lean; d[5] = background ? 1 : 0;
+    d[0] = X; d[1] = w; d[2] = 1 + level; d[3] = variation; d[4] = lean; d[5] = background ? 1 : 0; d[6] = yaw;
     gl.bindBuffer(gl.ARRAY_BUFFER, k.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, slot * 32, d);
     k.cpu.set(d, slot * 8);
