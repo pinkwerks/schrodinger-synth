@@ -4,7 +4,7 @@
 // here once.
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
-  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN,
+  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN, TARGET_SHOWN_WHEN,
   TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, START_PRESET, LINK_VERSION,
 } from './params.js';
 import { packParams } from './qs-api.js';
@@ -14,6 +14,7 @@ import { SongPlayer } from './player.js';
 import { SONGS, VOICE_PALETTE, VOICE_TICK } from './songs.js';
 import { VOWELS, decodeVoice } from './voice.js';
 import { PlotView, readoutText } from './plot.js';
+import { helpFor } from './help.js';
 import { Landscape } from './landscape.js';
 import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
 import { NoteHighway } from './highway.js';
@@ -87,9 +88,10 @@ function addChoice(fs, key, name, labels, toValue, fromValue) {
   const sel = document.createElement('select');
   labels.forEach((c, i) => sel.add(new Option(c, String(i))));
   sel.addEventListener('change', () => { setParam(key, toValue(+sel.value)); sel.blur(); });  // give the keys back to play
+  wrap.title = helpFor(key);
   wrap.append(span, sel);
   fs.appendChild(wrap);
-  controls.set(key, { wrap, set: (v) => { sel.value = String(fromValue(v)); } });
+  controls.set(key, { wrap, sel, set: (v) => { sel.value = String(fromValue(v)); } });
 }
 
 function addToggle(fs, key) {
@@ -101,7 +103,7 @@ function addToggle(fs, key) {
   const span = document.createElement('span');
   span.textContent = b.name;
   box.addEventListener('change', () => { setParam(key, box.checked ? 1 : 0); box.blur(); });
-  wrap.title = 'On: this LFO runs at a ratio of the note frequency. Off: at Rate in Hz.';
+  wrap.title = helpFor(key);
   wrap.append(box, span);
   fs.appendChild(wrap);
   controls.set(key, { wrap, set: (v) => { box.checked = v >= 0.5; updateSyncState(key); } });
@@ -118,7 +120,9 @@ function addKnob(fs, key) {
   range.min = '0';
   range.max = '1000';
   range.step = '1';
-  range.title = 'double-click: default';
+  const help = helpFor(key);
+  wrap.title = help;
+  range.title = help ? `${help}\n\nDouble-click: back to the default.` : 'Double-click: back to the default.';
   range.id = `p-${key}`;
   name.htmlFor = range.id;
   const num = document.createElement('input');
@@ -183,6 +187,26 @@ function buildControls() {
     $('reset').blur();
   });
   $('share').addEventListener('click', copyLink);
+}
+
+// ---------------------------------------------------------------- layer toggles
+// Synth hides the panel (the piano stays), Scene hides the background canvas. Each is
+// remembered in this browser and is not part of the link.
+for (const [id, cls] of [['synthToggle', 'synth-hidden'], ['sceneToggle', 'scene-hidden']]) {
+  const btn = $(id);
+  const show = (on) => {
+    document.body.classList.toggle(cls, !on);
+    btn.setAttribute('aria-pressed', String(on));
+  };
+  let on = true;
+  try { on = localStorage.getItem(id) !== '0'; } catch { /* no storage */ }
+  show(on);
+  btn.addEventListener('click', () => {
+    on = !on;
+    show(on);
+    try { localStorage.setItem(id, on ? '1' : '0'); } catch { /* no storage */ }
+    btn.blur();  // give the keys back to play
+  });
 }
 
 // ---------------------------------------------------------------- shareable link
@@ -252,6 +276,14 @@ function updateVisibility() {
   for (const [k, shown] of Object.entries(SHOWN_WHEN)) {
     const c = controls.get(k);
     if (c) c.wrap.hidden = !shown(params);
+  }
+  for (const k of ['lfoTarget', 'lfo2Target']) {
+    const sel = controls.get(k)?.sel;
+    if (!sel) continue;
+    for (const [i, shown] of Object.entries(TARGET_SHOWN_WHEN)) {
+      const opt = sel.options[+i];
+      if (opt) opt.disabled = !shown(params);
+    }
   }
 }
 

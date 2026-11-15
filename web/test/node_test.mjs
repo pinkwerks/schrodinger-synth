@@ -177,7 +177,40 @@ console.log('\n-- presets and ranges vs plugin/Source');
     check(Math.abs(fromNormalised(f, 0.5) - 5) < 1e-12 && Math.abs(toNormalised(f, fromNormalised(f, 0.3)) - 0.3) < 1e-12,
       'skewed slider mapping: depth centre 5 at half travel, round trip exact');
   }
-  check(CHOICES.potential.length === 4 && CHOICES.output.length === 3 && CHOICES.lfoTarget.length === 4, 'choice lists (LFO targets include Tilt)');
+  check(CHOICES.potential.length === 4 && CHOICES.output.length === 3 && CHOICES.lfoTarget.length === 16 && CHOICES.lfo2Target === CHOICES.lfoTarget,
+    'choice lists (16 LFO targets, both LFOs)');
+  {
+    const tm = par.match(/lfoTargetChoices\(\) \{[\s\S]*?StringArray c\{([^}]+)\}/);
+    const names = [...tm[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+    check(JSON.stringify(names) === JSON.stringify(CHOICES.lfoTarget), `LFO target names equal the plugin's lfoTargetChoices (${names.length})`);
+    check(/kLfoTargetCount = 16/.test(header), 'engine.h has 16 LFO targets');
+    // a target past the first four reaches the engine: an LFO on Gain changes the sound
+    const base = { ...applyPreset(DEFAULTS, 0), lfoTarget: 15, lfoRate: Math.fround(6), lfoAmount: Math.fround(0) };
+    const dry = renderWasm(base).l, wet = renderWasm({ ...base, lfoAmount: Math.fround(1) }).l;
+    let diff = 0;
+    for (let i = 0; i < dry.length; ++i) diff = Math.max(diff, Math.abs(dry[i] - wet[i]));
+    check(diff > 0.01, `an LFO on Gain (target 15) reaches the wasm engine (max diff ${diff.toFixed(3)})`);
+    const { TARGET_SHOWN_WHEN } = await import('../params.js');
+    const bw = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Box width')];
+    const pp = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Probe pos')];
+    const ss = TARGET_SHOWN_WHEN[CHOICES.lfoTarget.indexOf('Scan speed')];
+    check(bw && pp && ss && bw({ potential: 3 }) && !bw({ potential: 0 }) && pp({ mapping: 0 }) && !pp({ mapping: 1 }) && ss({ mapping: 1 }) && !ss({ mapping: 0 }),
+      'LFO targets greyed as the plugin: Box width (barrier box), Probe pos (probe), Scan speed (scan)');
+  }
+  {
+    // hover help: the web text is the plugin's, and every control has some
+    const { HELP, helpFor } = await import('../help.js');
+    const hsrc = readFileSync(join(root, 'plugin/Source/Help.h'), 'utf8');
+    const hbody = hsrc.slice(hsrc.indexOf('kHelp[] = {'), hsrc.indexOf('};', hsrc.indexOf('kHelp[] = {')));
+    const plugin = Object.fromEntries([...hbody.matchAll(/\{"(\w+)",\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\}/g)]
+      .map((m) => [m[1], [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).join('')]));
+    const keys = Object.keys(plugin);
+    check(keys.length > 20 && JSON.stringify(keys) === JSON.stringify(Object.keys(HELP)) && keys.every((k) => HELP[k] === plugin[k]),
+      `web/help.js equals plugin/Source/Help.h (${keys.length} entries)`);
+    const { GROUPS } = await import('../params.js');
+    const missing = GROUPS.flatMap(([, ids]) => ids).filter((k) => !helpFor(k));
+    check(missing.length === 0, `every control has hover help ${missing.length ? JSON.stringify(missing) : ''}`);
+  }
   check(/lfo2Target = LfoTarget::Shift/.test(header) && DEFAULTS.lfo2Target === 2 && /lfoTarget = LfoTarget::Depth/.test(header) && DEFAULTS.lfoTarget === 0 &&
     /bool lfoSync = false/.test(header) && /bool lfo2Sync = false/.test(header) && DEFAULTS.lfoSync === 0 && DEFAULTS.lfo2Sync === 0, 'enum and bool defaults match engine.h');
 

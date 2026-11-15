@@ -12,12 +12,12 @@
 //    3 mass         4 depth        5 width
 //    6 packetPos    7 momentum     8 packetWidth
 //    9 probePos    10 scanSpeed
-//   11 lfoTarget    (0 Depth, 1 Width, 2 Shift, 3 Tilt)
+//   11 lfoTarget    (qs::LfoTarget, 0 Depth .. 15 Gain)
 //   12 lfoRate (Hz)  13 lfoAmount   14 lfoSync (0/1)   15 lfoRatio (x note frequency)
 //   16 lfo2Target   17 lfo2Rate     18 lfo2Amount      19 lfo2Sync    20 lfo2Ratio
 //   21 gain        22 attack      23 decay       24 sustain     25 release
 //   26 boxWidth    27 anharmonic  28 field       29 leak
-//   30 lean
+//   30 lean (shown as Stretch)
 //
 // Snapshot buffer: QS_SNAP_HEADER floats, then n floats each of re, im, prob, v
 // (header + 4 n floats in total; at most QS_SNAP_HEADER + 4 * kMaxGrid).
@@ -100,12 +100,12 @@ qs::Params readParams(const double* a) {
     p.packetWidth = a[8];
     p.probePos = a[9];
     p.scanSpeed = a[10];
-    p.lfoTarget = choice<qs::LfoTarget>(a[11], 3);
+    p.lfoTarget = choice<qs::LfoTarget>(a[11], qs::kLfoTargetCount - 1);
     p.lfoRate = a[12];
     p.lfoAmount = a[13];
     p.lfoSync = a[14] >= 0.5;
     p.lfoRatio = a[15];
-    p.lfo2Target = choice<qs::LfoTarget>(a[16], 3);
+    p.lfo2Target = choice<qs::LfoTarget>(a[16], qs::kLfoTargetCount - 1);
     p.lfo2Rate = a[17];
     p.lfo2Amount = a[18];
     p.lfo2Sync = a[19] >= 0.5;

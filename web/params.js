@@ -2,12 +2,16 @@
 // SchrodingerAudioProcessor::applyPreset in plugin/Source/PluginProcessor.cpp.
 // test/node_test.mjs checks the ranges and presets against those C++ sources.
 
+// LFO targets, in qs::LfoTarget order (plugin lfoTargetChoices() in Parameters.h).
+export const LFO_TARGETS = ['Depth', 'Width', 'Shift', 'Tilt', 'Mass', 'Box width', 'Anharmonic', 'Field',
+  'Leak', 'Stretch', 'Probe pos', 'Scan speed', 'Packet pos', 'Momentum', 'Packet width', 'Gain'];
+
 export const CHOICES = {
   potential: ['Harmonic', 'Square well', 'Double well', 'Barrier box'],
   mapping: ['Probe', 'Scan'],
   output: ['Re / Im', 'Prob', 'Mono'],
-  lfoTarget: ['Depth', 'Width', 'Shift', 'Tilt'],
-  lfo2Target: ['Depth', 'Width', 'Shift', 'Tilt'],
+  lfoTarget: LFO_TARGETS,
+  lfo2Target: LFO_TARGETS,
 };
 
 // Float parameters: range lo..hi, skew centre (null for linear), default and unit
@@ -20,7 +24,7 @@ export const FLOATS = {
   anharmonic: { name: 'Anharmonic', lo: 0.0, hi: 0.1, centre: 0.01, def: 0.0 },
   field: { name: 'Field', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
   leak: { name: 'Leak', lo: 0.0, hi: 1.0, centre: null, def: 0.0 },
-  lean: { name: 'Lean', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
+  lean: { name: 'Stretch', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
   packetPos: { name: 'Packet pos', lo: -12.0, hi: 12.0, centre: null, def: 3.0 },
   momentum: { name: 'Momentum', lo: -6.0, hi: 6.0, centre: null, def: 0.0 },
   packetWidth: { name: 'Packet width', lo: 0.2, hi: 3.0, centre: null, def: 0.7 },
@@ -113,6 +117,14 @@ export const SHOWN_WHEN = {
   boxWidth: (p) => p.potential === 3,    // barrier box only
   probePos: (p) => p.mapping === 0,      // probe mapping only
   scanSpeed: (p) => p.mapping === 1,     // scan mapping only
+};
+
+// LFO targets that do nothing in the current potential or mapping: greyed out in the
+// target lists (as the plugin editor). Indices into LFO_TARGETS.
+export const TARGET_SHOWN_WHEN = {
+  5: (p) => p.potential === 3,    // Box width
+  10: (p) => p.mapping === 0,     // Probe pos
+  11: (p) => p.mapping === 1,     // Scan speed
 };
 
 // The fields applyPreset resets to the engine defaults before applying a preset.

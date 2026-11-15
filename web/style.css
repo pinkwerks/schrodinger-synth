@@ -159,7 +159,12 @@ header, .view, .group, .row, .keys-bar {
 
 /* falling snow, drawn behind nothing: it never takes clicks */
 #snow { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 50; }
-#snowToggle { padding: 3px 9px; }
+#snowToggle, .layer { padding: 3px 9px; }
+.layer[aria-pressed="false"] { opacity: 0.55; }
+/* Synth hidden: only the piano stays, pinned to the bottom so the road keeps its length */
+body.synth-hidden main > section:not(.keys) { display: none; }
+body.synth-hidden .keys { position: fixed; left: 16px; right: 16px; bottom: 16px; }
+body.scene-hidden #highway { visibility: hidden; }
 
 /* knobs that do not apply to the current mode (SHOWN_WHEN in params.js) */
 [hidden] { display: none !important; }

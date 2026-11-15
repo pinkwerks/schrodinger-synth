@@ -24,6 +24,8 @@
     <span id="midi" class="muted">MIDI: enabled with audio</span>
     <span id="status" class="muted">loading qs.wasm ...</span>
     <button id="snowToggle" title="Toggle the falling snow">❄ Snow</button>
+    <button id="synthToggle" class="layer" aria-pressed="true" title="Show or hide the synth panel: knobs, plot, presets and songs (the piano stays, at the bottom)">🎛 Synth</button>
+    <button id="sceneToggle" class="layer" aria-pressed="true" title="Show or hide the background scene: the road, its notes and the wavefunction scenery">🏔 Scene</button>
   </header>
   <canvas id="snow" aria-hidden="true"></canvas>
 
@@ -44,7 +46,7 @@
       <div class="presets">
         <span class="section-title">Presets</span>
         <span id="presets"></span>
-        <button id="reset" title="Back to the last preset, with both LFOs off and the envelope and gain at their defaults">↺ Reset</button>
+        <button id="reset" title="Back to how the page opens (the Barrier box), or to the last preset you picked, with both LFOs off and the envelope and gain at their defaults">↺ Reset</button>
         <button id="share" title="Copy a link that opens the synth with these settings">🔗 Copy link</button>
       </div>
       <div class="songs">
