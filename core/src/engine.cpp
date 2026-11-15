@@ -259,6 +259,7 @@ struct Engine::Impl {
         Params g = noteP;  // potential type and grid fixed at noteOn
         g.mass = p.mass;
         g.boxWidth = p.boxWidth;  // the box walls move live on the existing grid
+        g.lean = p.lean;
         for (int j = 0; j < n; ++j) {
             v[j] = potentialAt(g, x[j] - shift, depth, width, curvature) + slope * x[j];
             absorb[j] = absorberAt(p.leak, x[j], xMin, xMax);
@@ -591,7 +592,7 @@ void Engine::setParams(const Params& p) {
                       p.lfoTarget != m.p.lfoTarget || p.lfoAmount != m.p.lfoAmount ||
                       p.lfo2Target != m.p.lfo2Target || p.lfo2Amount != m.p.lfo2Amount ||
                       p.boxWidth != m.p.boxWidth || p.anharmonic != m.p.anharmonic ||
-                      p.field != m.p.field || p.leak != m.p.leak;
+                      p.field != m.p.field || p.leak != m.p.leak || p.lean != m.p.lean;
     const bool pitch = p.mapping != m.p.mapping || p.scanSpeed != m.p.scanSpeed;
     m.p = p;
     if (live) m.potentialDirty = true;

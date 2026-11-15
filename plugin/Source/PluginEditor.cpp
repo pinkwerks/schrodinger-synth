@@ -271,7 +271,7 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     addAndMakeVisible(waterfall_);
     view_.onSnapshot = [this](const qs::Snapshot& s) { waterfall_.pushSnapshot(s); };
 
-    addGroup("Potential", {id::potential}, {id::mass, id::depth, id::width, id::boxWidth, id::anharmonic, id::field, id::leak});
+    addGroup("Potential", {id::potential}, {id::mass, id::depth, id::width, id::boxWidth, id::anharmonic, id::field, id::lean, id::leak});
     addGroup("Packet", {}, {id::packetPos, id::momentum, id::packetWidth});
     addGroup("Readout", {id::mapping, id::output}, {id::probePos, id::scanSpeed});
     addGroup("Output / Envelope", {}, {id::gain, id::attack, id::decay, id::sustain, id::release});

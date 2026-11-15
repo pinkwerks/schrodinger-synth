@@ -403,6 +403,14 @@ static void testExtraPhysics() {
     std::printf("  double well, lowest left-well probability: field 0 -> %.2f, field +0.3 -> %.2f\n", f0, f1);
     CHECK(f1 > f0 + 0.2, "a field did not hold the packet in its well");
     {
+        auto p = paramsFor(ref::kCases[0]);
+        const auto a0 = qs::Engine::analyse(p);
+        p.lean = 1.0;
+        const auto a1 = qs::Engine::analyse(p);
+        std::printf("  lean: harmonic level spacing %.4f -> %.4f at lean 1 (expect about 1.6x)\n", a0.eRef, a1.eRef);
+        CHECK(a1.eRef > 1.4 * a0.eRef && a1.eRef < 1.8 * a0.eRef, "lean did not squeeze the harmonic well by about 1.6x");
+    }
+    {
         auto p = paramsFor(ref::kCases[1]);  // square well, packet above low walls
         p.depth = 1.0;
         p.leak = 1.0;

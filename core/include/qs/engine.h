@@ -106,6 +106,9 @@ struct Params {
                              // past the walls is lost, so the note decays physically, upper
                              // levels first (they tunnel out faster). No effect on a packet that
                              // never reaches the edges (e.g. the harmonic well).
+    real lean = 0.0;         // -1..1: tilt and squeeze at once. The shape is compressed toward
+                             // x = 0 by 1 + 0.6 |lean| (levels spread at once: the tone moves)
+                             // and tilted by 0.6 * lean * x. Web params index 30.
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static

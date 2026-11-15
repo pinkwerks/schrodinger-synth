@@ -55,7 +55,8 @@ def shape(p, x):
 
 def potential(p, x):
     # engine physics.h potentialAt: the shape plus terms every potential shares
-    return shape(p, x) + p.get("anharmonic", 0.0) * x**4 + p.get("field", 0.0) * x
+    lean = p.get("lean", 0.0)
+    return shape(p, x * (1 + 0.6 * abs(lean))) + p.get("anharmonic", 0.0) * x**4 + (p.get("field", 0.0) + 0.6 * lean) * x
 
 
 def packet(p, x, dx):
