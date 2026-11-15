@@ -10,7 +10,8 @@
 // Modes (setPolyphony):
 //   1      Mono. Voice 0 is a plain Engine: every call is forwarded to it unchanged and
 //          process() writes its output directly, so the result is bit-identical to a
-//          single Engine fed the same calls. noteOn on a sounding voice restarts it
+//          single Engine fed the same calls (setPitchBend scales the frequencies it is
+//          given; at 1, the default, they reach it unchanged). noteOn on a sounding voice restarts it
 //          (Engine::noteOn), noteOff ignores the key, and the caller owns legato
 //          through setPitch, as the plugin's held-key stack does today.
 //   2..8   Poly with that many voices. Each key gets its own voice, chosen in order:
@@ -28,9 +29,10 @@
 //          still waiting for its fade is kept: the note starts and is released after
 //          sounding for as long as its key was held. A second steal of a voice that is
 //          already fading replaces the waiting note and does not restart the ramp.
-//          setPitch is ignored in poly mode.
+//          setPitch is ignored in poly mode; setPitchBend moves every voice.
 //
-// Mixing (poly only): out = tanh(kMixDrive * sum of the voices' outputs), per channel.
+// Mixing (poly only): out = tanh(kMixDrive * sum of the voices' outputs), per channel, a
+// sound passed to process() (addLeft / addRight) counting as one more voice in the sum.
 // Each voice is a full Engine, so its output is already soft-clipped by its own tanh;
 // the mix curve keeps the poly sum inside +-1. kMixDrive = 1.08 is the drive that keeps one
 // voice at full gain closest to a single Engine. Measured 2026-11-14 by the test "poly
@@ -111,11 +113,15 @@
 //
 // The lane kernel is chosen at run time from what the CPU has (bestLaneIsa; setLaneIsa
 // forces another): Avx512 (one 8-lane vector per grid point), Avx2 (two of 4 lanes), Sse2
-// (four of 2, the x86-64 baseline) and Portable (2-lane generic vectors in plain C++: the
-// only kernel off x86-64, and the one a WebAssembly build would get; PolyEngine is not in
-// the web build). The library is a baseline x86-64 build: the AVX2 and AVX-512 kernels get
-// their instruction sets per function, so one binary runs on any x86-64 CPU. Avx512 and
-// Avx2 agree bit for bit, and so do Sse2 and Portable.
+// (four of 2, the x86-64 baseline), Simd128 (four of 2 in WebAssembly SIMD128's f64x2, the
+// widest vector wasm has: the browser's kernel, in every build with -msimd128, as
+// web/build.sh makes qs.wasm) and Portable (2-lane generic vectors in plain C++: the only
+// kernel elsewhere off x86-64). The library is a baseline x86-64 build: the AVX2 and AVX-512
+// kernels get their instruction sets per function, so one binary runs on any x86-64 CPU.
+// Avx512 and Avx2 agree bit for bit, and so do Sse2, Simd128 and Portable (Simd128 against
+// Portable in wasm: web/test/node_test.mjs, which also measures one SIMD128 lane step within
+// 1.8e-14 of the scalar step on the square well, the test allowing 1e-13, and the wasm
+// output within one float step of native SSE2 at the same budget).
 //
 // CPU budget (poly): every sounding Probe voice may take at most passBudget() solver
 // steps per sample (Engine::setMaxSubsteps), whatever the other voices do. On Avx512, and
@@ -128,11 +134,13 @@
 //   Avx512, Avx2     kPassBudgetFma = kMaxSubsteps, which never binds: every note from C7
 //                    up takes kMaxSubsteps, and 8 voices at 6 steps cost 54% (AVX-512) and
 //                    66% (AVX2), so every chord up to C8 at 48 kHz plays at its full need.
-//   Sse2, Portable   kPassBudgetBase = 2: 8 voices at 2 steps cost 50%; at 6 they would
-//                    cost about 150%. Sse2 is what an x86-64 CPU without AVX2 and FMA gets,
-//                    and every MSVC build (the AVX kernels need GCC or Clang); Portable is
-//                    what every other architecture gets, ARM included. Portable's budget
-//                    comes from its timings on x86-64: no other architecture was measured.
+//   Sse2, Simd128,   kPassBudgetBase = 2: 8 voices at 2 steps cost 50%; at 6 they would
+//   Portable         cost about 150%. Sse2 is what an x86-64 CPU without AVX2 and FMA gets,
+//                    and every MSVC build (the AVX kernels need GCC or Clang); Simd128 is
+//                    what the browser gets (the wasm table below: 8 voices at 2 steps take
+//                    60% of the 2.67 ms quantum, at 6 about 150%); Portable is what every
+//                    other architecture gets, ARM included. Portable's budget comes from
+//                    its timings on x86-64: no other architecture was measured.
 // The cap holds for a note played alone too, so on Sse2 and Portable a lone C7 in poly
 // mode takes 2 steps: its |psi|^2 pitch is 8.5 cents below the same note at 6 steps (E7:
 // 14.8 cents; the test "pitch of every voice of a chord", whose capped voices take the
@@ -187,6 +195,26 @@
 // note. The absorber costs the lanes nothing (its factor is folded into their
 // coefficients). Scan voices stay on the fused sweep, so the lane columns of the Scan row
 // are that sweep.
+//
+// WebAssembly (qs.wasm, web/build.sh): measured 2026-11-15 in Node 24 on the same laptop
+// (load average 6 to 8 from other work), microseconds per 128-sample quantum at 48 kHz
+// (2667 is real time), harmonic preset, every voice its own key, each cell the best of 3
+// means over 1 s; Chrome 157 headless gave the same within 10% (762 and 1565 for C5..E7 x 4
+// and x 8 at budget 2, 1686 for one Engine at A6):
+//   notes        voices budget steps  simd128 portable  fused
+//   A2 (110 Hz)     4      2      1       370      369     676
+//   A2 (110 Hz)     8      2      1       839      810    1395
+//   A4 (440 Hz)     4      2      2       811      788    1375
+//   A4 (440 Hz)     8      2      2      1616     1627    2734
+//   C5..E7          4      2      2       793      786    1378
+//   C5..E7          4      6   2..6      1880     1910    2742
+//   C5..E7          8      2      2      1600     1588    2656
+//   C5..E7          8      3   2..3      2513     2640    3819
+//   C5..E7          8      6   2..6      4000     4189    5870
+// A pass costs about 200 per pair of sounding voices (the kernel alone: 1.6 us per 2-lane
+// vector and step), so the cost grows with the voices, as Sse2's does natively; one scalar
+// Engine step costs about 280, an Engine at A6 (6 steps) about 1700. Simd128 measures the same
+// as Portable, whose generic vectors the compiler already lowers to f64x2.
 #pragma once
 
 #include <cstdint>
@@ -202,7 +230,7 @@ constexpr real kMixDrive = 1.08;       // see "Mixing" above
 constexpr real kStealSeconds = 0.005;  // fade-out of a stolen or retriggered voice
 
 // The instruction set of the lane kernel (see "Stepping" above).
-enum class LaneIsa : int { Portable = 0, Sse2 = 1, Avx2 = 2, Avx512 = 3 };
+enum class LaneIsa : int { Portable = 0, Sse2 = 1, Avx2 = 2, Avx512 = 3, Simd128 = 4 };
 // How process() steps the voices: Lanes (the default); Fused, every voice in the scalar
 // fused sweep (Engine::stepTogether); PerVoice, each voice by its own Engine::process.
 // Fused and PerVoice are the references the tests compare the lanes with. LanesChecked, a
@@ -215,7 +243,7 @@ enum class Stepping : int { Lanes = 0, Fused = 1, PerVoice = 2, LanesChecked = 3
 
 // Most solver passes per sample (see "CPU budget" above), by the CPU's best lane kernel.
 constexpr int kPassBudgetFma = kMaxSubsteps;  // Avx512, Avx2: never binds
-constexpr int kPassBudgetBase = 2;            // Sse2, Portable
+constexpr int kPassBudgetBase = 2;            // Sse2, Simd128, Portable
 
 namespace lanes {
 struct Bank;
@@ -241,11 +269,22 @@ public:
     void noteOff(int key);                              // RT. Mono: key ignored
     void setPitch(real freqHz);                         // RT. Mono legato only
     void allNotesOff();                                 // RT. Releases every note (no cut)
+    // RT. Pitch bend: every voice plays at its note's frequency times `factor` (1 = none;
+    // a factor that is not finite and positive is ignored). The sounding voices move at once
+    // (Engine::setPitch: no restart), and notes started later start bent. At 1 every
+    // frequency reaches the voices unchanged, bit for bit.
+    void setPitchBend(real factor);
 
-    void process(float* left, float* right, int numSamples);  // RT, overwrites
+    // RT, overwrites. addLeft / addRight (both null, or both n samples that do not overlap
+    // left / right) are another sound mixed in as one more voice: in poly mode they join the
+    // voices' sum before the mix curve, out = tanh(kMixDrive * (sum + add)), and in mono they
+    // are added to the output as mono plays its voice, without the curve.
+    void process(float* left, float* right, int numSamples, const float* addLeft = nullptr,
+                 const float* addRight = nullptr);
 
     // RT. The most recently started voice that is still sounding, otherwise the last
-    // one started. serial counts snapshot() calls on this PolyEngine.
+    // one started (as silent: active false, envelope 0). serial counts snapshot() calls on
+    // this PolyEngine.
     void snapshot(Snapshot& out) const;
 
     int activeVoices() const;  // RT. Voices producing sound, fading ones included
@@ -288,6 +327,7 @@ private:
         std::unique_ptr<Engine> engine;
         enum class State { Free, On, Fading } state = State::Free;
         int key = -1;
+        real freq = 110.0;     // the note's frequency before the pitch bend
         bool held = false;
         std::uint64_t startOrder = 0, releaseOrder = 0;
         int fadePos = 0;
@@ -303,8 +343,9 @@ private:
     void startNow(Slot& s, int key, real freqHz, float velocity, std::uint64_t order);
     void shareSteps();
     void renderSlot(Slot& s, float* l, float* r, int n);
-    void renderMix(float* left, float* right, int n);
-    void renderMixFused(float* left, float* right, int n);
+    void renderMix(float* left, float* right, int n, const float* addL, const float* addR);
+    void renderMixFused(float* left, float* right, int n, const float* addL, const float* addR);
+    void mixOut(float* left, float* right, int n, const float* addL, const float* addR);
 
     std::vector<Slot> slots_;
     int polyphony_ = 1;
@@ -323,6 +364,7 @@ private:
     void (*kernel_)(const lanes::Bank&, unsigned) = nullptr;
     LaneIsa laneIsa_ = LaneIsa::Portable;
     int passBudget_ = kMaxSubsteps;
+    real bend_ = 1.0;  // setPitchBend
 };
 
 }  // namespace qs

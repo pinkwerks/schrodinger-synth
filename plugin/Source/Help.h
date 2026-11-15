@@ -54,8 +54,8 @@ inline juce::String helpFor(const juce::String& id) {
         {"voices", "How many notes can sound at once, each its own simulation. Mono: one note, and a key pressed "
                    "while another is held moves the sounding note to its pitch without restarting it (last note wins). 2 to 8: "
                    "chords; past that, the note released longest ago, or else the oldest held one, is taken over. "
-                   "On processors without AVX2, poly voices take at most 2 solver steps, so the highest notes go "
-                   "slightly flat."},
+                   "On processors without AVX2, and in the browser, poly voices take at most 2 solver steps, so "
+                   "the highest notes go slightly flat."},
     };
     // LFO 2 shares LFO 1's text
     const juce::String key = id.replace("lfo2", "lfo");

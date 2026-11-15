@@ -1,5 +1,5 @@
-// AudioWorkletProcessor that owns the qs::Engine (qs.wasm) and renders it, and a
-// second engine that sings the choir an octave away.
+// AudioWorkletProcessor that owns the qs::Engine (qs.wasm) and renders it, a second
+// engine that sings the choir an octave away, and a qs::PolyEngine for Voices 2 to 8.
 //
 // Self-contained on purpose: no imports, no fetch, no timers. The main thread posts
 // the wasm bytes in processorOptions.wasmBytes; the module is instantiated here.
@@ -7,10 +7,15 @@
 // Messages in (port):
 //   { type: 'params', values: Float64Array(31) }   C field order (src/qs_wasm.cpp)
 //   { type: 'eRef', value }                         0 = engine's classical estimate
-//   { type: 'noteOn', note, velocity, time?, source? }   velocity 0..1
-//   { type: 'noteOff', note, time?, source? }
+//   { type: 'noteOn', note, velocity, time?, source?, track?, melody? }   velocity 0..1
+//   { type: 'noteOff', note, time?, source?, track?, melody? }
+//                                                   a song's notes carry their MIDI track;
+//                                                   melody is true on the song's melody
+//                                                   track and false on its other parts
+//                                                   when the song names its melody
 //   { type: 'allNotesOff', time?, source? }
 //   { type: 'cancel', source }                      drop queued events from source
+//   { type: 'voices', value }                       1 mono (the default here), 2..8 poly
 //   { type: 'recycle', buffer }                     return a snapshot buffer
 //   { type: 'choir', on }                           the formant voice on or off
 //   { type: 'choirMix', value }                     0 the note alone .. 1 the choir alone
@@ -105,8 +110,32 @@
 // across one quantum. The worklet starts at mix 1, unison (the page sends its own defaults).
 
 // Params and eRef are applied at the start of every quantum, before its events,
-// as the plugin's processBlock does. Note handling is monophonic, last-note
-// priority, as SchrodingerAudioProcessor::handleMidi (which has no minimum gate).
+// as the plugin's processBlock does. In mono (Voices 1) note handling is monophonic,
+// last-note priority, as SchrodingerAudioProcessor::handleMidiMono (which has no minimum
+// gate): live notes and a song's melody play on the one engine, and a song that names its
+// melody does not play its other parts. A song that names none plays every track there.
+//
+// Voices 2 to 8 (poly). A song's melody (the track it names as such) keeps the mono engine,
+// a voice of its own that no other note takes over, with the choir path below unchanged: the
+// choir sings the melody only. Every other note goes to a qs::PolyEngine with that many
+// voices, by key (core/include/qs/poly.h: allocation, the 5 ms fade of a stolen voice, the mix
+// curve tanh(1.08 x sum)): a live note's key is its pitch, a song note's 128 * (1 + track) +
+// pitch, so a unison between two parts is two voices. Live notes play plain. A note-off goes
+// to the engine its note-on went to, so a change of Voices never leaves a note hanging. The
+// mono path's output (the melody with its choir) joins the poly voices' sum before the
+// curve, as one more voice, so the quantum renders in two passes: the mono engine split at
+// its events, then the PolyEngine split at its own. On Probe presets every poly voice takes
+// at most the PolyEngine's pass budget of solver steps per sample (2 in wasm, see qs/poly.h
+// "CPU budget"), and the melody engine and the choir's second engine together take at most
+// POLY_STEP_BUDGET: the melody engine is capped there, so its notes stay in tune to A5 on
+// Harmonic, and the second engine, never capped (a capped octave sounds flat), sings away
+// from unison only where both fit. On Scan presets nothing is capped, as in PolyEngine: the
+// cap follows the mapping at the start of each quantum.
+// Pitch bend moves every voice. The live minimum gate applies per key. Snapshots come from
+// the mono engine while it sounds, otherwise from the PolyEngine's newest sounding voice,
+// whose envelope level fills slot 14. Leaving poly fades the poly voices out over 5 ms (their
+// keys are forgotten) and uncaps the mono engine; once they are silent the output is the mono
+// path's alone, bit for bit.
 
 const SNAP_HEADER = 16;
 const MAX_GRID = 1024;
@@ -130,6 +159,8 @@ const BAL_TAU = 0.4;      // seconds: the level followers behind the mix's loudn
 const BAL_MAX = 8;        // the match scales the level ratio by at most this either way (18 dB)
 const BAL_FLOOR = 1e-8;   // a quantum quieter than this mean square (-80 dB) leaves the followers alone
 const KNEE_MIN = 0.5;     // the soft knee never starts lower
+const MAX_VOICES = 8;     // qs::kMaxVoices: the PolyEngine's voices, all allocated at init
+const POLY_STEP_BUDGET = 3; // poly, Probe: the melody engine's and the choir's second engine's steps per sample together (the melody engine's cap)
 
 function midiToHz(note) {
   return 440 * Math.pow(2, (note - 69) / 12);
@@ -194,6 +225,14 @@ class QsProcessor extends AudioWorkletProcessor {
     this.h2Mul = 1;             // its pitch factor
     this.noteVel = 0;           // velocity of the note that started from no key held
     this.nextFrame = 0;         // first frame not yet rendered
+    // voices
+    this.voices = 1;            // wanted: 1 mono, 2..MAX_VOICES poly (applied at the start of a quantum)
+    this.poly = false;          // in use
+    this.where = new Map();     // key of a note that started -> 1 the mono engine, 2 the PolyEngine
+    this.pOn = new Map();       // PolyEngine key -> frame its note started (the live minimum gate)
+    this.pGated = new Map();    // PolyEngine key -> queue entry of its deferred live note-off
+    this.capSet = 6;            // the melody engine's step cap as last set (6, qs::kMaxSubsteps, is none)
+    this.pEvents = [];          // this quantum's PolyEngine events, flat: offset, event, ...
     this.port.onmessage = (e) => this.onMessage(e.data);
 
     const bytes = options && options.processorOptions && options.processorOptions.wasmBytes;
@@ -240,6 +279,14 @@ class QsProcessor extends AudioWorkletProcessor {
     this.wrPtr = x.qs_malloc(4 * MAX_BLOCK);
     this.heapWL = new Float32Array(x.memory.buffer, this.wlPtr, MAX_BLOCK);
     this.heapWR = new Float32Array(x.memory.buffer, this.wrPtr, MAX_BLOCK);
+    // the poly voices (mono until Voices asks for more) and their output
+    this.p = x.qs_poly_create(MAX_VOICES, GRID_POINTS);
+    x.qs_poly_prepare(this.p, sampleRate, MAX_BLOCK);
+    x.qs_poly_set_pitch_bend(this.p, this.bendMul);
+    this.plPtr = x.qs_malloc(4 * MAX_BLOCK);
+    this.prPtr = x.qs_malloc(4 * MAX_BLOCK);
+    this.heapPL = new Float32Array(x.memory.buffer, this.plPtr, MAX_BLOCK);
+    this.heapPR = new Float32Array(x.memory.buffer, this.prPtr, MAX_BLOCK);
     if (this.liveIndex >= 0) this.loadVowel(this.liveIndex);
     if (this.anchorT < 0) this.anchorF.set(this.liveF);  // nothing reached yet: the live vowel
     this.nextFrame = Math.max(this.nextFrame, currentFrame);
@@ -277,11 +324,17 @@ class QsProcessor extends AudioWorkletProcessor {
           this.x.qs_set_pitch(this.h, hz);
           if (this.h2Run && this.h2Note) this.h2Follow(hz, false);
         }
+        if (this.x) this.x.qs_poly_set_pitch_bend(this.p, this.bendMul);  // every poly voice, and the notes still to come
         break;
       }
       case 'cancel':
         this.queue = this.queue.filter((q) => q.ev.source !== m.source);
         break;
+      case 'voices': {
+        const v = Math.round(+m.value);
+        if (v >= 1 && v <= MAX_VOICES) this.voices = v;
+        break;
+      }
       case 'choir':
         this.choirOn = !!m.on;
         break;
@@ -393,6 +446,12 @@ class QsProcessor extends AudioWorkletProcessor {
   // Scan steps once per hop and costs about the same at any octave.
   stepsFit(o) {
     if (o === 0 || !this.probe()) return true;
+    if (this.poly) {
+      // the melody engine is capped at POLY_STEP_BUDGET; the second engine is never capped
+      // (a capped octave would sound flat), so it needs its note's full steps
+      const need = this.x.qs_substep_need(this.h);
+      return Math.min(need, POLY_STEP_BUDGET) + Math.min(6, Math.ceil(need * Math.pow(2, o))) <= POLY_STEP_BUDGET;
+    }
     const s1 = this.x.qs_substeps(this.h);
     return s1 + Math.min(6, Math.ceil(s1 * Math.pow(2, o))) <= STEP_BUDGET;
   }
@@ -403,6 +462,84 @@ class QsProcessor extends AudioWorkletProcessor {
   fitOctave(o) {
     while (o !== 0 && !this.stepsFit(o)) o -= Math.sign(o);
     return o;
+  }
+
+  // ---- voices
+
+  // Where a note starts: 1 the mono engine, 2 the PolyEngine, 0 nowhere (see Voices above).
+  route(ev) {
+    const song = typeof ev.track === 'number';
+    if (this.poly) return song && ev.melody === true ? 1 : 2;
+    return song && ev.melody === false ? 0 : 1;
+  }
+
+  // A note's key: its pitch when live, 128 * (1 + track) + pitch from a song.
+  key(ev) { return typeof ev.track === 'number' ? 128 * (1 + ev.track) + ev.note : ev.note; }
+
+  // A change of Voices, at the start of a quantum.
+  applyVoices() {
+    const x = this.x, poly = this.voices > 1;
+    if (poly === this.poly && (!poly || x.qs_poly_polyphony(this.p) === this.voices)) return;
+    if (poly) {
+      x.qs_poly_set_polyphony(this.p, this.voices);  // a lower count fades out the voices above it
+    } else {
+      x.qs_poly_set_polyphony(this.p, 1);  // every poly voice fades out over 5 ms and its key is forgotten
+      for (const [k, w] of this.where) if (w === 2) this.where.delete(k);
+      this.pOn.clear();
+      this.dropPGated();
+    }
+    this.poly = poly;
+  }
+
+  // A PolyEngine note event at offset `at` of the quantum starting at `start`, kept for the
+  // second pass. A live note-off less than MIN_GATE after its key's note-on is deferred to
+  // MIN_GATE after it, and a press of that key before then owns the release, as in mono.
+  // A deferred note-off is tagged with its engine (`to`) and goes there whatever the key
+  // was struck on since; an All notes off or a change to Mono drops the PolyEngine's.
+  queueP(ev, k, start, at) {
+    if (ev.type === 'noteOn') {
+      const g = this.pGated.get(k);
+      if (g) {
+        const i = this.queue.indexOf(g);
+        if (i >= 0) this.queue.splice(i, 1);
+        this.pGated.delete(k);
+      }
+      this.where.set(k, 2);
+      this.pOn.set(k, start + at);
+    } else {
+      const on = this.pOn.get(k);
+      if (typeof ev.time !== 'number' && on !== undefined && start + at < on + this.minGate) {
+        this.pGated.set(k, this.enqueue({ ...ev, time: (on + this.minGate) / sampleRate, to: 2 }));
+        return;
+      }
+      if (this.pGated.get(k)?.ev === ev) this.pGated.delete(k);
+      if (this.where.get(k) === 2) { this.where.delete(k); this.pOn.delete(k); }
+    }
+    this.pEvents.push(at, ev);
+  }
+
+  // Drops the PolyEngine's deferred live note-offs from the queue, so that one cannot
+  // release the same key struck again after an All notes off or a change to Mono.
+  dropPGated() {
+    for (const g of this.pGated.values()) {
+      const i = this.queue.indexOf(g);
+      if (i >= 0) this.queue.splice(i, 1);
+    }
+    this.pGated.clear();
+  }
+
+  handleP(ev) {
+    const x = this.x;
+    if (ev.type === 'noteOn') x.qs_poly_note_on(this.p, this.key(ev), midiToHz(ev.note), Math.min(1, Math.max(0, +ev.velocity)));
+    else if (ev.type === 'noteOff') x.qs_poly_note_off(this.p, this.key(ev));
+    else x.qs_poly_all_notes_off(this.p);
+  }
+
+  // The PolyEngine over [from, to) of the quantum, with the mono path's output there (the
+  // melody and its choir, or silence) mixed in as one more voice.
+  renderP(from, to) {
+    if (to <= from) return;
+    this.x.qs_poly_process(this.p, this.plPtr + 4 * from, this.prPtr + 4 * from, to - from, this.lPtr + 4 * from, this.rPtr + 4 * from);
   }
 
   // ---- choir
@@ -726,18 +863,29 @@ class QsProcessor extends AudioWorkletProcessor {
     }
     const x = this.x, h = this.h;
 
+    this.applyVoices();
     if (this.params) {
       if (this.paramsDirty) { this.heapP.set(this.params); this.paramsDirty = false; }
       x.qs_set_params(h, this.pPtr);
     }
+    // the melody engine's cap: POLY_STEP_BUDGET beside the poly voices on Probe, as
+    // PolyEngine::shareSteps caps only Probe voices; otherwise none (qs::kMaxSubsteps)
+    const cap = this.poly && this.probe() ? POLY_STEP_BUDGET : 6;
+    if (cap !== this.capSet) { x.qs_set_max_substeps(h, cap); this.capSet = cap; }
     x.qs_set_reference_energy(h, this.eRef);
+    // the PolyEngine runs in poly mode, and after it until its voices have faded out
+    const pUsed = this.poly || x.qs_poly_active_voices(this.p) > 0;
+    if (pUsed) {
+      if (this.params) x.qs_poly_set_params(this.p, this.pPtr);
+      x.qs_poly_set_reference_energy(this.p, this.eRef);
+    }
     if (this.eNote === 0 && this.eRef > 0 && x.qs_active(h)) this.eNote = this.eRef;  // a note on the classical estimate takes the first one
     // the step budget: a new wanted octave is fitted afresh; otherwise the choir only moves
     // towards unison here (a legato note went up), and back up at a note from idle
     if (this.octave !== this.capFor) { this.capFor = this.octave; this.octCap = this.fitOctave(this.octave); }
     else if (!this.stepsFit(this.octCap)) this.octCap = this.fitOctave(this.octCap);
     else if (this.h2Run && this.h2Note && this.octCap === this.octUsed && this.octCap !== 0 && this.probe() &&
-             x.qs_substeps(h) + x.qs_substeps(this.h2) > STEP_BUDGET) {
+             x.qs_substeps(h) + x.qs_substeps(this.h2) > (this.poly ? POLY_STEP_BUDGET : STEP_BUDGET)) {
       this.octCap = this.fitOctave(this.octCap - Math.sign(this.octCap));  // the steps taken, should they pass the bound
     }
     // the choir's engine: driven while the voice sounds at an octave other than unison and the mix lets it be heard
@@ -751,15 +899,29 @@ class QsProcessor extends AudioWorkletProcessor {
     }
 
     const start = currentFrame;
-    let pos = 0;
+    let pos = 0, pPos = 0;  // where the mono engine and the PolyEngine's events have reached
     while (this.queue.length > 0 && this.queue[0].frame < start + n) {
       const { frame, ev } = this.queue.shift();
+      let k = -1, w = 1;
+      if (ev.type !== 'allNotesOff') {
+        k = this.key(ev);
+        w = ev.type === 'noteOn' ? this.route(ev) : ev.to ?? this.where.get(k) ?? this.route(ev);
+        if (w === 0) continue;  // a song's other part, in mono
+      }
+      if (w === 2 || (ev.type === 'allNotesOff' && this.poly)) {  // the PolyEngine's, for the second pass
+        const atP = Math.min(n, Math.max(pPos, frame - start));
+        pPos = atP;
+        if (w === 2) { this.queueP(ev, k, start, atP); continue; }
+        this.pEvents.push(atP, ev);
+      }
+      if (ev.type === 'allNotesOff') { this.where.clear(); this.pOn.clear(); this.dropPGated(); }
+      // the mono engine, as it always played
       const at = Math.min(n, Math.max(pos, frame - start));
       this.render(pos, at);
       pos = at;
       if (ev.type === 'noteOff' && typeof ev.time !== 'number' && this.held.length === 1 &&
           this.held[0] === ev.note && start + pos < this.onFrame + this.minGate) {
-        this.gated = this.enqueue({ ...ev, time: (this.onFrame + this.minGate) / sampleRate });
+        this.gated = this.enqueue({ ...ev, time: (this.onFrame + this.minGate) / sampleRate, to: 1 });
         continue;
       }
       if (this.gated && ev === this.gated.ev) this.gated = null;
@@ -771,7 +933,10 @@ class QsProcessor extends AudioWorkletProcessor {
       }
       const wasIdle = this.held.length === 0;
       this.handle(ev);
-      if (ev.type === 'noteOn' && wasIdle) this.onFrame = start + pos;
+      if (ev.type === 'noteOn') {
+        this.where.set(k, 1);
+        if (wasIdle) this.onFrame = start + pos;
+      } else if (ev.type === 'noteOff' && this.where.get(k) === 1) this.where.delete(k);
     }
     this.render(pos, n);
     this.advanceEnv(n);
@@ -785,8 +950,24 @@ class QsProcessor extends AudioWorkletProcessor {
       this.glideToLive();
     }
 
-    L.set(this.heapL.subarray(0, n));
-    if (R) R.set(this.heapR.subarray(0, n));
+    // the second pass: the PolyEngine split at its events, with the mono path mixed in
+    let outL = this.heapL, outR = this.heapR;
+    if (pUsed || this.pEvents.length > 0) {
+      let p0 = 0;
+      for (let i = 0; i < this.pEvents.length; i += 2) {
+        const at = this.pEvents[i];
+        this.renderP(p0, at);
+        p0 = at;
+        this.handleP(this.pEvents[i + 1]);
+      }
+      this.renderP(p0, n);
+      this.pEvents.length = 0;
+      outL = this.heapPL;
+      outR = this.heapPR;
+    }
+
+    L.set(outL.subarray(0, n));
+    if (R) R.set(outR.subarray(0, n));
     for (let c = 2; c < out.length; ++c) out[c].fill(0);
 
     this.samplesToSnapshot -= n;
@@ -826,9 +1007,12 @@ class QsProcessor extends AudioWorkletProcessor {
       if (this.inFlight >= MAX_SNAPSHOTS_IN_FLIGHT) return;  // the main thread is behind: skip
       buf = new Float32Array(SNAP_FLOATS);
     }
-    const count = this.x.qs_snapshot(this.h, this.sPtr);
+    // poly: the mono engine while it sounds (it plays only the sung melody there), otherwise
+    // the PolyEngine's newest sounding voice with its envelope's level in slot 14
+    const fromPoly = this.poly && !this.x.qs_active(this.h);
+    const count = fromPoly ? this.x.qs_poly_snapshot(this.p, this.sPtr) : this.x.qs_snapshot(this.h, this.sPtr);
     buf.set(this.heapS.subarray(0, count));
-    buf[14] = this.x.qs_active(this.h) ? this.env : 0;  // the envelope's level (qs-api.js SNAP.env)
+    if (!fromPoly) buf[14] = this.x.qs_active(this.h) ? this.env : 0;  // the envelope's level (qs-api.js SNAP.env)
     this.inFlight++;
     this.port.postMessage({ type: 'snapshot', buffer: buf, count }, [buf.buffer]);
   }

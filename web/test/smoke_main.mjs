@@ -12,9 +12,11 @@
 //     and decides what happens at a song's end;
 //   - the Choir toggle (off by default), Vowel, Mix (0.5) and Octave (+1) are remembered
 //     and reach the worklet, Mix and Octave dimmed while the choir is off; a song posts its choir timeline at its own times, untouched by
-//     transposition, and Stop sends voiceClear.
+//     transposition, and Stop sends voiceClear;
+//   - Voices (Mono, 2 to 8, default 4) has the plugin's hover help, is remembered, reaches the
+//     worklet, and travels in the link when it is not the default; a link's voices are used.
 //
-//   A second and third run of this file (SMOKE_STORED) boot with Mix and Octave already in
+//   Further runs of this file (SMOKE_STORED) boot with Mix, Octave and Voices already in
 //   storage, valid and invalid, and check what the controls and the worklet get.
 //
 //   node web/test/smoke_main.mjs      (run by node_test.mjs)
@@ -187,14 +189,15 @@ check(document.getElementById('groups').children.length === 6, 'six control grou
 check(document.getElementById('presets').children.length === 4, 'four preset buttons');
 const $ = (id) => document.getElementById(id);
 if (preStored) {
-  const { mix, octave } = preStored;
-  check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave),
-    `stored ${JSON.stringify(preStored.stored)}: the controls open on Mix ${$('choirMix').value} and Octave ${$('choirOctave').value} (want ${mix}, ${octave})`);
+  const { mix, octave, voices = 4 } = preStored;
+  check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave) && $('voices').value === String(voices),
+    `stored ${JSON.stringify(preStored.stored)}: the controls open on Mix ${$('choirMix').value}, Octave ${$('choirOctave').value} and Voices ${$('voices').value} (want ${mix}, ${octave}, ${voices})`);
   await fire($('audio'), 'click');
   for (let i = 0; i < 50 && !nodePort; ++i) await tick();
   const sent = nodeMessages.map((x) => x.m);
-  const m = sent.find((x) => x.type === 'choirMix'), o = sent.find((x) => x.type === 'choirOctave');
-  check(m && m.value === mix && o && o.value === octave, `stored ${JSON.stringify(preStored.stored)}: Start audio sends Mix ${m && m.value} and Octave ${o && o.value}`);
+  const m = sent.find((x) => x.type === 'choirMix'), o = sent.find((x) => x.type === 'choirOctave'), v = sent.find((x) => x.type === 'voices');
+  check(m && m.value === mix && o && o.value === octave && v && v.value === voices,
+    `stored ${JSON.stringify(preStored.stored)}: Start audio sends Mix ${m && m.value}, Octave ${o && o.value} and Voices ${v && v.value}`);
   console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);
   process.exit(failures === 0 ? 0 : 1);
 }
@@ -206,6 +209,13 @@ check($('choir').checked === false && !stored.has('choir') && $('vowel').value =
 check($('choirMix').value === '0.5' && $('choirOctave').value === '1' && $('choirOctave').children.map((o) => `${o.value}:${o.text}`).join(',') === '-1:-1,0:Unison,1:+1,2:+2' &&
   !stored.has('choirMix') && !stored.has('choirOctave') && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
   'Mix defaults to 0.5 and Octave (-1, Unison, +1, +2) to +1, both dimmed while the choir is off');
+{
+  const { HELP } = await import('../help.js');
+  const title = $('voicesLabel').title;
+  check($('voices').value === '4' && $('voices').children.map((o) => `${o.value}:${o.text}`).join(',') === '1:Mono,2:2,3:3,4:4,5:5,6:6,7:7,8:8' &&
+    !stored.has('voices') && title.startsWith(HELP.voices) && /Songs: in Mono only the melody plays/.test(title),
+    "Voices offers Mono and 2 to 8 and defaults to 4, with the plugin's hover help and a line on what it means for songs");
+}
 
 await fire(document.getElementById('audio'), 'click');
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
@@ -218,6 +228,7 @@ check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.valu
 check(types[2] === 'voiceVowel' && nodeMessages[2].m.index === 0 && types[3] === 'choirMix' && nodeMessages[3].m.value === 0.5 &&
   types[4] === 'choirOctave' && nodeMessages[4].m.value === 1 && types[5] === 'choir' && nodeMessages[5].m.on === false,
   `after params and eRef, the node gets the live vowel, the choir's mix (0.5) and octave (+1), then the choir state (${types.slice(2, 6).join(',')})`);
+check(types[6] === 'voices' && nodeMessages[6].m.value === 4, `then the voices (${types[6]} ${nodeMessages[6] && nodeMessages[6].m.value})`);
 
 for (const fn of winListeners.keydown || []) fn({ code: 'KeyA', repeat: false, target: {}, preventDefault() {} });
 for (const fn of winListeners.keyup || []) fn({ code: 'KeyA', target: {}, preventDefault() {} });
@@ -540,17 +551,38 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('play'), 'click');  // Stop
 }
 
-// ---- Mix and Octave read back from storage at load: valid values, then junk (the defaults)
-for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1' }, mix: 0.3, octave: -1 },
-  { stored: { choirMix: '7', choirOctave: 'abc' }, mix: 0.5, octave: 1 },
-  { stored: { choirMix: 'abc', choirOctave: '7' }, mix: 0.5, octave: 1 }]) {
+// ---- Voices: remembered, sent, in the link only when not the default; a link's voices are used
+{
+  let at = nodeMessages.length;
+  $('voices').value = '8';
+  await fire($('voices'), 'change');
+  for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
+  const sent = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'voices');
+  check(stored.get('voices') === '8' && sent.length === 1 && sent[0].value === 8 && $('voices').blurs >= 1 && /(^|&|#)voices=8(&|$)/.test(String(location.hash)),
+    `Voices 8 is remembered, sent to the worklet, gives the keys back and is in the link (${location.hash})`);
+  $('voices').value = '4';
+  await fire($('voices'), 'change');
+  for (let i = 0; i < 70; ++i) await tick();
+  check(stored.get('voices') === '4' && !/voices=/.test(String(location.hash)), 'back at the default (4), the link leaves Voices out');
+  at = nodeMessages.length;
+  location.hash = '#v=2&voices=1';
+  for (const fn of winListeners.hashchange || []) fn();
+  const fromLink = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'voices');
+  check($('voices').value === '1' && stored.get('voices') === '1' && fromLink.length === 1 && fromLink[0].value === 1,
+    "a link carrying voices=1 sets Mono, remembers it and sends it");
+}
+
+// ---- Mix, Octave and Voices read back from storage at load: valid values, then junk (the defaults)
+for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1', voices: '1' }, mix: 0.3, octave: -1, voices: 1 },
+  { stored: { choirMix: '7', choirOctave: 'abc', voices: '9' }, mix: 0.5, octave: 1, voices: 4 },
+  { stored: { choirMix: 'abc', choirOctave: '7', voices: 'x' }, mix: 0.5, octave: 1, voices: 4 }]) {
   let out = '', ok = true;
   try {
     out = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, SMOKE_STORED: JSON.stringify(pre) }, stdio: 'pipe', timeout: 60000 }).toString();
   } catch (e) { out = String(e.stdout || e.message); ok = false; }
   const lines = out.split('\n').filter((l) => /^(PASS|FAIL) {2}smoke: stored/.test(l));
   for (const l of lines) console.log(l);
-  check(ok && lines.length === 2 && lines.every((l) => l.startsWith('PASS')), `a page loaded with ${JSON.stringify(pre.stored)} stored restores and sends Mix ${pre.mix} and Octave ${pre.octave}`);
+  check(ok && lines.length === 2 && lines.every((l) => l.startsWith('PASS')), `a page loaded with ${JSON.stringify(pre.stored)} stored restores and sends Mix ${pre.mix}, Octave ${pre.octave} and Voices ${pre.voices}`);
 }
 
 console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);

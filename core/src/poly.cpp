@@ -94,9 +94,10 @@ void PolyEngine::startFade(Slot& s) {
 }
 
 void PolyEngine::startNow(Slot& s, int key, real freqHz, float velocity, std::uint64_t order) {
-    s.engine->noteOn(freqHz, velocity);
+    s.engine->noteOn(freqHz * bend_, velocity);
     s.state = Slot::State::On;
     s.key = key;
+    s.freq = freqHz;
     s.held = true;
     s.startOrder = order;
     s.offCountdown = 0;
@@ -235,7 +236,19 @@ void PolyEngine::setPitch(real freqHz) {
     if (polyphony_ != 1) return;
     Slot& s = slots_[0];
     if (s.state == Slot::State::Fading && s.pending.active) s.pending.freq = freqHz;
-    else s.engine->setPitch(freqHz);
+    else {
+        s.freq = freqHz;
+        s.engine->setPitch(freqHz * bend_);
+    }
+}
+
+// Every voice that may still sound takes its note's frequency times the new bend; a note
+// waiting for its fade keeps its own frequency and is bent when it starts (startNow).
+void PolyEngine::setPitchBend(real factor) {
+    if (!(factor > 0.0) || !std::isfinite(factor) || factor == bend_) return;
+    bend_ = factor;
+    for (auto& s : slots_)
+        if (s.state != Slot::State::Free) s.engine->setPitch(s.freq * bend_);
 }
 
 void PolyEngine::allNotesOff() {
@@ -304,7 +317,26 @@ void PolyEngine::renderSlot(Slot& s, float* l, float* r, int n) {
     }
 }
 
-void PolyEngine::renderMix(float* left, float* right, int n) {
+// The voices' sums to the output: mixL_/mixR_ (poly voices) through the curve, rawL_/rawR_
+// (voices started in mono) as the Engine made them. Poly voices fading out after a switch to
+// mono go through the curve too: their raw sum can be far above 1. An added sound (process)
+// joins the sum of the mode in use, as one more voice of it.
+void PolyEngine::mixOut(float* left, float* right, int n, const float* addL, const float* addR) {
+    if (addL != nullptr && addR != nullptr) {
+        std::vector<double>& dl = polyphony_ == 1 ? rawL_ : mixL_;
+        std::vector<double>& dr = polyphony_ == 1 ? rawR_ : mixR_;
+        for (int k = 0; k < n; ++k) {
+            dl[static_cast<size_t>(k)] += addL[k];
+            dr[static_cast<size_t>(k)] += addR[k];
+        }
+    }
+    for (int k = 0; k < n; ++k) {
+        left[k] = static_cast<float>(std::tanh(kMixDrive * mixL_[static_cast<size_t>(k)]) + rawL_[static_cast<size_t>(k)]);
+        right[k] = static_cast<float>(std::tanh(kMixDrive * mixR_[static_cast<size_t>(k)]) + rawR_[static_cast<size_t>(k)]);
+    }
+}
+
+void PolyEngine::renderMix(float* left, float* right, int n, const float* addL, const float* addR) {
     std::fill(mixL_.begin(), mixL_.begin() + n, 0.0);
     std::fill(mixR_.begin(), mixR_.begin() + n, 0.0);
     std::fill(rawL_.begin(), rawL_.begin() + n, 0.0);
@@ -322,12 +354,7 @@ void PolyEngine::renderMix(float* left, float* right, int n) {
             (raw ? rawR_ : mixR_)[static_cast<size_t>(k)] += vr_[static_cast<size_t>(k)];
         }
     }
-    // Poly voices through the curve (also the ones fading out after a switch to mono:
-    // their raw sum can be far above 1); mono voices as the Engine made them.
-    for (int k = 0; k < n; ++k) {
-        left[k] = static_cast<float>(std::tanh(kMixDrive * mixL_[static_cast<size_t>(k)]) + rawL_[static_cast<size_t>(k)]);
-        right[k] = static_cast<float>(std::tanh(kMixDrive * mixR_[static_cast<size_t>(k)]) + rawR_[static_cast<size_t>(k)]);
-    }
+    mixOut(left, right, n, addL, addR);
 }
 
 // renderMix with every voice advanced sample by sample and the solver steps of all the
@@ -339,7 +366,7 @@ void PolyEngine::renderMix(float* left, float* right, int n) {
 // a call, split by Engine::beginBlock .. endBlock. The slot logic between segments is
 // renderSlot's, and the two effects shared between slots (order_ and lastStarted_) are
 // applied after the chunk in slot order, as renderMix's slot-by-slot loop leaves them.
-void PolyEngine::renderMixFused(float* left, float* right, int n) {
+void PolyEngine::renderMixFused(float* left, float* right, int n, const float* addL, const float* addR) {
     const int voices = maxVoices();
     const int fade = static_cast<int>(ramp_.size());
     const bool checked = stepping_ == Stepping::LanesChecked;
@@ -493,13 +520,11 @@ void PolyEngine::renderMixFused(float* left, float* right, int n) {
             (raw ? rawR_ : mixR_)[static_cast<size_t>(j)] += R[i][j];
         }
     }
-    for (int j = 0; j < n; ++j) {
-        left[j] = static_cast<float>(std::tanh(kMixDrive * mixL_[static_cast<size_t>(j)]) + rawL_[static_cast<size_t>(j)]);
-        right[j] = static_cast<float>(std::tanh(kMixDrive * mixR_[static_cast<size_t>(j)]) + rawR_[static_cast<size_t>(j)]);
-    }
+    mixOut(left, right, n, addL, addR);
 }
 
-void PolyEngine::process(float* left, float* right, int numSamples) {
+void PolyEngine::process(float* left, float* right, int numSamples, const float* addLeft, const float* addRight) {
+    const bool add = addLeft != nullptr && addRight != nullptr;
     shareSteps();
     if (polyphony_ == 1) {
         bool plain = slots_[0].offCountdown == 0;
@@ -509,12 +534,18 @@ void PolyEngine::process(float* left, float* right, int numSamples) {
             if (s.state == Slot::State::Free) {  // never started, finished, or faded out:
                 std::fill(left, left + numSamples, 0.0f);  // a faded voice's engine may still
                 std::fill(right, right + numSamples, 0.0f);  // hold a note, kept silent
-                return;
+            } else {
+                s.engine->process(left, right, numSamples);
+                if (s.state == Slot::State::On && !s.engine->active()) {
+                    s.state = Slot::State::Free;
+                    s.held = false;
+                }
             }
-            s.engine->process(left, right, numSamples);
-            if (s.state == Slot::State::On && !s.engine->active()) {
-                s.state = Slot::State::Free;
-                s.held = false;
+            if (add) {
+                for (int k = 0; k < numSamples; ++k) {
+                    left[k] += addLeft[k];
+                    right[k] += addRight[k];
+                }
             }
             return;
         }
@@ -522,8 +553,10 @@ void PolyEngine::process(float* left, float* right, int numSamples) {
     for (int off = 0; off < numSamples; off += maxBlock_) {
         const int n = std::min(maxBlock_, numSamples - off);
         if (off > 0) shareSteps();  // releases and fades that ended in the last chunk
-        if (stepping_ == Stepping::PerVoice) renderMix(left + off, right + off, n);
-        else renderMixFused(left + off, right + off, n);
+        const float* al = add ? addLeft + off : nullptr;
+        const float* ar = add ? addRight + off : nullptr;
+        if (stepping_ == Stepping::PerVoice) renderMix(left + off, right + off, n, al, ar);
+        else renderMixFused(left + off, right + off, n, al, ar);
     }
 }
 
@@ -545,7 +578,10 @@ void PolyEngine::snapshot(Snapshot& out) const {
     const bool none = best < 0;
     if (none) best = lastStarted_;
     slots_[static_cast<size_t>(best)].engine->snapshot(out);
-    if (none) out.active = false;
+    if (none) {
+        out.active = false;
+        out.envelope = 0.0;
+    }
     out.serial = ++serial_;
 }
 

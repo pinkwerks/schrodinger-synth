@@ -12,14 +12,14 @@ https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is publ
 | `core/include/qs/engine.h` | The engine's interface and contract (units, threading, potentials, mappings) |
 | `core/src/engine.cpp` | Crank-Nicolson solver, analysis, probe and scan read-outs, envelope |
 | `core/include/qs/poly.h`, `core/src/poly.cpp` | `PolyEngine`: up to 8 Engine voices with voice allocation, click-free stealing and a soft-clipped mix, stepped side by side in SIMD lanes; mono mode is a plain Engine |
-| `core/src/lanes.h`, `core/src/lanes.cpp` | The lane kernels: one Crank-Nicolson step for up to 8 voices at once, as AVX-512, AVX2, SSE2 or portable code chosen at run time |
+| `core/src/lanes.h`, `core/src/lanes.cpp` | The lane kernels: one Crank-Nicolson step for up to 8 voices at once, as AVX-512, AVX2, SSE2, WebAssembly SIMD128 or portable code chosen at run time |
 | `core/tests/tests.cpp` | Parity with the Python reference, conservation, pitch, aliasing, the lanes against the scalar solver, no allocation on the audio path, CPU cost |
 | `python/reference_cn.py` | numpy reference of the engine; regenerates `core/tests/reference_data.h` |
 | `tools/qs_render.cpp` | Offline renderer: one note to a WAV |
 | `python/choir.py`, `tools/choir_filter.cpp` | "Quantum choir": the engine sings a song's lyrics through a formant filter (`uv run --with cmudict python python/choir.py scores/o_holy_night.json out/choir/x.wav harmonic transpose=-12`) |
 | `plugin/` | JUCE 9 plugin: VST3 and a standalone app, with an OpenGL waterfall view |
-| `web/` | Browser version: the same engine compiled to WebAssembly, AudioWorklet, WebGL2 waterfall, MIDI input and a song player (see `web/README.md`) |
-| `scores/` | Carol melodies transcribed from public-domain scores, as JSON (`tools/score_to_midi.py` turns them into MIDI); the scans go in `scores/pdf/`, which is not committed |
+| `web/` | Browser version: the same engine and `PolyEngine` compiled to WebAssembly (SIMD128 lanes), AudioWorklet, WebGL2 waterfall, MIDI input and a song player that plays every part of a song (see `web/README.md`) |
+| `scores/` | Carols transcribed from public-domain scores, as JSON: the melody with its lyrics, and optionally the other parts (format at the top of `tools/score_to_midi.py`, which turns a score into a type-1 MIDI file, melody in track 0 and one track per part; `python3 tools/test_score_to_midi.py` checks it); the scans go in `scores/pdf/`, which is not committed |
 | `python/schro.py`, `python/render.py` | First split-step prototype and its test renders (`out/`) |
 
 ## Build
@@ -42,10 +42,10 @@ Both build the engine, the plugin and the tools for baseline x86-64 (no `-march`
 run on any x86-64 CPU; `PolyEngine` picks its AVX-512 or AVX2 kernel at run time when the
 CPU has one. The exceptions are the SIMD benchmarks `qs_bench_lanes` (`-march=native`) and
 `qs_bench_lanes_avx2` (`-march=x86-64-v3`). On an x86-64 CPU without AVX2 and FMA, in an
-MSVC build (the AVX kernels need GCC or Clang) and on every other architecture, the lanes
-run 2-lane kernels and every poly Probe voice takes at most 2 solver steps per sample, a
-note played alone included, so high notes in poly mode go flat; mono is not capped
-(`core/include/qs/poly.h`, "CPU budget").
+MSVC build (the AVX kernels need GCC or Clang), in the browser (WebAssembly SIMD128) and on
+every other architecture, the lanes run 2-lane kernels and every poly Probe voice takes at
+most 2 solver steps per sample, a note played alone included, so high notes in poly mode go
+flat; mono is not capped (`core/include/qs/poly.h`, "CPU budget").
 
 ## Test
 
@@ -90,8 +90,10 @@ The solver is unitary, so a note never decays on its own: the ADSR shapes the ou
 ## Songs
 
 `web/songs/` holds the built-in songs. The melodies are public domain. Each carol in
-`scores/` is verse 1 of the melody (voice or soprano line), transcribed from the IMSLP
-scan listed here and checked bar by bar against it by a second reader:
+`scores/` holds verse 1 of the melody (voice or soprano line) with its lyrics, and the other
+parts printed with it (alto, tenor and bass; a second voice and guitar; or piano),
+transcribed from the IMSLP scan listed here. The melody was checked bar by bar against the
+scan by a second reader, and each part against the scan. Greensleeves is the melody alone.
 
 | Song | Notes | Source |
 |---|---|---|
@@ -104,7 +106,7 @@ scan listed here and checked bar by bar against it by a second reader:
 | O Come, All Ye Faithful | | https://imslp.org/wiki/Special:ReverseLookup/404812 |
 | Joy to the World (Antioch) | | https://imslp.org/wiki/Special:ReverseLookup/404758 |
 | O Little Town of Bethlehem | Walford Davies' setting, not the Redner tune | https://imslp.org/wiki/Special:ReverseLookup/263625 |
-| Shchedryk (Leontovych) | the whole piece, soprano line; the source of Carol of the Bells | https://imslp.org/wiki/Special:ReverseLookup/304704 |
+| Shchedryk (Leontovych) | the whole piece, all four voices; the source of Carol of the Bells | https://imslp.org/wiki/Special:ReverseLookup/304704 |
 | Greensleeves | the early Folger lute version, not the tune as usually sung | https://imslp.org/wiki/Special:ReverseLookup/895787 |
 
 Jingle Bells (chorus and full) is the tune as usually sung today, written from memory.

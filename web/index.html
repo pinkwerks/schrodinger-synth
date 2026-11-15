@@ -58,7 +58,8 @@
           <label title="When a song ends, play the next one in the list (wraps around)"><input id="modeAll" type="radio" name="songMode" value="all" checked> Play all</label>
         </span>
         <span class="choir">
-          <label title="Sing: the sound goes through a formant voice. A song sings its lyrics; keys, the piano and MIDI hold the vowel"><input id="choir" type="checkbox"> Choir</label>
+          <label id="voicesLabel">Voices <select id="voices" aria-label="Voices"></select></label>
+          <label title="Sing: the sound goes through a formant voice. A song sings its lyrics on its melody; keys, the piano and MIDI hold the vowel in Mono, and play plain with more voices"><input id="choir" type="checkbox"> Choir</label>
           <label title="The vowel the choir holds when no song lyrics are playing">Vowel <select id="vowel" aria-label="Vowel"></select></label>
           <label id="choirMixLabel" title="The note against the choir: left the plain note alone, right the choir alone, in between both together, matched in loudness at the middle&#10;&#10;Double-click: back to the default.">Mix <input id="choirMix" type="range" min="0" max="1" step="0.01" value="0.5" aria-label="Choir mix"></label>
           <label id="choirOctaveLabel" title="Where the choir sings: an octave below the note (with a bass's formants), with it, or one or two octaves above. Away from unison a second engine plays the note at that pitch; on high notes the choir comes towards unison, so the two cost no more than one high note">Octave <select id="choirOctave" aria-label="Choir octave"></select></label>

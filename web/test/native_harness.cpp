@@ -15,6 +15,13 @@
 //       Prints "eRef <published> valid <0|1> raw <eRef> eMean <> eSpread <> eClassical <> levels <>".
 //   native_harness bench <grid> <steps> p0 .. p18
 //       noteOn at 110 Hz, then times <steps> solver steps. Prints "us_per_step <v>".
+//   native_harness poly <out.f32> <sr> <block> <voices> <isa> <budget> <events.f64> p0 .. p30
+//       qs::PolyEngine through the qs_poly_* calls: polyphony <voices>, lane kernel <isa>
+//       (qs::LaneIsa; a refused one keeps the best), <budget> solver passes per sample (the
+//       native default is 6 with AVX2 or AVX-512, wasm's 2), every record of events.f64 (4 doubles:
+//       frame, kind 1 on / 0 off / 2 bend, key, Hz or bend factor; ascending frames) applied on
+//       its frame, chunks of <block> frames split there, params and eRef at each chunk start.
+//       Writes interleaved float32 L, R for the last event's frame + 1 s. Prints "isa <k>".
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +45,19 @@ int qs_analysis_count();
 void qs_voice_enable(Handle*, int);
 int qs_voice_schedule(Handle*, double, const float*);
 void qs_voice_process(Handle*, float*, float*, int);
+struct PolyHandle;
+PolyHandle* qs_poly_create(int, int);
+void qs_poly_prepare(PolyHandle*, double, int);
+void qs_poly_set_params(PolyHandle*, const double*);
+void qs_poly_set_reference_energy(PolyHandle*, double);
+void qs_poly_set_polyphony(PolyHandle*, int);
+int qs_poly_set_lane_isa(PolyHandle*, int);
+int qs_poly_lane_isa(PolyHandle*);
+void qs_poly_set_pass_budget(PolyHandle*, int);
+void qs_poly_note_on(PolyHandle*, int, double, float);
+void qs_poly_note_off(PolyHandle*, int);
+void qs_poly_set_pitch_bend(PolyHandle*, double);
+void qs_poly_process(PolyHandle*, float*, float*, int, const float*, const float*);
 }
 
 static std::vector<double> readParams(char** argv, int at, int argc) {
@@ -104,6 +124,55 @@ int main(int argc, char** argv) {
             pos = end;
         }
         std::printf("eRef %.17g substeps %d\n", eRef, qs_substeps(h));
+        FILE* f = std::fopen(out, "wb");
+        if (!f) { std::perror(out); return 1; }
+        for (int k = 0; k < frames; ++k) { std::fwrite(&l[k], 4, 1, f); std::fwrite(&r[k], 4, 1, f); }
+        std::fclose(f);
+        return 0;
+    }
+    if (!std::strcmp(argv[1], "poly")) {
+        if (argc < 9) return 2;
+        const char* out = argv[2];
+        const double sr = std::strtod(argv[3], nullptr);
+        const int block = std::atoi(argv[4]);
+        const auto p = readParams(argv, 9, argc);
+        std::vector<double> ev;
+        {
+            FILE* f = std::fopen(argv[8], "rb");
+            if (!f) { std::perror(argv[8]); return 1; }
+            double rec[4];
+            while (std::fread(rec, sizeof rec, 1, f) == 1) ev.insert(ev.end(), rec, rec + 4);
+            std::fclose(f);
+        }
+        const double eRef = qs_analyse(p.data(), 512, nullptr);
+        PolyHandle* h = qs_poly_create(8, 512);
+        qs_poly_prepare(h, sr, block);
+        qs_poly_set_polyphony(h, std::atoi(argv[5]));
+        qs_poly_set_lane_isa(h, std::atoi(argv[6]));
+        qs_poly_set_pass_budget(h, std::atoi(argv[7]));
+        const size_t count = ev.size() / 4;
+        const int frames = (count ? static_cast<int>(ev[4 * (count - 1)]) : 0) + static_cast<int>(sr);
+        std::vector<float> l(frames), r(frames);
+        size_t next = 0;
+        for (int pos = 0; pos < frames;) {
+            qs_poly_set_params(h, p.data());
+            qs_poly_set_reference_energy(h, eRef);
+            const int end = std::min(frames, pos + block);
+            int at = pos;
+            while (at < end) {
+                while (next < count && static_cast<int>(ev[4 * next]) <= at) {
+                    const double* e = &ev[4 * next++];
+                    if (e[1] == 1) qs_poly_note_on(h, static_cast<int>(e[2]), e[3], 0.9f);
+                    else if (e[1] == 0) qs_poly_note_off(h, static_cast<int>(e[2]));
+                    else qs_poly_set_pitch_bend(h, e[3]);
+                }
+                const int to = next < count ? std::min(end, static_cast<int>(ev[4 * next])) : end;
+                qs_poly_process(h, &l[at], &r[at], to - at, nullptr, nullptr);
+                at = to;
+            }
+            pos = end;
+        }
+        std::printf("isa %d\n", qs_poly_lane_isa(h));
         FILE* f = std::fopen(out, "wb");
         if (!f) { std::perror(out); return 1; }
         for (int k = 0; k < frames; ++k) { std::fwrite(&l[k], 4, 1, f); std::fwrite(&r[k], 4, 1, f); }

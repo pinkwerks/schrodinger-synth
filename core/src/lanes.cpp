@@ -13,6 +13,10 @@
 #define QS_LANES_AVX 1
 #include <immintrin.h>
 #endif
+#if defined(__wasm_simd128__)
+#define QS_LANES_SIMD128 1
+#include <wasm_simd128.h>
+#endif
 
 namespace qs {
 namespace lanes {
@@ -170,6 +174,28 @@ struct Sse2Ops {
 
 void stepSse2(const Bank& b, unsigned mask) { step2<Sse2Ops>(b, mask); }
 #endif  // QS_LANES_SSE2
+
+#if QS_LANES_SIMD128
+// WebAssembly SIMD128: f64x2, the widest vector wasm has, so the same 2-lane body as Sse2.
+// SIMD128 has no fused multiply-add (only the relaxed-SIMD extension does, with results
+// that differ between machines), so its roundings are Sse2's and Portable's.
+struct Simd128Ops {
+    using V = v128_t;
+    using M = v128_t;
+    static V ld(const double* p) { return wasm_v128_load(p); }
+    static void st(double* p, V v) { wasm_v128_store(p, v); }
+    static V zero() { return wasm_f64x2_splat(0.0); }
+    static V add(V a, V c) { return wasm_f64x2_add(a, c); }
+    static V sub(V a, V c) { return wasm_f64x2_sub(a, c); }
+    static V mul(V a, V c) { return wasm_f64x2_mul(a, c); }
+    static V pick(M m, V a, V c) { return wasm_v128_bitselect(c, a, m); }  // m ? c : a
+    static M mask(unsigned bits) {
+        return wasm_i64x2_make(-static_cast<long long>(bits & 1u), -static_cast<long long>((bits >> 1) & 1u));
+    }
+};
+
+void stepSimd128(const Bank& b, unsigned mask) { step2<Simd128Ops>(b, mask); }
+#endif  // QS_LANES_SIMD128
 
 #if QS_LANES_AVX
 // ---------------------------------------------------------------- AVX2 + FMA: C vectors of 4 lanes
@@ -333,12 +359,15 @@ bool available(LaneIsa isa) {
         case LaneIsa::Avx2: return support().avx2;
         case LaneIsa::Avx512: return support().avx512;
 #endif
+#if QS_LANES_SIMD128
+        case LaneIsa::Simd128: return true;  // the module would not have loaded without SIMD128
+#endif
         default: return false;
     }
 }
 
 LaneIsa best() {
-    for (LaneIsa isa : {LaneIsa::Avx512, LaneIsa::Avx2, LaneIsa::Sse2})
+    for (LaneIsa isa : {LaneIsa::Avx512, LaneIsa::Avx2, LaneIsa::Sse2, LaneIsa::Simd128})
         if (available(isa)) return isa;
     return LaneIsa::Portable;
 }
@@ -353,6 +382,9 @@ Kernel kernel(LaneIsa isa) {
 #if QS_LANES_AVX
         case LaneIsa::Avx2: return stepAvx2;
         case LaneIsa::Avx512: return stepAvx512;
+#endif
+#if QS_LANES_SIMD128
+        case LaneIsa::Simd128: return stepSimd128;
 #endif
         default: return nullptr;
     }

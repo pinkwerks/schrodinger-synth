@@ -1,9 +1,9 @@
 // SIMD lanes: one Crank-Nicolson step for up to kLanes voices at once. Grid point j of
 // every voice sits side by side in memory (lane-major, row j = kLanes doubles), so each
 // vector operation of the tridiagonal sweep acts on several voices, whose dependency
-// chains are independent. Internal to qs_core: PolyEngine (poly.cpp) owns the bank and
-// runs the kernel; Engine (engine.cpp) copies a voice's state and coefficients into its
-// lane and back (Engine::Lane). Not part of the web build, which compiles engine.cpp alone.
+// chains are independent. Internal to qs_core and qs.wasm: PolyEngine (poly.cpp) owns the
+// bank and runs the kernel; Engine (engine.cpp) copies a voice's state and coefficients into
+// its lane and back (Engine::Lane).
 //
 // The kernel solves the same system as Engine::Impl::step(), rearranged so that the
 // chain from one grid point to the next is a single complex multiply-add:
@@ -18,10 +18,12 @@
 //   Avx512  one 8-lane vector per row, FMA          (x86-64, GCC or Clang)
 //   Avx2    two 4-lane vectors per row, FMA         (x86-64, GCC or Clang)
 //   Sse2    up to four 2-lane vectors per row       (any x86-64 build: the baseline)
-//   Portable up to four 2-lane generic vectors      (every build; the only one off x86-64)
+//   Simd128 up to four 2-lane f64x2 vectors per row (WebAssembly built with -msimd128)
+//   Portable up to four 2-lane generic vectors      (every build; the only one elsewhere)
 // Avx512 and Avx2 run the same operations in the same order, so they agree bit for bit; so
-// do Sse2 and Portable (multiply and add rounded separately; lanes.cpp is compiled with
-// -ffp-contract=off so that no compiler fuses them).
+// do Sse2, Simd128 and Portable (multiply and add rounded separately: SIMD128 has no fused
+// multiply-add, and lanes.cpp is compiled with -ffp-contract=off so that no compiler fuses
+// them).
 #pragma once
 
 #include <vector>

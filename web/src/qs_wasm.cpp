@@ -24,7 +24,8 @@
 //    0 n            1 xMin         2 xMax         3 vDisplayMax
 //    4 time         5 norm         6 energy       7 probeX
 //    8 scanLo       9 scanHi      10 substeps    11 eRef
-//   12 active (0/1) 13 serial (low 24 bits exact)  14, 15 reserved (0)
+//   12 active (0/1) 13 serial (low 24 bits exact)
+//   14 envelope (the ADSR's level 0..1, before velocity and gain; 0 when idle)  15 reserved (0)
 //
 // Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
 //    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels (n, at most 64)
@@ -47,7 +48,34 @@
 //                                   clears what is pending); returns 0 when the queue is full
 //    qs_voice_clear(h)              drops what is scheduled; the shape reached so far holds
 //    qs_voice_process(h, l, r, n)   shapes l and r in place; run right after qs_process
+//
+// Poly (qs::PolyEngine in core/include/qs/poly.h, which documents voice allocation,
+// stealing, the mix curve, the lanes and the pass budget): a handle of its own, separate
+// from the qs_create handles above, with no formant voice.
+//    qs_poly_create(maxVoices, n)        maxVoices 1..8 Engines on n grid points (allocates); mono
+//    qs_poly_destroy(p)
+//    qs_poly_prepare(p, sr, maxBlock)    allocates
+//    qs_poly_set_params(p, params)       the params array above, for every voice
+//    qs_poly_set_reference_energy(p, e)  each voice latches it at its own note-on
+//    qs_poly_set_polyphony(p, v)         1 mono, 2..maxVoices poly (clamped)
+//    qs_poly_note_on(p, key, hz, vel)    key: any int naming the note (its note-off uses it)
+//    qs_poly_note_off(p, key)            mono: the key is ignored
+//    qs_poly_set_pitch(p, hz)            mono legato only
+//    qs_poly_set_pitch_bend(p, factor)   every voice's frequency times factor (1 = none)
+//    qs_poly_all_notes_off(p)            releases every note
+//    qs_poly_process(p, l, r, n, al, ar) overwrites l, r; al, ar (both 0, or n samples apart
+//                                        from l, r) are mixed in as one more voice, before
+//                                        the poly mix curve
+//    qs_poly_snapshot(p, out)            the newest sounding voice, layout as qs_snapshot
+//    qs_poly_active_voices(p)            voices producing sound, fading ones included
+//    qs_poly_set_pass_budget(p, k), qs_poly_pass_budget(p)     solver passes per sample, 1..6
+//    qs_poly_lane_isa(p), qs_poly_set_lane_isa(p, isa)         qs::LaneIsa (4 Simd128 here);
+//                                        set returns 0 and changes nothing when unavailable
+//    qs_poly_set_stepping(p, s), qs_poly_lane_residual(p)      qs::Stepping; test hooks
+//    qs_poly_voice_substeps(p, i), qs_poly_voice_sounding(p, i), qs_poly_polyphony(p),
+//    qs_poly_max_voices(p)               diagnostics
 #include "qs/engine.h"
+#include "qs/poly.h"
 #include "qs/voice.h"
 
 #include <algorithm>
@@ -77,6 +105,42 @@ struct Handle {
     bool voiceOn = false;
     explicit Handle(int n) : engine(n) {}
 };
+
+struct PolyHandle {
+    qs::PolyEngine poly;
+    qs::Snapshot snap;
+    PolyHandle(int voices, int n) : poly(voices, n) {}
+};
+
+// The snapshot buffer layout (see the top of this file); returns the floats written.
+int writeSnapshot(const qs::Snapshot& s, float* out) {
+    const int n = std::clamp(s.n, 0, qs::kMaxGrid);
+    out[0] = static_cast<float>(n);
+    out[1] = static_cast<float>(s.xMin);
+    out[2] = static_cast<float>(s.xMax);
+    out[3] = static_cast<float>(s.vDisplayMax);
+    out[4] = static_cast<float>(s.time);
+    out[5] = static_cast<float>(s.norm);
+    out[6] = static_cast<float>(s.energy);
+    out[7] = static_cast<float>(s.probeX);
+    out[8] = static_cast<float>(s.scanLo);
+    out[9] = static_cast<float>(s.scanHi);
+    out[10] = static_cast<float>(s.substeps);
+    out[11] = static_cast<float>(s.eRef);
+    out[12] = s.active ? 1.0f : 0.0f;
+    out[13] = static_cast<float>(s.serial & 0xFFFFFFu);
+    out[14] = static_cast<float>(s.envelope);
+    out[15] = 0.0f;
+    float* re = out + kSnapHeader;
+    float* im = re + n;
+    float* prob = im + n;
+    float* v = prob + n;
+    std::copy(s.re.begin(), s.re.begin() + n, re);
+    std::copy(s.im.begin(), s.im.begin() + n, im);
+    std::copy(s.prob.begin(), s.prob.begin() + n, prob);
+    std::copy(s.v.begin(), s.v.begin() + n, v);
+    return kSnapHeader + 4 * n;
+}
 
 qs::VoiceFrame readFrame(const float* f) {
     qs::VoiceFrame v;
@@ -176,6 +240,10 @@ QS_API void qs_voice_process(Handle* h, float* left, float* right, int n) {
 
 QS_API int qs_active(Handle* h) { return h->engine.active() ? 1 : 0; }
 QS_API int qs_substeps(Handle* h) { return h->engine.substeps(); }
+// The steps per sample the note wants before any cap (0 when idle or in Scan), and the cap
+// (qs::Engine::setMaxSubsteps: 1..6, 6 = none).
+QS_API int qs_substep_need(Handle* h) { return h->engine.substepNeed(); }
+QS_API void qs_set_max_substeps(Handle* h, int cap) { h->engine.setMaxSubsteps(cap); }
 QS_API double qs_dt(Handle* h) { return h->engine.dt(); }
 QS_API double qs_sim_time(Handle* h) { return h->engine.simTime(); }
 QS_API double qs_norm(Handle* h) { return h->engine.norm(); }
@@ -187,35 +255,44 @@ QS_API void qs_step(Handle* h, int count) {
 
 // Fills `out` (QS_SNAP_HEADER + 4 n floats) and returns the number of floats written.
 QS_API int qs_snapshot(Handle* h, float* out) {
-    qs::Snapshot& s = h->snap;
-    h->engine.snapshot(s);
-    const int n = std::clamp(s.n, 0, qs::kMaxGrid);
-    out[0] = static_cast<float>(n);
-    out[1] = static_cast<float>(s.xMin);
-    out[2] = static_cast<float>(s.xMax);
-    out[3] = static_cast<float>(s.vDisplayMax);
-    out[4] = static_cast<float>(s.time);
-    out[5] = static_cast<float>(s.norm);
-    out[6] = static_cast<float>(s.energy);
-    out[7] = static_cast<float>(s.probeX);
-    out[8] = static_cast<float>(s.scanLo);
-    out[9] = static_cast<float>(s.scanHi);
-    out[10] = static_cast<float>(s.substeps);
-    out[11] = static_cast<float>(s.eRef);
-    out[12] = s.active ? 1.0f : 0.0f;
-    out[13] = static_cast<float>(s.serial & 0xFFFFFFu);
-    out[14] = 0.0f;
-    out[15] = 0.0f;
-    float* re = out + kSnapHeader;
-    float* im = re + n;
-    float* prob = im + n;
-    float* v = prob + n;
-    std::copy(s.re.begin(), s.re.begin() + n, re);
-    std::copy(s.im.begin(), s.im.begin() + n, im);
-    std::copy(s.prob.begin(), s.prob.begin() + n, prob);
-    std::copy(s.v.begin(), s.v.begin() + n, v);
-    return kSnapHeader + 4 * n;
+    h->engine.snapshot(h->snap);
+    return writeSnapshot(h->snap, out);
 }
+
+// ---------------------------------------------------------------- poly
+QS_API PolyHandle* qs_poly_create(int maxVoices, int gridPoints) { return new (std::nothrow) PolyHandle(maxVoices, gridPoints); }
+QS_API void qs_poly_destroy(PolyHandle* p) { delete p; }
+QS_API void qs_poly_prepare(PolyHandle* p, double sampleRate, int maxBlock) { p->poly.prepare(sampleRate, maxBlock); }
+QS_API void qs_poly_set_params(PolyHandle* p, const double* params) { p->poly.setParams(readParams(params)); }
+QS_API void qs_poly_set_reference_energy(PolyHandle* p, double eRef) { p->poly.setReferenceEnergy(eRef); }
+QS_API void qs_poly_set_polyphony(PolyHandle* p, int voices) { p->poly.setPolyphony(voices); }
+QS_API int qs_poly_polyphony(PolyHandle* p) { return p->poly.polyphony(); }
+QS_API int qs_poly_max_voices(PolyHandle* p) { return p->poly.maxVoices(); }
+QS_API void qs_poly_note_on(PolyHandle* p, int key, double freqHz, float velocity) { p->poly.noteOn(key, freqHz, velocity); }
+QS_API void qs_poly_note_off(PolyHandle* p, int key) { p->poly.noteOff(key); }
+QS_API void qs_poly_set_pitch(PolyHandle* p, double freqHz) { p->poly.setPitch(freqHz); }
+QS_API void qs_poly_set_pitch_bend(PolyHandle* p, double factor) { p->poly.setPitchBend(factor); }
+QS_API void qs_poly_all_notes_off(PolyHandle* p) { p->poly.allNotesOff(); }
+QS_API void qs_poly_process(PolyHandle* p, float* left, float* right, int n, const float* addLeft, const float* addRight) {
+    p->poly.process(left, right, n, addLeft, addRight);
+}
+QS_API int qs_poly_snapshot(PolyHandle* p, float* out) {
+    p->poly.snapshot(p->snap);
+    return writeSnapshot(p->snap, out);
+}
+QS_API int qs_poly_active_voices(PolyHandle* p) { return p->poly.activeVoices(); }
+QS_API void qs_poly_set_pass_budget(PolyHandle* p, int passes) { p->poly.setPassBudget(passes); }
+QS_API int qs_poly_pass_budget(PolyHandle* p) { return p->poly.passBudget(); }
+QS_API int qs_poly_lane_isa(PolyHandle* p) { return static_cast<int>(p->poly.laneIsa()); }
+QS_API int qs_poly_set_lane_isa(PolyHandle* p, int isa) {
+    return isa >= 0 && isa <= static_cast<int>(qs::LaneIsa::Simd128) && p->poly.setLaneIsa(static_cast<qs::LaneIsa>(isa)) ? 1 : 0;
+}
+QS_API void qs_poly_set_stepping(PolyHandle* p, int stepping) {
+    p->poly.setStepping(static_cast<qs::Stepping>(std::clamp(stepping, 0, static_cast<int>(qs::Stepping::LanesChecked))));
+}
+QS_API double qs_poly_lane_residual(PolyHandle* p) { return p->poly.laneCheckResidual(); }
+QS_API int qs_poly_voice_substeps(PolyHandle* p, int index) { return p->poly.voice(index).substeps(); }
+QS_API int qs_poly_voice_sounding(PolyHandle* p, int index) { return p->poly.voiceSounding(index) ? 1 : 0; }
 
 // Not real-time. Writes QS_ANALYSIS_COUNT doubles to `out` (may be null) and returns
 // the eRef to publish: the analysed eRef when valid, finite and positive, else 0

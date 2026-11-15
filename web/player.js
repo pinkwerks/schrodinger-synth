@@ -1,7 +1,13 @@
 // MIDI file player: schedules a parsed song's note events ahead on the
 // AudioContext clock and posts them to the worklet with absolute times. The
-// worklet applies them sample-accurately and plays them monophonically with last
-// note priority, so overlapping notes glide as in the plugin.
+// worklet applies them sample-accurately. Every track's notes go out, each with the
+// index of the track it came from:
+//   { type: 'noteOn' | 'noteOff', note, time, source: 'song', track, velocity (on), melody? }
+// A song that names its melody track (song.melodyTrack, a track index) also marks every
+// note melody: true on that track and false on the others. The worklet decides what
+// plays where (worklet.js, "Voices"): in mono, last-note priority on one engine, so
+// overlapping notes glide as in the plugin, and only the melody of a song that names it;
+// with Voices 2 to 8, every part on a voice of its own.
 //
 // A song may carry a choir timeline, song.voice = { times, frames } (voice.js):
 // its frames go out with the notes, same start and loop passes, as
@@ -80,12 +86,15 @@ export class SongPlayer {
     if (!this.song) return;
     const horizon = this.now() + this.lookahead;
     const events = this.song.events;
+    const melody = Number.isInteger(this.song.melodyTrack) ? this.song.melodyTrack : -1;
     for (;;) {
       const base = this.t0 + this.pass * this.passLength();
       while (this.index < events.length && base + events[this.index].time < horizon) {
         const e = events[this.index++];
-        const msg = { type: e.type, note: e.note, time: base + e.time, source: SONG_SOURCE };
+        const track = e.track || 0;
+        const msg = { type: e.type, note: e.note, time: base + e.time, source: SONG_SOURCE, track };
         if (e.type === 'noteOn') msg.velocity = e.velocity;
+        if (melody >= 0) msg.melody = track === melody;
         this.post(msg);
       }
       this.postVoice(base, horizon);

@@ -230,6 +230,30 @@ export function decodeParams(fragment) {
   return out;
 }
 
+// ---------------------------------------------------------------- voices
+// The plugin's "voices" parameter (Parameters.h voicesChoices(): index 0 Mono, index i is
+// i + 1 voices): how many notes sound at once, 1 (Mono) to 8. Not an engine parameter:
+// never in DEFAULTS or the packed params; worklet.js takes it as { type: 'voices', value }.
+// The page remembers it in this browser, and a link carries it as voices=<count> when it
+// differs from VOICES_DEFAULT (the plugin's own default is 8). The default is what the
+// browser kept in real time on the densest song on the development laptop, with little to
+// spare; 5 voices and more underran there (web/README.md, "Voices").
+export const VOICE_CHOICES = ['Mono', '2', '3', '4', '5', '6', '7', '8'];
+export const VOICES_DEFAULT = 4;
+
+export function clampVoices(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(VOICE_CHOICES.length, Math.max(1, n)) : VOICES_DEFAULT;
+}
+
+// The voices a fragment carries (clamped to 1..8), or null when it carries none.
+export function decodeVoices(fragment) {
+  const q = new URLSearchParams(String(fragment || '').replace(/^#/, ''));
+  const raw = q.get('voices');
+  if (raw === null || raw.trim() === '' || !Number.isFinite(Number(raw))) return null;
+  return clampVoices(raw);
+}
+
 // ---------------------------------------------------------------- transposition
 // Shifts everything played (songs, both keyboards, Web MIDI) by key semitones plus
 // oct octaves. Not an engine parameter: never in DEFAULTS or the packed params. In
@@ -252,11 +276,12 @@ export function transposeNote(note, semitones) {
   return Math.min(127, Math.max(0, note + semitones));
 }
 
-// encodeParams plus the transposition keys.
-export function encodeLink(p, t) {
+// encodeParams plus the transposition keys and the voices (when not the default).
+export function encodeLink(p, t, voices = VOICES_DEFAULT) {
   const q = new URLSearchParams(encodeParams(p));
   if (t && t.key) q.set('tk', String(t.key));
   if (t && t.oct) q.set('to', String(t.oct));
+  if (clampVoices(voices) !== VOICES_DEFAULT) q.set('voices', String(clampVoices(voices)));
   return q.toString();
 }
 

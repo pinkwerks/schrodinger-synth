@@ -1,8 +1,9 @@
 # Schrodinger synth in the browser
 
-The engine in `../core/src/engine.cpp`, compiled unchanged to WebAssembly, running in an
-AudioWorklet, with the plugin's parameters, presets and plot, over a background of the
-note highway and the wavefunction's recent history as terrain.
+The engine in `../core/src/engine.cpp` and its polyphonic wrapper `../core/src/poly.cpp`,
+compiled unchanged to WebAssembly, running in an AudioWorklet, with the plugin's parameters,
+presets and plot, over a background of the note highway and the wavefunction's recent
+history as terrain.
 
 ## Build
 
@@ -13,8 +14,10 @@ Needs Emscripten (`em++` on PATH; built with 3.1.69) and Node.
 ```
 
 It writes `qs.wasm` (standalone: no Emscripten JS glue, no imports, no threads, fixed
-16 MiB memory) from `engine.cpp` and the formant voice in `../core/include/qs/voice.h`,
+16 MiB memory) from `engine.cpp`, `poly.cpp` and its lane kernels in `lanes.cpp` (the
+WebAssembly SIMD128 kernel, f64x2), and the formant voice in `../core/include/qs/voice.h`,
 and regenerates `songs.js` from `songs/*.mid` and their choir timelines in `songs/voice/`.
+The module uses SIMD128, as it already did for `engine.cpp`.
 
 ## Serve
 
@@ -44,9 +47,51 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   again and **Play all** (the default) plays the next one in the list after 1.5 s, wrapping
   round. A change of mode during a song applies at its end; the page remembers the mode in
   this browser. Load a `.mid` with the file picker or drop it anywhere on the page.
-  Playback is monophonic with last-note priority, as in the plugin: overlapping notes
-  glide. Where a pitch is struck again on the tick its previous note ends, the parser puts
-  the note-off first, so it sounds twice.
+  The player sends every track's notes; what plays where is set by **Voices** (below).
+  Where a pitch is struck again on the tick its previous note in the same track ends, the
+  parser puts the note-off first, so it sounds twice.
+- **Voices** (next to Choir) is the plugin's Voices: Mono, or 2 to 8 notes at once, each
+  its own simulation; the default is 4. In Mono the one engine plays with last-note
+  priority, as in the plugin, so overlapping notes glide; a built-in song plays its melody
+  alone (its first track; the road still shows the other parts), and a loaded `.mid`, which
+  names no melody, plays every track into that one voice. With 2 to 8, every note gets a
+  voice of its own (a unison between two parts is two voices); past that count the note
+  released longest ago, or else the oldest held one, is taken over with a 5 ms fade. A
+  built-in song's melody plays on a voice of its own besides those, the one the choir
+  sings, so no other note takes it over, and its other parts on the 2 to 8: the four-part
+  carols need 3 more voices, Stille Nacht 5, O Holy Night 6 and The One Horse Open Sleigh 7.
+  The voices are mixed through the plugin's soft curve, tanh(1.08 x sum), the melody as one
+  of them; pitch bend moves every voice; the 30 ms minimum gate for a tap holds per key.
+  On Probe presets in the browser every poly voice takes at most 2 solver steps per sample
+  (as the plugin without AVX2), where Mono gives a note up to 6. That holds for live keys
+  too, so at the default Voices 4 notes on Harmonic from D#5 up go flat: by the table in
+  `../core/include/qs/poly.h` the note pitch at C7 is 37 cents flat at 2 steps against 4
+  at 6, and at E7 57 against 7. The melody's own voice takes at most 3 (in tune to A5),
+  its choir's second engine included (see Choir). Scan presets are not capped. A
+  change of Voices applies at once: notes keep sounding where they started, leaving poly
+  fades its voices out over 5 ms, and Mono is then bit for bit what it always was. The plot
+  shows the melody while it sounds, otherwise the newest poly voice. Voices is remembered in
+  this browser, and a link carries it (`voices=`) when it is not the default.
+  Cost, in microseconds per 128-sample quantum (2667 is real time at 48 kHz), Harmonic, the
+  whole worklet on the development laptop (2026-11-15, load average 8 to 20 from other
+  work), mean over 1 to 4 s, Node 24 and Chrome 157 headless (an OfflineAudioContext, no
+  audio output) within 10% of each other: every voice at 2 steps (A4 or C5 up) costs about
+  750 with 4 voices and 1450 to 1600 with 8, at A2 (1 step) 380 and 750 to 800; a built-in
+  song's melody on its own voice with the choir at +1 adds 600 to 900; the dearest mono note
+  (A6, 6 steps) costs about 1700. So the default 4 stays under what one high mono note costs,
+  a sung melody included (about 1430); 8 voices of high notes with a sung melody take 85 to
+  90% of the quantum on this laptop, which leaves real time no margin. Measured in real
+  time on the same laptop (2026-11-15, Chrome 157 headless, muted, no output device; the
+  context's `playbackStats` and the DevTools render capacity; one run per setting, the load
+  average 3 to 16 at the start of a run and 12 to 17 by its end, the headless browser
+  included), the whole One Horse Open Sleigh on Harmonic, the densest song (it uses 7 poly
+  voices): with 8 voices 731 underruns, 7.8 s of 64 s, render capacity up to 0.998 (mean
+  0.63); with 7 325, 3.5 s; with 6 86, 0.9 s; with 5 100, 1.1 s; with 4 none (up to 0.95,
+  mean 0.54), and none with the key moved +2 and an octave up mid-song (up to 0.997); in
+  Mono none (up to 0.81, mean 0.30). So 5 voices and more can underrun on a dense song, and
+  4 kept up with little to spare. On Scan presets such as the Barrier box (the page opens
+  on it) a voice steps once per 64-sample hop: 4 voices cost about 160 and 8 about 330, with
+  a sung melody and the choir at +1 about 260 and 440 (Node, load average 7).
 - **Choir** (next to the song controls) sings with the note: a formant voice
   (`qs::Voice`: four Klatt resonators and band-passed noise) shapes a copy of the sound,
   and **Mix** sets the plain note against it: 0 the note alone, 1 the choir alone, 0.5
@@ -94,7 +139,11 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   so on Probe presets the two engines together take at most 6 steps per sample, what the
   dearest single note takes: where the chosen octave would pass that, the choir sings
   the nearest octave towards unison that fits (on Harmonic, +2 sings +1 from E4 up, +1
-  and +2 sing in unison from E5 up, and -1 from E6 up). A legato note can move
+  and +2 sing in unison from E5 up, and -1 from E6 up). With Voices 2 to 8 the choir sings
+  a built-in song's melody only (its own voice: the other parts, the keys, the piano and
+  MIDI play plain), and the melody and the second engine together take at most 3 steps
+  (the melody's cap), the second engine never capped: on Harmonic, +1 and +2 sing +1 up to
+  D4 and in unison above, and -1 sings up to D5. A legato note can move
   it towards unison; a note started from silence, or a new Octave, moves it back. In Node on the
   development laptop (2026-11-14, microseconds per 2667 us block, mean, Mix 0.5),
   Harmonic at A3 costs 287 with the choir off, 302 in unison, 583 at -1, 869 at +1 and
@@ -130,12 +179,18 @@ choir timeline in `songs/voice/<name>.json` (`{"fields": 13, "frames": [[t, 13 v
 cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 ```
 
+A song in `songs/` is taken to have its melody in its first track (track 0), as
+`../tools/score_to_midi.py` writes it: that track plays on the voice the choir sings, with
+last-note priority at any Voices, so a single-track file of chords plays one note at a time
+there, and in Mono its other tracks are not played. Load such a file with the file picker
+instead, where every track's notes get voices of their own.
+
 ## Files
 
 | File | Role |
 |---|---|
-| `src/qs_wasm.cpp` | Flat C API over `qs::Engine` and the `qs::Voice` each engine owns; documents the params, snapshot, analysis and voice-frame layouts |
-| `worklet.js` | AudioWorkletProcessor: the engine and its voice, the choir's second engine an octave away, the choir mix, sample-accurate scheduled note events and voice frames, snapshots at about 60 per second |
+| `src/qs_wasm.cpp` | Flat C API over `qs::Engine` and the `qs::Voice` each engine owns, and over `qs::PolyEngine`; documents the params, snapshot, analysis and voice-frame layouts |
+| `worklet.js` | AudioWorkletProcessor: the engine and its voice, the choir's second engine an octave away, the choir mix, the `qs::PolyEngine` for Voices 2 to 8 and the routing of notes between them, sample-accurate scheduled note events and voice frames, snapshots at about 60 per second |
 | `analysis-worker.js` | Web Worker with a second wasm instance that runs `analyse()` |
 | `analysis.js` | Debounce of the analysis, as the plugin's analysis thread (publishes 0 while pending) |
 | `main.js` | UI, parameter state, note input, Web MIDI, song player wiring, frame loop |
@@ -143,7 +198,7 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 | `qs-api.js` | JS wrapper over `qs.wasm`, used by the worker and the tests |
 | `plot.js` | Canvas2D wavefunction plot and its readout line |
 | `landscape.js` | Background scenery: each snapshot becomes a phase-coloured terrain ridge at the piano's edge that flows to the horizon; drawn into a detached canvas that the highway paints under its road, so the page has one animated background layer |
-| `midi.js`, `player.js` | MIDI file parser and the look-ahead scheduler (notes and choir frames) |
+| `midi.js`, `player.js` | MIDI file parser (formats 0 and 1: every track's notes merged in time order, each event with its track index and channel) and the look-ahead scheduler (every track's notes with their track, the melody marked when the song names it, and choir frames) |
 | `voice.js` | The vowel names and the decoder of a song's embedded choir timeline |
 | `keyboard.js` | On-screen piano and computer-keyboard play |
 | `highway.js` | Note highway: the background road of song notes coming to the keys and live notes leaving them, and its snow |
@@ -158,15 +213,23 @@ node test/node_test.mjs
 ```
 
 It rebuilds `qs.wasm`, builds `test/native_harness.cpp` with g++ from the same
-`engine.cpp`, compares wasm with native sample by sample and `analyse()` by value, checks
-presets and ranges against the plugin's sources, tests the MIDI parser, the scheduler, the
+`engine.cpp`, `poly.cpp` and `lanes.cpp`, compares wasm with native sample by sample and
+`analyse()` by value, checks
+presets and ranges against the plugin's sources, tests the MIDI parser (also on a multi-part
+score it converts with `../tools/score_to_midi.py`, run with `python3`), the scheduler, the
 worklet (under stubbed AudioWorklet globals), the choir (embedded timelines against their
 JSON, the voice in wasm against native, voice frames landing on the sample
 `round(T * sampleRate)`, choir off bit-identical to the engine alone, mix 0 bit-identical
 to choir off and mix 1 unison to the choir alone, the second engine's note events,
 render splits, pitch and reference energy, the step budget, the bass formants at -1,
 the octave change's fade, the Mix ramp, the loudness match and the knee, the cost per
-block at each octave, the player's frames across loop passes), the analysis debounce, the plot's scale, the
-scenery and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the song modes, the
-choir's settings, also read back from storage at load),
+block at each octave, the player's frames across loop passes), the poly voices (the
+SIMD128 kernel against the portable one and the scalar sweep, wasm against native, and
+the worklet with Voices 2 to 8 against direct `PolyEngine` calls: chords, releases, steals,
+the melody's own voice in the mix curve, bend, the gate (a deferred release kept with its engine
+across All notes off and a change of Voices), the melody's step cap on Probe only, snapshots,
+the choir on the melody only, Mono bit for bit after poly, the cost per quantum), the analysis debounce, the plot's
+scale, the scenery and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the
+song modes, the choir's settings and Voices, also read back from storage at load, and the
+link),
 and reports the solver speed. It does not open a browser or play audio.

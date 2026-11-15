@@ -1137,6 +1137,7 @@ void Engine::snapshot(Snapshot& out) const {
     out.substeps = m.substeps;
     out.eRef = m.eRefUsed;
     out.active = m.stage != Impl::Stage::Idle;
+    out.envelope = out.active ? m.env : 0.0;
     out.serial = ++m.serial;
 }
 

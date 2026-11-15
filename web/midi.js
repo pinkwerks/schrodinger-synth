@@ -1,9 +1,11 @@
 // Standard MIDI File parser (formats 0 and 1), a port of parseMidi() in
 // tools/qs_song.cpp: note on/off from every track merged by tick, running status,
-// and the tempo map applied across all tracks. Within a tick, a note-off that ends
-// a note begun on an earlier tick comes first, so a pitch struck again where it
-// ends sounds twice; everything else keeps file order (a zero-length note stays on
-// then off). The C++ original breaks every tie by file order.
+// and the tempo map applied across all tracks. Each event carries the index of the
+// track it came from (0 in a format 0 file; tools/score_to_midi.py puts the melody in
+// track 0 and one part per track after it) and its channel. Within a tick, a note-off
+// that ends a note its track began on an earlier tick comes first, so a pitch struck
+// again where it ends sounds twice; everything else keeps file order (a zero-length
+// note stays on then off, and tracks come in file order).
 
 export function parseMidi(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -25,9 +27,11 @@ export function parseMidi(bytes) {
   const tpq = div;
   p += hlen - 6;
 
-  const raw = [];  // { tick, order, kind: 0 off | 1 on | 2 tempo, note, vel, tempo }
+  const raw = [];  // { tick, order, kind: 0 off | 1 on | 2 tempo, note, vel, tempo, track, channel }
+  const trackNames = [];  // each track's first name meta (FF 03), '' if none
   let order = 0;
   for (let t = 0; t < ntrk; ++t) {
+    trackNames.push('');
     if (be(4) !== 0x4d54726b) throw new Error('bad track header (no MTrk)');
     const len = be(4);
     const end = p + len;
@@ -40,7 +44,10 @@ export function parseMidi(bytes) {
         const type = u8();
         const mlen = varlen();
         if (type === 0x51 && mlen === 3) raw.push({ tick, order: order++, kind: 2, tempo: be(3) });
-        else p += mlen;
+        else if (type === 0x03 && !trackNames[t] && p + mlen <= end) {
+          trackNames[t] = new TextDecoder().decode(b.subarray(p, p + mlen));
+          p += mlen;
+        } else p += mlen;
         continue;
       }
       if (c === 0xf0 || c === 0xf7) { p += varlen(); continue; }
@@ -49,29 +56,31 @@ export function parseMidi(bytes) {
       const hi = status & 0xf0;
       if (hi === 0xc0 || hi === 0xd0) continue;  // one data byte
       const d2 = u8();
-      if (hi === 0x90 && d2 > 0) raw.push({ tick, order: order++, kind: 1, note: d1, vel: d2 });
-      else if (hi === 0x80 || hi === 0x90) raw.push({ tick, order: order++, kind: 0, note: d1, vel: 0 });
+      const channel = status & 0x0f;
+      if (hi === 0x90 && d2 > 0) raw.push({ tick, order: order++, kind: 1, note: d1, vel: d2, track: t, channel });
+      else if (hi === 0x80 || hi === 0x90) raw.push({ tick, order: order++, kind: 0, note: d1, vel: 0, track: t, channel });
     }
     p = end;
   }
   raw.sort((a, c) => (a.tick !== c.tick ? a.tick - c.tick : a.order - c.order));
   // per tick: note-offs of notes open before the tick first (see the header)
-  const open = new Int32Array(128);  // notes sounding per pitch, as of the previous tick
+  const open = new Map();  // track * 128 + pitch -> notes sounding, as of the previous tick
+  const key = (e) => e.track * 128 + e.note;
   for (let i = 0; i < raw.length;) {
     let j = i;
     while (j < raw.length && raw[j].tick === raw[i].tick) j++;
     if (j - i > 1) {
-      const before = open.slice(), first = [], rest = [];
+      const before = new Map(open), first = [], rest = [];
       for (let k = i; k < j; ++k) {
         const e = raw[k];
-        if (e.kind === 0 && before[e.note] > 0) { before[e.note]--; first.push(e); } else rest.push(e);
+        if (e.kind === 0 && before.get(key(e)) > 0) { before.set(key(e), before.get(key(e)) - 1); first.push(e); } else rest.push(e);
       }
       if (first.length) raw.splice(i, j - i, ...first, ...rest);
     }
     for (let k = i; k < j; ++k) {
       const e = raw[k];
-      if (e.kind === 1) open[e.note]++;
-      else if (e.kind === 0 && open[e.note] > 0) open[e.note]--;
+      if (e.kind === 1) open.set(key(e), (open.get(key(e)) || 0) + 1);
+      else if (e.kind === 0 && open.get(key(e)) > 0) open.set(key(e), open.get(key(e)) - 1);
     }
     i = j;
   }
@@ -89,10 +98,11 @@ export function parseMidi(bytes) {
       if (last.time === seconds) last.qpm = qpm; else tempos.push({ time: seconds, qpm });
       continue;
     }
-    events.push({ time: seconds, type: e.kind === 1 ? 'noteOn' : 'noteOff', note: e.note, velocity: e.vel / 127 });
+    events.push({ time: seconds, type: e.kind === 1 ? 'noteOn' : 'noteOff', note: e.note, velocity: e.vel / 127,
+      track: e.track, channel: e.channel });
   }
   const noteCount = events.filter((e) => e.type === 'noteOn').length;
-  return { format, tracks: ntrk, tpq, events, tempos, duration: seconds, noteCount };
+  return { format, tracks: ntrk, trackNames, tpq, events, tempos, duration: seconds, noteCount };
 }
 
 export function base64ToBytes(b64) {

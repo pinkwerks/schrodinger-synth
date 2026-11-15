@@ -6,6 +6,7 @@ import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
   toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN, TARGET_SHOWN_WHEN,
   TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, START_PRESET, LINK_VERSION,
+  VOICE_CHOICES, VOICES_DEFAULT, clampVoices, decodeVoices,
 } from './params.js';
 import { packParams } from './qs-api.js';
 import { AnalysisScheduler } from './analysis.js';
@@ -220,7 +221,7 @@ let linkTimer = null;
 // The page's own address with the settings' fragment; no fragment at all for the
 // opening settings (START, no transposition), so Reset leaves a clean address.
 function linkUrl() {
-  const q = new URLSearchParams(encodeLink(params, transpose));
+  const q = new URLSearchParams(encodeLink(params, transpose, voices));
   for (const [k, v] of encodeScene(highway.settings)) q.set(k, v);  // the scene's look, what differs from its defaults
   const frag = q.toString();
   return frag === `v=${LINK_VERSION}` ? location.pathname + location.search : '#' + frag;
@@ -255,6 +256,8 @@ async function copyLink() {
 
 function loadFromLink() {
   applyScene(decodeScene(location.hash));  // only when the link carries scene settings
+  const v = decodeVoices(location.hash);
+  if (v !== null) setVoices(v);  // only when the link carries voices; used and remembered
   const p = decodeParams(location.hash);
   if (!p) return false;
   params = p;
@@ -349,6 +352,7 @@ async function startAudio() {
     sendChoirMix();
     sendChoirOctave();
     sendChoir();
+    sendVoices();
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
     updateAudioButton();
@@ -679,18 +683,48 @@ $('vowel').addEventListener('change', () => {
   $('vowel').blur();
 });
 
+// ---------------------------------------------------------------- voices
+// How many notes sound at once (the plugin's Voices): Mono, the one engine with last-note
+// priority, or 2 to 8 poly voices, where every part of a song plays (worklet.js, "Voices").
+// Remembered in this browser; a link carries it when it is not the default.
+let voices = VOICES_DEFAULT;
+try {
+  const v = localStorage.getItem('voices');
+  if (v !== null && /^[1-8]$/.test(v)) voices = +v;
+} catch { /* no storage */ }
+function sendVoices() { if (node) node.port.postMessage({ type: 'voices', value: voices }); }
+function setVoices(v) {
+  voices = clampVoices(v);
+  $('voices').value = String(voices);
+  try { localStorage.setItem('voices', String(voices)); } catch { /* no storage */ }
+  sendVoices();
+}
+VOICE_CHOICES.forEach((name, i) => $('voices').add(new Option(name, String(i + 1))));
+$('voices').value = String(voices);
+// the plugin's text, then what it means for the songs (the plugin has none)
+$('voicesLabel').title = `${helpFor('voices')}\n\nSongs: in Mono only the melody plays; with 2 to 8 voices every part plays, the melody on a voice of its own (the one the choir sings).`;
+$('voices').addEventListener('change', () => {
+  const v = +$('voices').value;
+  if (v >= 1 && v <= VOICE_CHOICES.length) {
+    setVoices(v);
+    scheduleLinkUpdate();
+  }
+  $('voices').blur();  // give the keys back to play
+});
+
 // ---------------------------------------------------------------- MIDI file player
 const songTimers = new Set();
 const player = new SongPlayer({
   now: () => ctx.currentTime,
   post: (m) => {
-    if (m.type === 'noteOn' || m.type === 'noteOff') m.note = toPitch(m.type, m.note, m.source);
+    // each track keeps its own pitches, so a unison between two parts shifts like two notes
+    if (m.type === 'noteOn' || m.type === 'noteOff') m.note = toPitch(m.type, m.note, typeof m.track === 'number' ? `${m.source}:${m.track}` : m.source);
     post(m);
     // the highway previews the song itself; it needs to know which notes carry which shift
     if (m.type === 'noteOn') highway.songOn(m.note, m.time);
     else if (m.type === 'cancel') highway.songCancel();
-    // light the keys in time with the audio
-    if ((m.type === 'noteOn' || m.type === 'noteOff') && typeof m.time === 'number') {
+    // light the keys in time with the audio (in Mono a song's other parts do not sound)
+    if ((m.type === 'noteOn' || m.type === 'noteOff') && typeof m.time === 'number' && !(voices === 1 && m.melody === false)) {
       const id = setTimeout(() => { songTimers.delete(id); piano.setLit(m.note, m.type === 'noteOn'); },
         Math.max(0, (m.time - ctx.currentTime) * 1000));
       songTimers.add(id);
@@ -699,9 +733,11 @@ const player = new SongPlayer({
   onEnd: () => { songEnded(); },
 });
 
+// The built-in songs come from tools/score_to_midi.py (or were written melody first): track
+// 0 is the melody, which the choir sings. A loaded .mid names no melody.
 const songList = SONGS.map((s) => {
   let voice;  // decoded on first play
-  return { title: s.title, bytes: () => base64ToBytes(s.b64), voice: () => (voice !== undefined ? voice : (voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK))) };
+  return { title: s.title, melodyTrack: 0, bytes: () => base64ToBytes(s.b64), voice: () => (voice !== undefined ? voice : (voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK))) };
 });
 
 function fillSongSelect(selectIndex = 0) {
@@ -774,6 +810,7 @@ function startSong(index, startDelay = 0.1) {
   let song;
   try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return false; }
   song.voice = s.voice ? s.voice() : null;  // a loaded .mid has no timeline: the choir holds the live vowel
+  if (Number.isInteger(s.melodyTrack)) song.melodyTrack = s.melodyTrack;
   allNotesOff();
   player.start(song, { loop: songMode === 'loop', startDelay });
   $('play').textContent = 'Stop';
@@ -831,6 +868,8 @@ buildControls();
   // only sets params; Start audio and the first analysis pick them up.
   const linked = decodeParams(location.hash);
   if (linked) params = linked;
+  const linkedVoices = decodeVoices(location.hash);
+  if (linkedVoices !== null) setVoices(linkedVoices);  // a link's voices, used and remembered; otherwise the viewer's own stay
   setTranspose(decodeTranspose(location.hash));
   applyScene(decodeScene(location.hash));  // a link's scene settings, if it has any; otherwise the viewer's own stay
   onSceneChange(scheduleLinkUpdate);

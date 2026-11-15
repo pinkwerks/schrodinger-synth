@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 import cmudict
@@ -213,7 +214,7 @@ def notes_with_lyrics(score):
     for bar in score["bars"]:
         lyr = bar.get("lyrics") or [None] * len(bar["notes"])
         for (pitch, length), syl in zip(bar["notes"], lyr):
-            dur = length * spq
+            dur = (float(Fraction(length)) if isinstance(length, str) else length) * spq  # "1/3": a triplet
             if pitch is not None:
                 out.append(dict(t=t, dur=dur * GATE, syl=syl))
             t += dur
@@ -336,7 +337,8 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         mid, src, ctl = Path(tmp) / "song.mid", Path(tmp) / "source.wav", Path(tmp) / "controls.f32"
-        subprocess.run(["uv", "run", "python", str(ROOT / "tools/score_to_midi.py"), str(score_path), str(mid)], check=True,
+        subprocess.run(["uv", "run", "python", str(ROOT / "tools/score_to_midi.py"), str(score_path), str(mid),
+                        "--melody-only"], check=True,
                        cwd=ROOT, capture_output=True)
         defaults = ["attack=0.01", "decay=0.2", "sustain=0.9", "release=0.08"]
         if preset == "harmonic":

@@ -162,6 +162,7 @@ struct Snapshot {
     int substeps = 1;            // solver steps per sample (Probe) or per hop (Scan)
     real eRef = 1;               // reference energy in use
     bool active = false;         // sounding or releasing
+    real envelope = 0;           // the ADSR's level 0..1 at the last sample rendered (before velocity and gain)
     std::uint64_t serial = 0;
 };
 
@@ -198,9 +199,14 @@ public:
     real norm() const;
     real energy() const;    // <H> in the physical gauge
     int substeps() const;
-    // The steps per sample the note wants, without PolyEngine's cap (1..kMaxSubsteps); 0 when
+    // The steps per sample the note wants, without the cap below (1..kMaxSubsteps); 0 when
     // idle or in Scan, whose steps run once per 64-sample hop and cost little.
     int substepNeed() const;
+    // RT. A CPU budget: at most `cap` solver steps per sample or hop, clamped to
+    // 1..kMaxSubsteps (the default, no cap). It applies at once: a lower cap lowers substeps()
+    // and lengthens dt, as a note above kMaxSubsteps does. PolyEngine sets it on its voices
+    // (qs/poly.h, "CPU budget"); the web worklet on its melody engine in poly mode.
+    void setMaxSubsteps(int cap);
     real dt() const;
     real simTime() const;
     int gridSize() const;
@@ -231,10 +237,6 @@ private:
     // independent, so the CPU overlaps them. Same expressions per voice as stepOnce().
     // All voices must have the same gridSize(); count <= 64.
     static void stepTogether(Engine* const* voices, int count);
-    // PolyEngine's CPU budget (qs/poly.h): at most `cap` solver steps per sample or hop,
-    // clamped to 1..kMaxSubsteps (the default, no cap). It applies at once: a lower cap
-    // lowers substeps() and lengthens dt, as a note above kMaxSubsteps does.
-    void setMaxSubsteps(int cap);
 
     // SIMD lanes (core/src/lanes.h): PolyEngine gives each voice one lane of a lane-major
     // bank, grid point j of the voice at array[j * stride] in each array below, and its

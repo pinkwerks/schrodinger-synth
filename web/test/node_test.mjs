@@ -3,12 +3,19 @@
 //   2. wasm vs native: the four plugin presets at 110 Hz for 2 s, sample by sample,
 //      and analyse() eRef
 //   3. presets and ranges vs the plugin's C++ sources, Reset, and shareable links
-//   4. the MIDI parser and the song scheduler on the embedded songs
+//   4. the MIDI parser and the song scheduler on the embedded songs (every track's notes
+//      posted with their track, the melody marked), and a multi-part score converted by
+//      ../../tools/score_to_midi.py (run with python3) read back
 //   5. the AudioWorklet processor under stubbed worklet globals, against direct
 //      wasm calls split at the same frames
 //  5c. the choir: songs.js timelines vs songs/voice/*.json, qs::Voice wasm vs native,
 //      the worklet's voice clock (frames land on round(T * sampleRate)), choir off
 //      bit-identical to the engine alone, and the player's frame scheduling
+//  5d. poly: qs::PolyEngine in wasm (the SIMD128 kernel against the portable one, the
+//      fused sweep and the checked lanes, and against native), and the worklet with Voices
+//      2 to 8 against direct PolyEngine calls (chords, independent releases, steals, the
+//      melody on the mono engine mixed into the poly curve, bend, the gate, snapshots, the
+//      choir on the melody only), Mono bit for bit after poly, and the cost per quantum
 //   6. the analysis debounce logic with a fake clock
 //   7. speed: microseconds per solver step at N = 512, wasm vs native
 //   8. syntax check of every JS module
@@ -48,8 +55,9 @@ if (!process.argv.includes('--no-build')) {
 }
 const harness = join(buildDir, 'native_harness');
 execFileSync('g++', [
-  '-O3', '-std=c++17', '-I', join(root, 'core/include'),
-  engineSrc, join(web, 'src/qs_wasm.cpp'), join(here, 'native_harness.cpp'), '-o', harness,
+  '-O3', '-std=c++17', '-ffp-contract=off', '-I', join(root, 'core/include'),
+  engineSrc, join(root, 'core/src/poly.cpp'), join(root, 'core/src/lanes.cpp'),
+  join(web, 'src/qs_wasm.cpp'), join(here, 'native_harness.cpp'), '-o', harness,
 ], { stdio: 'inherit' });
 const shaAfter = sha();
 console.log(`engine.cpp sha256 ${shaBefore}${shaAfter === shaBefore ? '' : ` -> ${shaAfter} (changed during the build!)`}`);
@@ -210,6 +218,21 @@ console.log('\n-- presets and ranges vs plugin/Source');
     const { GROUPS } = await import('../params.js');
     const missing = GROUPS.flatMap(([, ids]) => ids).filter((k) => !helpFor(k));
     check(missing.length === 0, `every control has hover help ${missing.length ? JSON.stringify(missing) : ''}`);
+    check(/in the browser, poly voices take at most 2 solver steps/.test(HELP.voices), 'the Voices help names the browser\'s 2-step budget');
+  }
+  {
+    // Voices: the plugin's "voices" choice (index 0 Mono, index i is i + 1 voices), in the link as
+    // voices=<count> when it is not the page's default
+    const P = await import('../params.js');
+    const vm = par.match(/voicesChoices\(\) \{\s*static const juce::StringArray c\{([^}]+)\}/);
+    const names = [...vm[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+    check(JSON.stringify(names) === JSON.stringify(P.VOICE_CHOICES) && /c\(id::voices, "Voices", voicesChoices\(\)/.test(par),
+      `the Voices choices equal the plugin's voicesChoices (${names.join(' ')}) and its parameter is "voices"`);
+    const link = P.encodeLink(P.START, { key: 0, oct: 0 }, 8), dflt = P.encodeLink(P.START, { key: 0, oct: 0 }, P.VOICES_DEFAULT);
+    check(/(^|&)voices=8(&|$)/.test(link) && P.decodeVoices('#' + link) === 8 && !/voices=/.test(dflt) && P.decodeVoices('#' + dflt) === null &&
+      P.decodeVoices('#v=2&voices=1') === 1 && P.decodeVoices('#v=2&voices=12') === 8 && P.decodeVoices('#v=2&voices=junk') === null &&
+      P.decodeParams('#' + link).voices === undefined && packParams(P.decodeParams('#' + link)).length === 31,
+      `the link carries Voices when not the default ${P.VOICES_DEFAULT} (${link}), clamped to 1..8, and it is not an engine param`);
   }
   check(/lfo2Target = LfoTarget::Shift/.test(header) && DEFAULTS.lfo2Target === 2 && /lfoTarget = LfoTarget::Depth/.test(header) && DEFAULTS.lfoTarget === 0 &&
     /bool lfoSync = false/.test(header) && /bool lfo2Sync = false/.test(header) && DEFAULTS.lfoSync === 0 && DEFAULTS.lfo2Sync === 0, 'enum and bool defaults match engine.h');
@@ -346,6 +369,85 @@ console.log('\n-- MIDI parser edge cases and loop switch-off');
   try { parseMidi(smf([[[0, 0x90, 60, 100], [480, 0x80, 60, 0]]], 0)); } catch (e) { err = e.message; }
   check(/time division/.test(err), `a header with 0 ticks per quarter note is rejected ("${err}")`);
 
+  // tracks and channels: type 0 is all track 0; in type 1 each event carries its track and
+  // channel, tempo and names live in track 0 (FF 51, FF 03, FF 05 lyric metas are skipped)
+  const tag = (song) => song.events.map((e) => `${e.type === 'noteOn' ? 'on' : 'off'}${e.note}t${e.track}c${e.channel}@${+e.time.toFixed(6)}`).join(' ');
+  check(a.events.every((e) => e.track === 0 && e.channel === 0) && a.trackNames.join() === '', 'format 0: every event in track 0, channel from the status byte');
+  const name = (s) => [0xff, 0x03, s.length, ...[...s].map((ch) => ch.charCodeAt(0))];
+  const lyric = (s) => [0xff, 0x05, s.length, ...[...s].map((ch) => ch.charCodeAt(0))];
+  const m = parseMidi(smf([
+    [[0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20], [0, ...name('Carol')], [0, ...lyric('Glo-')], [0, 0x90, 67, 96], [432, 0x80, 67, 0], [48, ...lyric('ri')], [0, 0x90, 72, 96], [432, 0x80, 72, 0]],
+    [[0, ...name('Alto')], [0, 0x91, 60, 96], [864, 0x81, 60, 0]],
+    [[0, ...name('Bass')], [480, 0x92, 48, 96], [0, 0x92, 55, 96], [432, 0x82, 48, 0], [0, 0x82, 55, 0]],
+  ]));
+  check(m.format === 1 && m.tracks === 3 && m.trackNames.join() === 'Carol,Alto,Bass' && m.noteCount === 5 &&
+    tag(m) === 'on67t0c0@0 on60t1c1@0 off67t0c0@0.45 on72t0c0@0.5 on48t2c2@0.5 on55t2c2@0.5 off60t1c1@0.9 off72t0c0@0.95 off48t2c2@0.95 off55t2c2@0.95',
+    `format 1: three tracks merged in time order, each event with its track and channel, tempo from track 0 (${tag(m)})`);
+  // the same pitch in two tracks: each track's notes pair and reorder on their own
+  const u = parseMidi(smf([
+    [[0, 0x90, 60, 96], [960, 0x80, 60, 0]],
+    [[480, 0x91, 60, 96], [0, 0x81, 60, 0], [0, 0x91, 60, 96], [240, 0x81, 60, 0]],
+  ]));
+  check(tag(u) === 'on60t0c0@0 on60t1c1@0.5 off60t1c1@0.5 on60t1c1@0.5 off60t1c1@0.75 off60t0c0@1',
+    `a unison held in another track does not reorder this track's zero-length note (${tag(u)})`);
+
+  // tools/score_to_midi.py end to end: a three-part score, read back here
+  const score = {
+    title: 'Two bars', time_signature: [4, 4], tempo_qpm: 120, pickup_beats: 1,
+    bars: [{ n: 1, notes: [[67, 1]], lyrics: ['Hark'] }, { n: 2, notes: [[72, 2], [71, '2/3'], [69, '2/3'], [67, '2/3']], lyrics: ['the', 'her-', 'ald', 'an-'] }],
+    parts: [
+      { name: 'Alto', role: 'harmony', range: 'alto', bars: [{ n: 1, notes: [[null, 1]] }, { n: 2, notes: [[64, 4]] }] },
+      { name: 'Piano', role: 'accompaniment', range: 'keyboard', bars: [{ n: 1, notes: [[[43, 50], 1]] }, { n: 2, notes: [[[48, 55, 64], 4]] }] },
+    ],
+  };
+  const scorePath = join(buildDir, 'parts_score.json'), midPath = join(buildDir, 'parts_score.mid'), melPath = join(buildDir, 'parts_melody.mid');
+  writeFileSync(scorePath, JSON.stringify(score));
+  const conv = join(root, 'tools/score_to_midi.py');
+  execFileSync('python3', [conv, scorePath, midPath], { stdio: 'pipe' });
+  execFileSync('python3', [conv, scorePath, melPath, '--melody-only'], { stdio: 'pipe' });
+  const full = parseMidi(readFileSync(midPath)), mel = parseMidi(readFileSync(melPath));
+  const perTrack = [0, 1, 2].map((t) => full.events.filter((e) => e.type === 'noteOn' && e.track === t).length);
+  const sameMelody = JSON.stringify(full.events.filter((e) => e.track === 0)) === JSON.stringify(mel.events);
+  const triplet = full.events.filter((e) => e.type === 'noteOn' && e.track === 0).map((e) => +e.time.toFixed(6)).join();
+  check(full.format === 1 && full.tracks === 3 && full.trackNames.join() === 'Two bars,Alto,Piano' &&
+    perTrack.join() === '5,1,5' && full.events.every((e) => e.channel === e.track) && sameMelody && mel.tracks === 1 &&
+    triplet === '0,0.5,1.5,1.833333,2.166667' && full.events.every((e, i, x) => i === 0 || e.time >= x[i - 1].time),
+    `score_to_midi.py: melody in track 0 (as --melody-only writes it), one track and channel per part, triplets on 160-tick steps (notes per track ${perTrack}, melody on ${triplet})`);
+
+  // the player posts every track's notes, each with its track; a song that names its melody
+  // track also marks each note melody true or false (the worklet's routing, worklet.js "Voices")
+  {
+    const parts = parseMidi(smf([
+      [[0, 0x90, 67, 96], [432, 0x80, 67, 0], [48, 0x90, 72, 96], [432, 0x80, 72, 0]],
+      [[0, 0x91, 60, 96], [864, 0x81, 60, 0]],
+      [[480, 0x92, 48, 96], [0, 0x92, 55, 96], [432, 0x82, 48, 0], [0, 0x82, 55, 0]],
+    ]));
+    const play = (song) => {
+      let t = 5, timerFn = null;
+      const posted = [];
+      const pl = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+      pl.start(song, { startDelay: 0.1 });
+      while (timerFn && t < 5.1 + song.duration + 1) { t += 0.025; timerFn(); }
+      return posted.filter((m) => m.type === 'noteOn' || m.type === 'noteOff');
+    };
+    const tagOf = (ms) => ms.map((m) => `${m.type === 'noteOn' ? 'on' : 'off'}${m.note}t${m.track}${m.melody === undefined ? '' : m.melody ? 'M' : 'p'}`).join(' ');
+    const named = play({ ...parts, melodyTrack: 0 }), unnamed = play(parts);
+    const times = named.every((m, i) => Math.abs(m.time - (5.1 + parts.events[i].time)) < 1e-9);
+    check(named.length === 10 && times && tagOf(named) === 'on67t0M on60t1p off67t0M on72t0M on48t2p on55t2p off60t1p off72t0M off48t2p off55t2p',
+      `the player posts every track's notes at t0 + their time, with the track, and melody true / false when the song names its melody track (${tagOf(named)})`);
+    check(tagOf(unnamed) === 'on67t0 on60t1 off67t0 on72t0 on48t2 on55t2 off60t1 off72t0 off48t2 off55t2',
+      'a song that names no melody track (a loaded .mid) posts its notes with their tracks and no melody mark');
+    // every built-in multi-part song: all its tracks go out
+    const multi = SONGS.map((s) => parseMidi(base64ToBytes(s.b64))).filter((s) => s.tracks > 1);
+    const allTracks = multi.every((s) => {
+      const ms = play({ ...s, melodyTrack: 0 });
+      const ons = ms.filter((m) => m.type === 'noteOn');
+      return ons.length === s.noteCount && new Set(ons.map((m) => m.track)).size === new Set(s.events.map((e) => e.track)).size &&
+        ms.every((m) => m.melody === (m.track === 0));
+    });
+    check(multi.length >= 10 && allTracks, `each of the ${multi.length} built-in multi-part songs posts all its notes from every track, the melody (track 0) marked`);
+  }
+
   // unticking Loop in the last lookahead of a pass, or in the gap, ends after that pass
   const song = parseMidi(base64ToBytes(SONGS[0].b64));
   for (const before of [2, 0.1, -0.2]) {  // seconds before the end of pass 1 (negative: in the gap)
@@ -408,6 +510,9 @@ console.log('\n-- note highway (approach and recede mappings, song window, loop 
     ev(9.5, 'noteOn', 69)] });
   check(syn.count === 7 && syn.end[1] === 9 && syn.end[4] === 8 && syn.end[5] === 10 && syn.end[6] === 10 && syn.maxLen === 8,
     'songNotes: note-off closes the oldest open note of its pitch, unclosed notes end at the song end');
+  const tev = (time, type, note, track) => ({ ...ev(time, type, note), track });
+  const uni = songNotes({ duration: 3, events: [tev(0, 'noteOn', 60, 0), tev(1, 'noteOn', 60, 1), tev(1.5, 'noteOff', 60, 1), tev(2, 'noteOff', 60, 0)] });
+  check(uni.end[0] === 2 && uni.end[1] === 1.5, 'songNotes: a note-off closes a note of its own track (a unison across parts)');
   const pick = (from, to) => { const w = noteWindow(syn, from, to, new Int32Array(2)); const r = []; for (let i = w[0]; i < w[1]; ++i) if (overlaps(syn, i, from, to)) r.push(syn.note[i]); return r.join(','); };
   check(pick(3, 5) === '62', `window [3, 5): only the straddling long note (got ${pick(3, 5)}); ended and later notes skipped`);
   check(pick(0.5, 1) === '' && pick(0, 0.5) === '60' && pick(5.9, 6.1) === '62,65', 'window edges: end is exclusive, start inside counts');
@@ -1604,6 +1709,351 @@ console.log('\n-- choir: embedded timelines, qs::Voice wasm vs native, worklet t
       L.run(0.2);
       check(!L.pr.voiceRested && maxAbsOf(again) > 0.05, `after the rebuild a note sings again (peak ${maxAbsOf(again).toFixed(3)})`);
     }
+  }
+}
+
+// ---------------------------------------------------------------- 5d. poly
+console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet with Voices 2 to 8');
+{
+  const x = qs.x;
+  const VP = workletProcessor;
+  const Q = 128;
+  const hz = (n) => 440 * Math.pow(2, (n - 69) / 12);
+  const pSq = packParams(applyPreset(DEFAULTS, 1)), eSq = qs.analyse(pSq).eRef;  // square well
+  const pHarm = packParams(applyPreset(DEFAULTS, 0)), eHarm = qs.analyse(pHarm).eRef;
+  const f64 = (values) => { const p = x.qs_malloc(8 * values.length); new Float64Array(x.memory.buffer, p, values.length).set(values); return p; };
+  const pSqPtr = f64(pSq), pHarmPtr = f64(pHarm);
+  const lp = x.qs_malloc(4 * Q), rp = x.qs_malloc(4 * Q), zp = x.qs_malloc(4 * Q);
+  new Float32Array(x.memory.buffer, zp, Q).fill(0);
+  const sameOut = (a, b) => { let d = 0; for (let i = 0; i < a.L.length; ++i) d = Math.max(d, Math.abs(a.L[i] - b.L[i]), Math.abs(a.R[i] - b.R[i])); return d; };
+  const peakOf = (a, from = 0, to = a.L.length) => { let v = 0; for (let i = from; i < to; ++i) v = Math.max(v, Math.abs(a.L[i]), Math.abs(a.R[i])); return v; };
+
+  // ---- the PolyEngine in wasm: events [frame, kind (1 on, 0 off, 2 bend), key, Hz or factor],
+  // chunks of 128 frames split at the events, params and eRef at each chunk start (as the
+  // native harness's "poly" command)
+  const polyEvents = [
+    [0, 1, 60, hz(60)], [300, 1, 64, hz(64)], [700, 1, 67, hz(67)], [5000, 1, 72, hz(72)],
+    [9000, 2, 0, Math.pow(2, 1 / 12)], [12000, 0, 64, 0], [12001, 1, 64, hz(64)],
+    [15000, 1, 76, hz(76)], [15100, 1, 79, hz(79)], [15200, 1, 84, hz(84)], [15300, 1, 88, hz(88)], [15400, 1, 91, hz(91)],
+    [20000, 2, 0, 1], [24000, 0, 60, 0], [24000, 0, 67, 0], [26000, 0, 72, 0],
+  ];
+  const polyFrames = polyEvents[polyEvents.length - 1][0] + SR;
+  const renderPoly = (isa, stepping, { voices = 8, frames = polyFrames, events = polyEvents, params = pSqPtr, eRef = eSq } = {}) => {
+    const h = x.qs_poly_create(8, 512);
+    x.qs_poly_prepare(h, SR, Q);
+    const defaults = { isa: x.qs_poly_lane_isa(h), budget: x.qs_poly_pass_budget(h), max: x.qs_poly_max_voices(h), mono: x.qs_poly_polyphony(h) };
+    const okIsa = isa === null || x.qs_poly_set_lane_isa(h, isa) === 1;
+    x.qs_poly_set_stepping(h, stepping);
+    x.qs_poly_set_polyphony(h, voices);
+    const L = new Float32Array(frames), R = new Float32Array(frames);
+    let next = 0, maxActive = 0;
+    for (let pos = 0; pos < frames; pos += Q) {
+      x.qs_poly_set_params(h, params);
+      x.qs_poly_set_reference_energy(h, eRef);
+      const end = Math.min(frames, pos + Q);
+      for (let at = pos; at < end;) {
+        while (next < events.length && events[next][0] <= at) {
+          const [, kind, key, v] = events[next++];
+          if (kind === 1) x.qs_poly_note_on(h, key, v, 0.9); else if (kind === 0) x.qs_poly_note_off(h, key); else x.qs_poly_set_pitch_bend(h, v);
+        }
+        const to = next < events.length ? Math.min(end, events[next][0]) : end;
+        x.qs_poly_process(h, lp, rp, to - at, 0, 0);
+        L.set(qs.f32(lp, to - at), at);
+        R.set(qs.f32(rp, to - at), at);
+        at = to;
+      }
+      maxActive = Math.max(maxActive, x.qs_poly_active_voices(h));
+    }
+    const out = { L, R, okIsa, isa: x.qs_poly_lane_isa(h), residual: x.qs_poly_lane_residual(h), maxActive, defaults };
+    x.qs_poly_destroy(h);
+    return out;
+  };
+  const simd = renderPoly(4, 0), portable = renderPoly(0, 0), fused = renderPoly(null, 1), perVoice = renderPoly(null, 2), checked = renderPoly(4, 3);
+  const avx = renderPoly(3, 0, { frames: 128 });
+  check(simd.defaults.isa === 4 && simd.defaults.budget === 2 && simd.defaults.max === 8 && simd.defaults.mono === 1,
+    `wasm: a new PolyEngine runs the SIMD128 lane kernel (qs::LaneIsa ${simd.defaults.isa}) with a pass budget of ${simd.defaults.budget}, 8 voices, mono until told`);
+  check(simd.maxActive === 8 && peakOf(simd) > 0.1 && sameOut(simd, portable) === 0 && portable.isa === 0,
+    `SIMD128 and the portable kernel (generic vectors) agree bit for bit on chords with a bend, a retrigger and steals (up to ${simd.maxActive} voices, peak ${peakOf(simd).toFixed(3)})`);
+  check(sameOut(fused, perVoice) === 0 && sameOut(checked, fused) === 0 && checked.residual > 0 && checked.residual < 1e-13,
+    `the fused sweep equals per-voice rendering; checked lanes equal the fused sweep, one SIMD128 lane step within ${checked.residual.toExponential(2)} of the scalar step`);
+  check(sameOut(simd, fused) < 2.5e-7, `SIMD128 lanes against the scalar fused sweep: max |diff| ${sameOut(simd, fused).toExponential(2)} (rounding only)`);
+  check(!avx.okIsa && avx.isa === 4, 'the AVX kernels are refused in wasm and the engine keeps SIMD128');
+  {
+    const evPath = join(buildDir, 'poly_events.f64'), out = join(buildDir, 'native_poly.f32');
+    writeFileSync(evPath, Buffer.from(Float64Array.from(polyEvents.flat()).buffer));
+    const line = execFileSync(harness, ['poly', out, SR, Q, 8, 1, simd.defaults.budget, evPath, ...Array.from(pSq, (v) => v.toPrecision(17))].map(String)).toString().trim();
+    const nat = new Float32Array(readFileSync(out).buffer.slice(0));
+    let d = 0;
+    for (let k = 0; k < polyFrames; ++k) d = Math.max(d, Math.abs(simd.L[k] - nat[2 * k]), Math.abs(simd.R[k] - nat[2 * k + 1]));
+    check(nat.length === 2 * polyFrames && /isa 1/.test(line) && d < 1e-3, `wasm poly against native poly (its SSE2 kernel, the same roundings, and the wasm pass budget): max |diff| ${d.toExponential(2)} (${line})`);
+  }
+
+  // ---- the worklet
+  const makeW = async (voices, { params = pSq, eRef = eSq, early = [] } = {}) => {
+    globalThis.currentFrame = 0;
+    const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+    const to = (m) => pr.port.onmessage({ data: m });
+    to({ type: 'params', values: params });
+    to({ type: 'eRef', value: eRef });
+    if (voices !== null) to({ type: 'voices', value: voices });
+    for (const m of early) to(m);  // before the engine is ready
+    for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+    return pr;
+  };
+  // runs quanta [q0, q0 + count); msgs[q] are sent before quantum q; each(q) after it
+  const runW = (pr, count, msgs = {}, { q0 = 0, each = null } = {}) => {
+    const L = new Float32Array(count * Q), R = new Float32Array(count * Q);
+    const l = new Float32Array(Q), r = new Float32Array(Q);
+    for (let q = q0; q < q0 + count; ++q) {
+      globalThis.currentFrame = q * Q;
+      for (const m of msgs[q] || []) pr.port.onmessage({ data: m });
+      pr.process([], [[l, r]]);
+      L.set(l, (q - q0) * Q);
+      R.set(r, (q - q0) * Q);
+      if (each) each(q);
+      for (const m of pr.port.sent.splice(0)) if (m.type === 'snapshot') pr.port.onmessage({ data: { type: 'recycle', buffer: m.buffer } });
+    }
+    return { L, R };
+  };
+  const timed = (list) => list.map(([frame, type, note, extra = {}]) => ({ type, note, time: frame / SR, ...(type === 'noteOn' ? { velocity: 0.8 } : {}), ...extra }));
+  // The worklet's two passes by direct calls: per quantum the mono engine h (capped at
+  // `cap` solver steps, the worklet's POLY_STEP_BUDGET) split at its events, then a
+  // PolyEngine split at its own, with h's output mixed in. hEv / pEv: [frame, kind (1 on,
+  // 0 off, 2 bend), key, Hz or factor].
+  const directPoly = ({ voices, quanta, pEv = [], hEv = [], params = pSqPtr, eRef = eSq, cap = 3 }) => {
+    const h = x.qs_create(512), P = x.qs_poly_create(8, 512);
+    x.qs_prepare(h, SR, Q);
+    x.qs_poly_prepare(P, SR, Q);
+    x.qs_poly_set_polyphony(P, voices);
+    x.qs_set_max_substeps(h, cap);
+    const hl = x.qs_malloc(4 * Q), hr = x.qs_malloc(4 * Q);
+    const L = new Float32Array(quanta * Q), R = new Float32Array(quanta * Q);
+    let hi = 0, pi = 0;
+    for (let q = 0; q < quanta; ++q) {
+      const start = q * Q;
+      x.qs_set_params(h, params);
+      x.qs_set_reference_energy(h, eRef);
+      x.qs_poly_set_params(P, params);
+      x.qs_poly_set_reference_energy(P, eRef);
+      for (let at = 0; at < Q;) {
+        while (hi < hEv.length && hEv[hi][0] <= start + at) {
+          const [, kind, , v] = hEv[hi++];
+          if (kind === 1) x.qs_note_on(h, v, 0.8); else x.qs_note_off(h);
+        }
+        const to = hi < hEv.length ? Math.min(Q, hEv[hi][0] - start) : Q;
+        x.qs_process(h, hl + 4 * at, hr + 4 * at, to - at);
+        at = to;
+      }
+      for (let at = 0; at < Q;) {
+        while (pi < pEv.length && pEv[pi][0] <= start + at) {
+          const [, kind, key, v] = pEv[pi++];
+          if (kind === 1) x.qs_poly_note_on(P, key, v, 0.8); else if (kind === 0) x.qs_poly_note_off(P, key); else x.qs_poly_set_pitch_bend(P, v);
+        }
+        const to = pi < pEv.length ? Math.min(Q, pEv[pi][0] - start) : Q;
+        x.qs_poly_process(P, lp + 4 * at, rp + 4 * at, to - at, hl + 4 * at, hr + 4 * at);
+        at = to;
+      }
+      L.set(qs.f32(lp, Q), start);
+      R.set(qs.f32(rp, Q), start);
+    }
+    x.qs_destroy(h); x.qs_poly_destroy(P); x.qs_free(hl); x.qs_free(hr);
+    return { L, R };
+  };
+
+  {
+    // a chord of live keys, each released on its own, then with Voices 2 a third key
+    // taking over the oldest voice: the worklet against direct PolyEngine calls
+    // (release 0.25 s: 12000 samples)
+    const live = [[300, 'noteOn', 57], [5000, 'noteOn', 61], [9001, 'noteOn', 64], [20000, 'noteOff', 61],
+      [40000, 'noteOff', 57], [40007, 'noteOff', 64]];
+    const pEv = live.map(([f, type, n]) => (type === 'noteOn' ? [f, 1, n, hz(n)] : [f, 0, n, 0]));
+    for (const voices of [4, 2]) {
+      const W = await makeW(voices);
+      const counts = [];
+      const out = runW(W, 430, { 0: timed(live.map(([f, t, n]) => [f, t, n, { source: 'keys' }])) }, { each: (q) => counts.push(W.x.qs_poly_active_voices(W.p)) });
+      const ref = directPoly({ voices, quanta: 430, pEv });
+      const d = sameOut(out, ref), first = out.L.findIndex((v) => v !== 0);
+      if (voices === 4) {
+        check(d === 0 && first === 300 && W.held.length === 0 && Math.max(...counts) === 3,
+          `Voices 4: a three-note chord of live keys is the PolyEngine's, bit for bit, split at the same frames (max diff ${d}), from frame ${first}, the mono engine untouched`);
+        check(counts[150] === 3 && counts[270] === 2 && counts[429] === 0,
+          `keys release on their own: 3 voices, 2 once the released key's tail is over (${counts[150]}, ${counts[270]}), none at the end (${counts[429]})`);
+      } else {
+        check(d === 0 && Math.max(...counts) === 2 && peakOf(out, 9001, 9001 + 240) > 0.01,
+          `Voices 2: the third key takes over the oldest voice through its 5 ms fade, bit for bit as the PolyEngine, never more than 2 voices (max diff ${d})`);
+      }
+    }
+  }
+  {
+    // Mono is untouched: an explicit Voices 1 is the default; after poly and back to mono, once
+    // the poly voices have faded (5 ms), a note is the mono path's alone, bit for bit
+    const note = { 100: [{ type: 'noteOn', note: 60, velocity: 0.8, time: 100 * Q / SR + 0.001, source: 'keys' }], 140: [{ type: 'noteOff', note: 60, source: 'keys' }] };
+    const plain = runW(await makeW(null), 300, note);
+    const one = runW(await makeW(1), 300, note);
+    const W = await makeW(4);
+    const back = runW(W, 300, { ...note, 0: timed([[0, 'noteOn', 48, { source: 'keys' }], [500, 'noteOn', 55, { source: 'keys' }]]), 40: [{ type: 'voices', value: 1 }] });
+    const fadedBy = 41 * Q + Math.round(0.005 * SR);
+    check(sameOut(plain, one) === 0 && peakOf(back, 0, 40 * Q) > 0.05 && peakOf(back, fadedBy + Q, 100 * Q) === 0 && !W.poly,
+      `Voices 1 sent is the default, bit for bit; a poly chord then Mono: the chord fades out over 5 ms (silent from ${(fadedBy / SR).toFixed(3)} s)`);
+    let d = 0;
+    for (let i = 100 * Q; i < 300 * Q; ++i) d = Math.max(d, Math.abs(back.L[i] - plain.L[i]), Math.abs(back.R[i] - plain.R[i]));
+    check(d === 0 && peakOf(plain, 100 * Q, 300 * Q) > 0.05, `back in Mono, a later note is the mono path's alone, bit for bit (max diff ${d}; the melody engine's step cap lifted)`);
+  }
+  {
+    // a song: the melody (track 0) on the mono engine, a part (track 1) on the PolyEngine, and
+    // the melody mixed into the poly curve; in Mono the part is not played
+    const song = (list) => timed(list.map(([f, t, n, track]) => [f, t, n, { source: 'song', track, melody: track === 0 }]));
+    const evs = [[200, 'noteOn', 67, 0], [200, 'noteOn', 60, 1], [12000, 'noteOff', 67, 0], [13000, 'noteOn', 69, 0], [20000, 'noteOff', 60, 1],
+      [20000, 'noteOn', 60, 2], [20000, 'noteOn', 60, 1], [30000, 'noteOff', 69, 0], [33000, 'noteOff', 60, 1], [33000, 'noteOff', 60, 2]];
+    const W = await makeW(4);
+    const counts = [], heldLen = [];
+    const out = runW(W, 360, { 0: song(evs) }, { each: () => { counts.push(W.x.qs_poly_active_voices(W.p)); heldLen.push(W.held.length); } });
+    const hEv = evs.filter((e) => e[3] === 0).map(([f, t, n]) => (t === 'noteOn' ? [f, 1, n, hz(n)] : [f, 0, n, 0]));
+    const pEv = evs.filter((e) => e[3] !== 0).map(([f, t, n, tr]) => (t === 'noteOn' ? [f, 1, 128 * (1 + tr) + n, hz(n)] : [f, 0, 128 * (1 + tr) + n, 0]));
+    const ref = directPoly({ voices: 4, quanta: 360, pEv, hEv });
+    check(sameOut(out, ref) === 0 && heldLen[50] === 1 && counts[50] === 1 && counts[200] === 2,
+      `Voices 4: the melody holds the mono engine (capped at 3 steps), the part a poly voice, a unison of two parts two voices (${counts[200]}), and the melody joins the poly curve: bit for bit against direct calls (max diff ${sameOut(out, ref)})`);
+    const M = await makeW(1);
+    const mono = runW(M, 360, { 0: song(evs) }, { each: () => counts.push(M.x.qs_poly_active_voices(M.p)) });
+    const melodyOnly = runW(await makeW(1), 360, { 0: song(evs.filter((e) => e[3] === 0)) });
+    check(sameOut(mono, melodyOnly) === 0 && counts.slice(360).every((c) => c === 0) && peakOf(mono) > 0.05,
+      'Mono: a song that names its melody plays the melody alone, bit for bit as without its other parts');
+    // a song that names no melody plays every track in Mono, through the one engine, as before
+    const all = runW(await makeW(1), 360, { 0: timed(evs.map(([f, t, n, track]) => [f, t, n, { source: 'song', track }])) });
+    const asBefore = runW(await makeW(1), 360, { 0: timed(evs.map(([f, t, n]) => [f, t, n, { source: 'song' }])) });
+    check(sameOut(all, asBefore) === 0 && sameOut(all, mono) > 0.01, 'Mono: a song that names no melody (a loaded .mid) plays every track on the one engine, as before');
+  }
+  {
+    // the step cap: in poly the melody engine takes at most 3 steps (POLY_STEP_BUDGET); Mono lifts it
+    const W = await makeW(4, { params: pHarm, eRef: eHarm });
+    runW(W, 4, { 0: [{ type: 'noteOn', note: 84, velocity: 0.8, time: 0, source: 'song', track: 0, melody: true }] });
+    const capped = W.x.qs_substeps(W.h), need = W.x.qs_substep_need(W.h);
+    runW(W, 4, { 4: [{ type: 'voices', value: 1 }] }, { q0: 4 });
+    check(capped === 3 && need === 4 && W.x.qs_substeps(W.h) === 4, `the melody engine at C6 (wants ${need} steps) takes ${capped} in poly and ${W.x.qs_substeps(W.h)} back in Mono`);
+  }
+  {
+    // pitch bend moves every poly voice, as qs_poly_set_pitch_bend at that quantum
+    const live = [[0, 'noteOn', 57], [100, 'noteOn', 64], [30000, 'noteOff', 57], [30000, 'noteOff', 64]];
+    const W = await makeW(4);
+    const out = runW(W, 300, { 0: timed(live.map(([f, t, n]) => [f, t, n, { source: 'midi' }])), 80: [{ type: 'bend', semitones: 1 }], 160: [{ type: 'bend', semitones: -2 }] });
+    const pEv = [[0, 1, 57, hz(57)], [100, 1, 64, hz(64)], [80 * Q, 2, 0, Math.pow(2, 1 / 12)], [160 * Q, 2, 0, Math.pow(2, -2 / 12)], [30000, 0, 57, 0], [30000, 0, 64, 0]];
+    const ref = directPoly({ voices: 4, quanta: 300, pEv });
+    const unbent = directPoly({ voices: 4, quanta: 300, pEv: pEv.filter((e) => e[1] !== 2) });
+    check(sameOut(out, ref) === 0 && sameOut(out, unbent) > 0.05, `pitch bend moves every poly voice at once, as the PolyEngine's bend (max diff ${sameOut(out, ref)}; ${sameOut(out, unbent).toFixed(3)} from unbent)`);
+  }
+  {
+    // the live minimum gate, per key: a tap sent before the engine renders sounds and is released
+    const W = await makeW(4, { early: [{ type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' }, { type: 'noteOff', note: 57, source: 'keys' },
+      { type: 'noteOn', note: 64, velocity: 0.8, source: 'keys' }] });
+    const counts = [];
+    const out = runW(W, 200, { 60: [{ type: 'noteOff', note: 64, source: 'keys' }] }, { each: () => counts.push(W.x.qs_poly_active_voices(W.p)) });
+    // the tap's release starts at 30 ms (frame 1440) and takes 0.25 s; the other key's at frame 7680
+    check(peakOf(out, 0, Math.round(0.03 * SR)) > 0.05 && W.pGated.size === 0 && W.queue.length === 0 && counts[20] === 2 && counts[110] === 1 && counts[199] === 0,
+      `a poly tap before the engine renders sounds (peak ${peakOf(out, 0, Math.round(0.03 * SR)).toFixed(3)} in its first 30 ms) and is released after the gate, the other key on its own (${counts[20]}, ${counts[110]}, ${counts[199]} voices)`);
+  }
+  {
+    // a deferred release cannot end the same key struck again: a tap, then All notes off or a
+    // change of Voices inside the 30 ms gate, then the key pressed again and held
+    const tap = [{ type: 'noteOn', note: 64, velocity: 0.8, source: 'keys' }, { type: 'noteOff', note: 64, source: 'keys' }];
+    const press = [{ type: 'noteOn', note: 64, velocity: 0.8, source: 'keys' }];
+    const A = await makeW(4);
+    runW(A, 60, { 10: tap, 11: [{ type: 'allNotesOff' }], 12: press });
+    const B = await makeW(4);
+    runW(B, 30, { 10: tap, 11: [{ type: 'voices', value: 1 }], 12: press });
+    const C = await makeW(1);
+    runW(C, 30, { 10: tap, 11: [{ type: 'voices', value: 4 }], 12: press });
+    const cHeld = [C.held.length, C.x.qs_poly_active_voices(C.p)];
+    runW(C, 300, { 30: [{ type: 'noteOff', note: 64, source: 'keys' }] }, { q0: 30 });
+    check(A.x.qs_poly_active_voices(A.p) === 1 && A.queue.length === 0 && B.held.length === 1 && B.queue.length === 0 &&
+          cHeld[0] === 0 && cHeld[1] === 1 && C.x.qs_active(C.h) === 0 && C.x.qs_poly_active_voices(C.p) === 0,
+      `a tap's deferred release stays with its engine: after All notes off (poly ${A.x.qs_poly_active_voices(A.p)}) or a change to Mono (held ${B.held.length}) the key struck again stays held, and a Mono tap ends on the mono engine while the key struck again in poly holds a poly voice (${cHeld}) until released`);
+  }
+  {
+    // the melody engine's step cap is for Probe only: on Scan it takes its full steps in poly
+    const pScan = packParams({ ...applyPreset(DEFAULTS, 3), potential: 0, scanSpeed: 40 });  // Barrier box's Scan on the harmonic well
+    const W = await makeW(4, { params: pScan, eRef: qs.analyse(pScan).eRef });
+    runW(W, 4, { 0: [{ type: 'noteOn', note: 69, velocity: 0.8, time: 0, source: 'song', track: 0, melody: true }] });
+    const scan = W.x.qs_substeps(W.h);
+    runW(W, 4, { 4: [{ type: 'params', values: pHarm }, { type: 'eRef', value: eHarm }, { type: 'noteOn', note: 84, velocity: 0.8, source: 'song', track: 0, melody: true }] }, { q0: 4 });
+    const probe = W.x.qs_substeps(W.h);
+    check(scan === 6 && probe === 3, `the melody engine in poly: the harmonic well on Scan at speed 40 takes ${scan} steps per hop (uncapped), Harmonic on Probe at C6 ${probe}`);
+  }
+  {
+    // snapshots: the PolyEngine's newest voice with its envelope level in slot 14; the melody
+    // engine's while a melody note sounds
+    const W = await makeW(4);
+    const snaps = [];  // [quantum, buffer]
+    const msgs = { 0: timed([[0, 'noteOn', 50, { source: 'keys' }]]), 50: timed([[50 * Q, 'noteOn', 62, { source: 'song', track: 0, melody: true }]]) };
+    runW(W, 100, msgs, { each: (q) => { for (const m of W.port.sent) if (m.type === 'snapshot') snaps.push([q, m.buffer.slice()]); } });
+    const a = snaps.filter(([q]) => q < 50).pop()?.[1], b = snaps.find(([q]) => q > 50)?.[1];
+    // the melody note started 1 to 7 quanta before b, the poly voice about 45 before a
+    check(a && b && a[SNAP.n] === 512 && a[SNAP.active] === 1 && a[SNAP.env] === 1 && b[SNAP.active] === 1 && b[SNAP.time] < a[SNAP.time] && W.held.length === 1,
+      `snapshots: the poly voice with its envelope's level (${a && a[SNAP.env]}), then the melody engine while it sounds (its time ${b && b[SNAP.time].toFixed(2)} since its note, the poly voice's was ${a && a[SNAP.time].toFixed(2)})`);
+  }
+  {
+    // the choir sings the melody only: with a song's parts alone it changes nothing, bit for bit
+    const parts = timed([[200, 'noteOn', 55, { source: 'song', track: 1, melody: false }], [300, 'noteOn', 60, { source: 'song', track: 2, melody: false }],
+      [25000, 'noteOff', 55, { source: 'song', track: 1, melody: false }], [26000, 'noteOff', 60, { source: 'song', track: 2, melody: false }]]);
+    const choirOn = [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 0 }, { type: 'choir', on: true }];
+    const off = runW(await makeW(4), 300, { 0: parts });
+    const on = runW(await makeW(4), 300, { 0: [...choirOn, ...parts] });
+    const melody = timed([[200, 'noteOn', 67, { source: 'song', track: 0, melody: true }], [25000, 'noteOff', 67, { source: 'song', track: 0, melody: true }]]);
+    const offM = runW(await makeW(4), 300, { 0: [...parts, ...melody] });
+    const onM = runW(await makeW(4), 300, { 0: [...choirOn, ...parts, ...melody] });
+    check(sameOut(off, on) === 0 && peakOf(off) > 0.05 && sameOut(offM, onM) > 0.01,
+      `the choir sings the melody only: a song's parts sound the same with it on or off, bit for bit; with the melody it shapes the sound (${sameOut(offM, onM).toFixed(3)})`);
+    // its second engine in poly: away from unison only where both fit POLY_STEP_BUDGET (3)
+    const fits = async (note, octave) => {
+      const W = await makeW(4, { params: pHarm, eRef: eHarm });
+      runW(W, 20, { 0: [{ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: octave }, { type: 'choir', on: true },
+        { type: 'noteOn', note, velocity: 0.8, time: 0, source: 'song', track: 0, melody: true }] });
+      return { oct: W.octUsed, steps: W.x.qs_substeps(W.h) + (W.h2Run && W.h2Note ? W.x.qs_substeps(W.h2) : 0) };
+    };
+    const low = await fits(50, 1), mid = await fits(69, 1), midDown = await fits(69, -1);
+    check(low.oct === 1 && mid.oct === 0 && midDown.oct === -1 && low.steps <= 3 && midDown.steps <= 3,
+      `the choir's octave in poly: D3 sings +1 (${low.steps} steps), A4 comes to unison at +1 and sings -1 (${midDown.steps} steps)`);
+  }
+
+  // ---- cost per quantum, the worklet with Voices 4 and 8 (the default and the most), against
+  // the dearest mono note (A6, 6 solver steps): song parts at their pass budget, and the same
+  // with a melody note on the mono engine and the choir at +1 (which may come towards unison)
+  {
+    const costW = async (voices, notes, { melody = null, choir = false, params = pHarm, eRef = eHarm } = {}) => {
+      const W = await makeW(voices, { params, eRef });
+      const msgs = notes.map((n, i) => ({ type: 'noteOn', note: n, velocity: 0.8, time: 0, source: 'song', track: 1 + i, melody: false }));
+      if (melody !== null) msgs.push({ type: 'noteOn', note: melody, velocity: 0.8, time: 0, source: voices === 1 ? 'keys' : 'song', ...(voices === 1 ? {} : { track: 0, melody: true }) });
+      if (choir) msgs.unshift({ type: 'choirMix', value: 0.5 }, { type: 'choirOctave', value: 1 }, { type: 'choir', on: true });
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      let total = 0, worst = 0;
+      const N = Math.round(1.5 * SR / Q);
+      for (let q = 0; q < N; ++q) {
+        globalThis.currentFrame = q * Q;
+        if (q === 0) for (const m of msgs) W.port.onmessage({ data: m });
+        const a = process.hrtime.bigint();
+        W.process([], [[l, r]]);
+        const us = Number(process.hrtime.bigint() - a) / 1e3;
+        if (q >= 50) { total += us; worst = Math.max(worst, us); }
+        for (const m of W.port.sent.splice(0)) if (m.type === 'snapshot') W.port.onmessage({ data: { type: 'recycle', buffer: m.buffer } });
+      }
+      return { mean: total / (N - 50), worst };
+    };
+    const chords = { A2: (v) => Array(v).fill(45), A4: (v) => Array(v).fill(69), 'C5..E7': (v) => Array.from({ length: v }, (_, i) => 72 + Math.round(28 * i / (v - 1))) };
+    const best = async (...a) => { let b = null; for (let i = 0; i < 3; ++i) { const c = await costW(...a); if (!b || c.mean < b.mean) b = c; } return b; };
+    const mono = await best(1, [], { melody: 93 });  // A6: 6 steps on the mono engine
+    const budget = (Q / SR) * 1e6;
+    const rows = [];
+    let dear4 = 0, dear4Choir = 0;
+    for (const [name, mk] of Object.entries(chords)) {
+      for (const v of [4, 8]) {
+        const plain = await best(v, mk(v)), sung = await best(v, mk(v).slice(1), { melody: mk(v)[0], choir: true });
+        if (v === 4 && name === 'C5..E7') { dear4 = plain.mean; dear4Choir = sung.mean; }
+        rows.push(`${name} x${v} ${plain.mean.toFixed(0)}/${plain.worst.toFixed(0)}, with melody + choir +1 ${sung.mean.toFixed(0)}/${sung.worst.toFixed(0)}`);
+      }
+    }
+    console.log(`poly cost, Harmonic, us per quantum mean/worst (budget ${budget.toFixed(0)}; mono A6 at 6 steps ${mono.mean.toFixed(0)}/${mono.worst.toFixed(0)}):\n  ${rows.join('\n  ')}`);
+    // about 0.45x and 0.85x on a quiet machine (web/README.md); the bounds leave room for load
+    check(dear4 < 0.8 * mono.mean && dear4Choir < 1.5 * mono.mean,
+      `the default 4 voices at C5..E7 cost ${(dear4 / mono.mean).toFixed(2)}x the dearest mono note, ${(dear4Choir / mono.mean).toFixed(2)}x with a melody and the choir`);
   }
 }
 

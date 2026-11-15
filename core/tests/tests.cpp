@@ -988,6 +988,211 @@ static void testPolyVoices() {
     }
 }
 
+// setPitchBend: bend 1 changes nothing; a note started under a bend is the note at the
+// bent frequency; a bend moves every sounding voice as Engine::setPitch(f * bend) would, on
+// that sample; in mono it scales noteOn and setPitch. process() with an added sound: zeros
+// change nothing, alone it comes out as tanh(kMixDrive x), and with voices it is mixed as one
+// more voice (an Engine rendered outside, against the PolyEngine that holds it as a voice).
+// Snapshot::envelope is the ADSR's level, 0 when nothing sounds.
+static void testPolyBendAndInput() {
+    std::printf("poly: pitch bend, a sound mixed in before the curve, the snapshot's envelope\n");
+    const auto p = paramsFor(ref::kCases[0]);
+    const double eRef = ref::kCases[0].eRef;
+    const double bend = std::pow(2.0, 2.0 / 12.0);
+    std::vector<float> l(256), r(256), lr(256), rr(256);
+    auto fresh = [&](qs::PolyEngine& e, int voices, qs::Stepping s = qs::Stepping::Lanes) {
+        e.prepare(48000.0, 256);
+        e.setStepping(s);
+        e.setPolyphony(voices);
+        e.setParams(p);
+        e.setReferenceEnergy(eRef);
+    };
+    {
+        qs::PolyEngine a, c, d, f;
+        fresh(a, 4); fresh(c, 4); fresh(d, 4); fresh(f, 4);
+        c.setPitchBend(1.5);  // nothing sounds yet: nothing moves
+        c.setPitchBend(1.0);
+        c.setPitchBend(0.0);  // ignored, as is anything not finite and positive
+        c.setPitchBend(std::nan(""));
+        d.setPitchBend(bend);
+        const int keys[3] = {57, 61, 64};
+        for (int k : keys) {
+            a.noteOn(k, midiHz(k), 1.0f);
+            c.noteOn(k, midiHz(k), 1.0f);
+            d.noteOn(k, midiHz(k), 1.0f);
+            f.noteOn(k, midiHz(k) * bend, 1.0f);
+        }
+        long one = 0, started = 0;
+        for (int b = 0; b < 40; ++b) {
+            a.process(l.data(), r.data(), 256);
+            c.process(lr.data(), rr.data(), 256);
+            for (int k = 0; k < 256; ++k) one += (l[k] != lr[k]) + (r[k] != rr[k]);
+            d.process(l.data(), r.data(), 256);
+            f.process(lr.data(), rr.data(), 256);
+            for (int k = 0; k < 256; ++k) started += (l[k] != lr[k]) + (r[k] != rr[k]);
+        }
+        std::printf("  bend 1 (and ignored factors): %ld samples differ; a chord started under a bend against the chord at "
+                    "the bent pitches: %ld\n", one, started);
+        CHECK(one == 0, "bend 1 changed the output (%ld samples)", one);
+        CHECK(started == 0, "a note started under a bend differs from the note at the bent frequency (%ld samples)", started);
+    }
+    {
+        // sounding voices bend at once, a note started later is bent, and a bend back moves them again
+        qs::PolyEngine pe;
+        fresh(pe, 8, qs::Stepping::Fused);
+        PolyRef ref(4, p, eRef);
+        const int keys[4] = {45, 52, 57, 64};
+        for (int i = 0; i < 3; ++i) { pe.noteOn(keys[i], midiHz(keys[i]), 1.0f); ref.e[i]->noteOn(midiHz(keys[i]), 1.0f); }
+        double worst = 0, moved = 0;
+        std::vector<float> l0(256);
+        for (int b = 0; b < 60; ++b) {
+            if (b == 20) {
+                pe.setPitchBend(bend);
+                for (int i = 0; i < 3; ++i) ref.e[i]->setPitch(midiHz(keys[i]) * bend);
+            }
+            if (b == 30) { pe.noteOn(keys[3], midiHz(keys[3]), 1.0f); ref.e[3]->noteOn(midiHz(keys[3]) * bend, 1.0f); }
+            if (b == 45) {
+                pe.setPitchBend(1.0);
+                for (int i = 0; i < 4; ++i) ref.e[i]->setPitch(midiHz(keys[i]));
+            }
+            pe.process(l.data(), r.data(), 256);
+            ref.process(lr.data(), rr.data(), 256);
+            worst = std::max({worst, maxDiff(l, lr, 256), maxDiff(r, rr, 256)});
+        }
+        // and the bend did move the pitch: the same chord unbent differs after block 20
+        qs::PolyEngine flat;
+        fresh(flat, 8, qs::Stepping::Fused);
+        qs::PolyEngine bent;
+        fresh(bent, 8, qs::Stepping::Fused);
+        for (int i = 0; i < 3; ++i) { flat.noteOn(keys[i], midiHz(keys[i]), 1.0f); bent.noteOn(keys[i], midiHz(keys[i]), 1.0f); }
+        for (int b = 0; b < 30; ++b) {
+            if (b == 20) bent.setPitchBend(bend);
+            flat.process(l.data(), r.data(), 256);
+            bent.process(lr.data(), rr.data(), 256);
+            if (b >= 21) moved = std::max(moved, maxDiff(l, lr, 256));
+        }
+        std::printf("  a bend on 3 sounding voices, a note started under it, the bend back: max |poly - Engines with "
+                    "setPitch(f * bend)| = %.3g (the bend moves the output by up to %.3f)\n", worst, moved);
+        CHECK(worst == 0.0, "a bend differs from setPitch(f * bend) on each voice by %.3g", worst);
+        CHECK(moved > 0.05, "the bend did not move the chord (%.3g)", moved);
+    }
+    {
+        // mono: noteOn and setPitch are scaled; the bend moves the held note
+        qs::Engine e;
+        qs::PolyEngine pe;
+        e.prepare(48000.0, 256);
+        fresh(pe, 1);
+        e.setParams(p);
+        e.setReferenceEnergy(eRef);
+        pe.setPitchBend(bend);
+        e.noteOn(midiHz(57) * bend, 0.9f);
+        pe.noteOn(57, midiHz(57), 0.9f);
+        long diff = 0;
+        for (int b = 0; b < 40; ++b) {
+            if (b == 10) { e.setPitch(midiHz(60) * bend); pe.setPitch(midiHz(60)); }
+            if (b == 20) { e.setPitch(midiHz(60)); pe.setPitchBend(1.0); }
+            e.process(l.data(), r.data(), 256);
+            pe.process(lr.data(), rr.data(), 256);
+            for (int k = 0; k < 256; ++k) diff += (l[k] != lr[k]) + (r[k] != rr[k]);
+        }
+        std::printf("  mono: a bent note, legato, the bend back: %ld samples differ from an Engine given f * bend\n", diff);
+        CHECK(diff == 0, "mono bend differs from the Engine at the bent frequency (%ld samples)", diff);
+    }
+    {
+        // the added sound: zeros change nothing; alone it is tanh(kMixDrive x); with two voices it
+        // equals a third voice that renders it (fused stepping: each voice as Engine::process)
+        const int keys[3] = {48, 55, 64};
+        qs::PolyEngine three, two, plain, zero;
+        fresh(three, 4, qs::Stepping::Fused);
+        fresh(two, 4, qs::Stepping::Fused);
+        fresh(plain, 4);
+        fresh(zero, 4);
+        qs::Engine outside;
+        outside.prepare(48000.0, 256);
+        outside.setParams(p);
+        outside.setReferenceEnergy(eRef);
+        for (int i = 0; i < 3; ++i) three.noteOn(keys[i], midiHz(keys[i]), 1.0f);
+        for (int i = 0; i < 2; ++i) { two.noteOn(keys[i], midiHz(keys[i]), 1.0f); plain.noteOn(keys[i], midiHz(keys[i]), 1.0f); zero.noteOn(keys[i], midiHz(keys[i]), 1.0f); }
+        outside.noteOn(midiHz(keys[2]), 1.0f);
+        std::vector<float> al(256), ar(256), zl(256, 0.0f), zr(256, 0.0f), l3(256), r3(256);
+        long asVoice = 0, zeros = 0;
+        double peak = 0;
+        for (int b = 0; b < 50; ++b) {
+            if (b == 30) { three.noteOff(keys[2]); outside.noteOff(); }  // its release, mixed in too
+            outside.process(al.data(), ar.data(), 256);
+            three.process(l3.data(), r3.data(), 256);
+            two.process(l.data(), r.data(), 256, al.data(), ar.data());
+            for (int k = 0; k < 256; ++k) { asVoice += (l[k] != l3[k]) + (r[k] != r3[k]); peak = std::max(peak, double(std::abs(al[k]))); }
+            plain.process(l.data(), r.data(), 256);
+            zero.process(lr.data(), rr.data(), 256, zl.data(), zr.data());
+            for (int k = 0; k < 256; ++k) zeros += (l[k] != lr[k]) + (r[k] != rr[k]);
+        }
+        // nothing sounding: the added sound alone through the curve; in mono, added as it is
+        qs::PolyEngine idle, mono;
+        fresh(idle, 4);
+        fresh(mono, 1);
+        long alone = 0, monoAdd = 0;
+        for (int k = 0; k < 256; ++k) { al[k] = 0.9f * std::sin(0.05f * k); ar[k] = -0.5f * al[k]; }
+        idle.process(l.data(), r.data(), 256, al.data(), ar.data());
+        for (int k = 0; k < 256; ++k)
+            alone += (l[k] != static_cast<float>(std::tanh(qs::kMixDrive * double(al[k])))) +
+                     (r[k] != static_cast<float>(std::tanh(qs::kMixDrive * double(ar[k]))));
+        mono.process(l.data(), r.data(), 256, al.data(), ar.data());
+        for (int k = 0; k < 256; ++k) monoAdd += (l[k] != al[k]) + (r[k] != ar[k]);
+        std::printf("  added sound: as a third voice %ld samples differ (its peak %.3f), zeros %ld, alone through the "
+                    "curve %ld, in mono added as it is %ld\n", asVoice, peak, zeros, alone, monoAdd);
+        CHECK(asVoice == 0 && peak > 0.05, "an added sound differs from the same sound as a voice (%ld samples)", asVoice);
+        CHECK(zeros == 0, "adding zeros changed the output (%ld samples)", zeros);
+        CHECK(alone == 0, "an added sound alone is not tanh(kMixDrive x) (%ld samples)", alone);
+        CHECK(monoAdd == 0, "mono, silent: the added sound is not passed as it is (%ld samples)", monoAdd);
+    }
+    {
+        // the envelope in the snapshot: the decay reaches the sustain level, nothing sounding is 0
+        auto q = p;
+        q.sustain = 0.6;
+        q.decay = 0.05;
+        q.release = 0.05;
+        auto* snap = new qs::Snapshot;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(q);
+        e.setReferenceEnergy(eRef);
+        e.snapshot(*snap);
+        const double before = snap->envelope;
+        e.noteOn(220.0, 1.0f);
+        e.process(l.data(), r.data(), 64);  // inside the attack (2 ms = 96 samples)
+        e.snapshot(*snap);
+        const double attack = snap->envelope;
+        for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+        e.snapshot(*snap);
+        const double sustain = snap->envelope;
+        e.noteOff();
+        for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+        e.snapshot(*snap);
+        const double after = snap->envelope;
+        qs::PolyEngine pe;
+        pe.prepare(48000.0, 256);
+        pe.setPolyphony(4);
+        pe.setParams(q);
+        pe.setReferenceEnergy(eRef);
+        pe.noteOn(57, 220.0, 1.0f);
+        for (int b = 0; b < 40; ++b) pe.process(l.data(), r.data(), 256);
+        pe.snapshot(*snap);
+        const double poly = snap->envelope;
+        pe.noteOff(57);
+        for (int b = 0; b < 40; ++b) pe.process(l.data(), r.data(), 256);
+        pe.snapshot(*snap);
+        const double polyAfter = snap->envelope;
+        const bool polyActive = snap->active;
+        delete snap;
+        std::printf("  envelope: %.3f before the note, %.3f in the attack, %.3f at sustain 0.6, %.3f after the release; "
+                    "poly %.3f, then %.3f (active %s)\n", before, attack, sustain, after, poly, polyAfter, polyActive ? "yes" : "no");
+        CHECK(before == 0.0 && attack > 0.5 && attack < 0.8 && std::abs(sustain - 0.6) < 1e-12 && after == 0.0,
+              "Snapshot::envelope is not the ADSR's level");
+        CHECK(std::abs(poly - 0.6) < 1e-12 && polyAfter == 0.0 && !polyActive, "PolyEngine::snapshot's envelope is wrong");
+    }
+}
+
 // Largest sample-to-sample step of either channel over [from, to).
 static double maxStep(const std::vector<float>& l, const std::vector<float>& r, size_t from, size_t to) {
     double d = 0;
@@ -1901,6 +2106,11 @@ static void testPolyDispatch() {
     CHECK(dflt.laneIsa() == qs::PolyEngine::bestLaneIsa() && dflt.stepping() == qs::Stepping::Lanes,
           "a new PolyEngine does not start on the lanes with the best kernel");
     CHECK(qs::PolyEngine::laneIsaAvailable(qs::LaneIsa::Portable), "no portable kernel");
+    // the WebAssembly SIMD128 kernel exists only in a wasm build (web/test/node_test.mjs tests it there)
+    qs::PolyEngine wasm;
+    const bool simd128 = qs::PolyEngine::laneIsaAvailable(qs::LaneIsa::Simd128);
+    CHECK(!simd128 && !wasm.setLaneIsa(qs::LaneIsa::Simd128) && wasm.laneIsa() == qs::PolyEngine::bestLaneIsa(),
+          "a native build offers the SIMD128 kernel");
 }
 
 // Nothing on the audio path allocates: notes, steals, retriggers, a release still
@@ -2166,6 +2376,7 @@ int main(int argc, char** argv) {
         {"testLfoRebuildSkip", testLfoRebuildSkip},
         {"testPolyMonoIdentity", testPolyMonoIdentity},
         {"testPolyVoices", testPolyVoices},
+        {"testPolyBendAndInput", testPolyBendAndInput},
         {"testPolySteal", testPolySteal},
         {"testPolyModeSwitch", testPolyModeSwitch},
         {"testPolySnapshotSilent", testPolySnapshotSilent},
