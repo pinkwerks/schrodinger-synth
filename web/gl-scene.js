@@ -1441,7 +1441,9 @@ void main() {
   // slope; with the moon ahead their faces are in shadow (silhouettes darker than the sky
   // behind), with a thin bright rim along the ridges nearest the moon; seen through a little
   // haze, the far range lighter than the near hills, never brighter than the sky behind
-  if (ON_MOUNTAINS > 0.0 && uMount.x > 0.0 && d.y > 0.0) {
+  // (down past the true horizon to where the ground ends as seen from the eye's height, so
+  // the far snow meets the range's foot: no band of bare fog between them)
+  if (ON_MOUNTAINS > 0.0 && uMount.x > 0.0 && d.y > -((1.0 / max(uTilt.w, 1e-3)) / ${GRID.reach.toFixed(1)} + 0.01)) {
     float az = atan(d.x, d.z), el = asin(clamp(d.y, -1.0, 1.0)), pa = pxAng;
     vec3 sky = c, L = uLight.xyz;
     vec3 back = normalize(vec3(-d.x, 0.0, -d.z)), side = vec3(cos(az), 0.0, -sin(az));
@@ -1458,8 +1460,8 @@ void main() {
       vec3 N = normalize(back + vec3(0.0, 0.55 + 0.8 * below, 0.0) - side * clamp(slope * 6.0, -2.0, 2.0) * nearRidge);
       float lit = smoothstep(-0.1, 0.6, dot(N, L));
       // relative to the sky behind: always darker (a silhouette), its moonlit faces less so
-      vec3 m = sky * mix(0.42, 0.82, lit) * (layer == 0 ? 1.0 : 0.85);
-      m = mix(m, sky, layer == 0 ? 0.25 : 0.1);                                    // a little haze, more on the far range
+      vec3 m = sky * mix(0.2, 0.6, lit) * (layer == 0 ? 1.0 : 0.85);
+      m = mix(m, sky, layer == 0 ? 0.15 : 0.05);                                   // a little haze, more on the far range
       // the rim: snow and ice on the ridge lit from behind, brightest towards the moon,
       // faint all along so the ridgeline reads everywhere
       float rim = exp(-max(e - el, 0.0) / (1.6 * pa)) * max(pow(towardMoon, 6.0), 0.08) * smoothstep(0.0, 0.25, L.y + 0.2);
