@@ -291,13 +291,13 @@ const HELP = {
   sway: 'How far the view leans after the pointer: 0 holds it still, 1 is the usual sway, 2 twice that',
   handheld: 'How much the view drifts, as if the camera were held: 0 holds it steady',
   terrain: 'How high the wavefunction\'s mountains rise: 0 flattens the snow, 2 doubles them',
-  spectrum: 'The energy levels each sounding note is made of, sprayed onto its lane at their exact pitch as you pass and left there, receding: 0 turns them off',
+  spectrum: 'Each sounding note sprays tracks into the snow of its own lane as you pass, a stripe per energy level (its ribbons\' own), as bright as each sounds, left there to recede: 0 turns them off',
   trees: 'The sound plants pines where the particle is likely, as tall as it is loud, and leaves them behind',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
 const LABEL = { ribbonsPerNote: 'Ribbons per note', ribbonSpreadM: 'Ribbon spread', aurora: 'Northern lights', auroraGain: 'Aurora brightness', auroraHeight: 'Aurora height', auroraDirDeg: 'Aurora direction', auroraWidthDeg: 'Aurora width', auroraDrift: 'Aurora drift', auroraPeriod: 'Aurora drift period', craneNotes: 'Crane follows the notes', craneTau: 'Crane smoothing (s)', ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', trails: 'Light trails', sleighDropM: 'Sleigh drop', wanderMinM: 'Wander size min', wanderMaxM: 'Wander size max', wanderSpeed: 'Wander speed', verticalRate: 'Vertical rate', upDownSize: 'Up-down size', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUpDeg: 'Low tilt', lookDownDeg: 'High tilt',
-  swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', snow: 'Falling snow' };
+  swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Note tracks on the road', trees: 'Trees', snow: 'Falling snow' };
 
 const CSS = `
 #sceneSettings { position: relative; }
@@ -479,7 +479,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     };
     box('Wireframe', 'Draws the edges of the meshes (snow, trees) over them', !!settings.wire, (on) => { settings.wire = on; onChange(settings); });
     if (debug) {
-      const names = { filter: 'Terrain filter', moon: 'Moon', mountains: 'Far mountains', spectrum: 'Energy lines (paint)', trails: 'Light trails', detail: 'Drifts', displace: 'Ground shape',
+      const names = { filter: 'Terrain filter', moon: 'Moon', mountains: 'Far mountains', spectrum: 'Note tracks', trails: 'Light trails', detail: 'Drifts', displace: 'Ground shape',
         aurora: 'Northern lights', light: 'Lighting', snow: 'Falling snow', stars: 'Stars', fog: 'Fog', pines: 'Trees' };
       for (const n of debug.switches) box(`Show: ${names[n] || n}`, `Untick to leave ${names[n] || n} out of the scene (?gloff=${n})`, !debug.off(n), (on) => debug.setOff(n, !on));
       const label = document.createElement('label');

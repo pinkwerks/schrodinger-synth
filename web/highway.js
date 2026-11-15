@@ -37,8 +37,9 @@
 //   lean max); |<p>| -> nothing (unused); output loudness -> tree height (Shortest..
 //   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
 //   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
-//   speed); with Energy levels on the road (off by default), the energy levels also sprayed
-//   on the snow down their lanes; the sounding notes' pitch (their mean, weighted by envelope
+//   speed); with Note tracks on the road (off by default), note pitch -> which lane a note's
+//   tracks run in, and its energy levels (its ribbons' partials) -> its stripes' brightness
+//   within the lane, a stripe each; the sounding notes' pitch (their mean, weighted by envelope
 //   and velocity, over the keyboard; held through silence; glided to over Crane smoothing) ->
 //   the crane (Low..High eye height and tilt), as the user asked, in place of the pointer's
 //   height (Crane follows the notes off: the pointer's height again; on, the pointer moves
@@ -62,7 +63,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, ribbonAxisX, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
@@ -994,7 +995,7 @@ export class NoteHighway {
   // spectrum showed anything in the last TRAVEL seconds.
   updateSpectrum(now, dt = 0) {
     // the energy levels of the notes sounding: drawn into the air as light ribbons (Light
-    // trails) and, with Energy levels on the road, sprayed on the snow down their lanes; a
+    // trails) and, with Note tracks on the road, sprayed as stripes in each note's lane; a
     // row per 1 / ROWS_PER_Z of distance in each ring; both off: no work at all
     const v = this.glView, d = this.dist, set = this.settings;
     const paint = set.spectrum > 0, trails = !!set.trails;
@@ -1046,7 +1047,7 @@ export class NoteHighway {
       if (span[0] <= span[1]) {
         const row = this.specRow;
         row.fill(0);
-        for (let i = 0; i < n; ++i) lightPartial(row, list[S * i + 3], list[S * i + 4] * list[S * i + 5]);   // the paint: as loud as it sounds
+        paintTracks(row, list, n, S);   // each note's tracks in its own lane, a stripe per chosen partial
         if (n > 0) { this.specSeen = d; this.specEver = true; }
         // silent for longer than the ring holds: its rows are all dark already
         if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(row, span[0], span[1], 1 / v.look[5]);   // painted where the lanes lie in the world now

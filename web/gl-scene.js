@@ -23,9 +23,9 @@
 //     line, Sleigh drop below the eye; wanderOffset), brightness, width and tint; nothing
 //     deposited changes after, and the ribbons are drawn between consecutive deposits,
 //     streaming away from under the sleigh with the ground.
-//   - Energy levels on the road (off by default): the same partials sprayed into the snow of
-//     each lane, a ring of rows 8 texels to a semitone read through a lane lookup texture
-//     built from keyLayout(), static once laid.
+//   - Note tracks on the road (off by default): each sounding note sprays parallel stripes
+//     into the snow of its own key's lane, one per chosen partial (paintTracks), a ring of
+//     rows read through a lane lookup texture built from keyLayout(), static once laid.
 //   - Left behind: pines (ten models at random) planted around the packet's <x> (within its
 //     sigma_x, with twins mirrored across the road) while notes sound, as tall as the sound
 //     is loud, leaning with the probability flow; and a background forest no signal plants.
@@ -436,7 +436,10 @@ export function midiFreq(n) { return 440 * Math.pow(2, (n - 69) / 12); }
 // (Re / Im and Mono), and Prob, reading |psi|^2, at the differences f |E_n - E_m| / eRef; the
 // Scan reads psi along x as a waveform, sounding harmonics h f (weighted by the snapshot's
 // spatial spectrum, scanWeights). Each partial: [frequency (Hz), weight 0..1].
-export const SPEC_W = 1024;      // the ring's texels across: 8 to a semitone, so a partial shows at its exact pitch
+// The note tracks' rows: TRACK_SLOTS texels per key (MIDI 0..127), its stripes' brightness
+// left to right in the first TRACKS of them and how many stripes in the last.
+export const TRACK_SLOTS = 16, TRACKS = 12;
+export const SPEC_W = 128 * TRACK_SLOTS;
 export const LEVEL_PAIRS = 24, SCAN_HARMONICS = 12;
 // mapping: 0 Probe, 1 Scan; output: 0 Re / Im, 1 Prob, 2 Mono (params.js CHOICES).
 // info (optional): per partial its identity (a level n, a pair n * 64 + m, or a harmonic h)
@@ -519,16 +522,27 @@ export function ribbonAxisX(note, lo, hi, spread) {
 // The axis's height above the snow (true lengths): Sleigh drop below the eye c, never under floor.
 export function ribbonAxis(c, drop, floor) { return Math.max(c - drop, floor); }
 
-// Lights a partial at frequency hz (Hz) with weight w (0..1) in a ring row (SPEC_W bytes
-// over MIDI 0..128): a thin line at its exact pitch, its brightest seen.
-export function lightPartial(row, hz, w) {
-  if (!(hz > 0) || !(w > 0)) return;
-  const pitch = 69 + 12 * Math.log2(hz / 440), x = (pitch + 0.5) * (SPEC_W / 128);
-  const i0 = Math.max(0, Math.floor(x - 2)), i1 = Math.min(SPEC_W - 1, Math.ceil(x + 2));
-  for (let i = i0; i <= i1; ++i) {
-    const d = (i + 0.5 - x) / 0.7, v = Math.round(255 * Math.min(1, w) * Math.exp(-0.5 * d * d));
-    if (v > row[i]) row[i] = v;
+// Paints a ring row (SPEC_W bytes) with the note tracks: each sounding note a set of
+// parallel stripes in its own key's lane, one per chosen partial (list rows of stride: the
+// note at +0, population times envelope at +4, the partial's index in its note at +9),
+// lowest index at the lane's left edge, each as bright as its partial sounds as it is
+// painted. A key sounding twice keeps the brighter of each stripe.
+export function paintTracks(row, list, n, stride) {
+  row.fill(0);
+  const counts = new Map();
+  for (let i = 0; i < n; ++i) {
+    const note = list[stride * i];
+    if (!(note >= 0 && note < 128)) continue;
+    if (!counts.has(note)) counts.set(note, []);
+    counts.get(note).push(i);
   }
+  for (const [note, rows] of counts) {
+    rows.sort((a, b) => list[stride * a + 9] - list[stride * b + 9]);
+    const k = Math.min(TRACKS, rows.length), base = note * TRACK_SLOTS;
+    for (let s = 0; s < k; ++s) row[base + s] = Math.max(row[base + s], Math.round(255 * Math.min(1, Math.max(0, list[stride * rows[s] + 4]))));
+    row[base + TRACK_SLOTS - 1] = Math.max(row[base + TRACK_SLOTS - 1], k * 20);
+  }
+  return row;
 }
 // The Scan's harmonic weights from a snapshot's psi along x (its height |psi|^2 and phase
 // per grid point, P of them): |its h-th spatial Fourier component|, the largest 1.
@@ -585,7 +599,7 @@ export function laneTable(L, width, out) {
     out[4 * j] = L.lo + key;
     out[4 * j + 1] = L.black[key] ? 255 : 0;
     out[4 * j + 2] = Math.round(255 * Math.min(1, Math.max(0, (u - L.left[key]) / L.width[key])));   // where across its lane: the pitch within the key
-    out[4 * j + 3] = 255;
+    out[4 * j + 3] = Math.min(255, Math.round(L.width[key] * width));   // the key's width in texels: where across it, between texel centres
   }
   let whites = 0, c0 = -1;
   for (let i = 0; i < count; ++i) {
@@ -1160,27 +1174,38 @@ void main() {
   float cRow = texelFetch(uSpecC, ivec2(int(mod(floor(row + 0.5), uSpec.y)), 0), 0).r;
   float u = (Xt / max(cRow, 1e-3) - uRoad.x) / uRoad.y;
   // derivatives first, outside any branch
-  float rowFw = fwidth(back), laneFw = fwidth(u) * ${(SPEC_W * 0.6).toFixed(1)};   // the paint's rows and texels a pixel covers
+  float rowFw = fwidth(back), laneFw = fwidth(u) * ${(52 * 8).toFixed(1)};   // the paint's rows, and stripes (about 8 a lane), a pixel covers
   vec3 col = vLit;
   vec3 emis = vec3(0.0);
-  // the spectrum, faintly in the snow of each key's lane as it was, flowing away
+  // the note tracks, in the snow of each key's lane as it was, flowing away
   float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * step(0.0, back) * step(1e-3, cRow);
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
-    // Spray paint: each row was painted once and only recedes with the ground since (fading
-    // over the ring's last quarter and into the fog, never with what sounds now)
+    // Note tracks, spray-painted: each row was painted once and only recedes with the ground
+    // since (fading over the ring's last quarter and into the fog, never with what sounds now)
     float fade = 1.0 - smoothstep(0.75, 0.97, back / uSpec.y);
     if (fade > 0.0) {
       vec4 lane = texture(uLaneTex, vec2(u, 0.5));
-      float note = floor(lane.r * 255.0 + 0.5), within = lane.b;   // its key, and where across its lane
-      float x = (note + within) / 128.0;
-      float e = texture(uSpecTex, vec2(x, row / uSpec.y)).r;   // the levels painted at this exact pitch
-      // speckled like spray on snow: a static grain per painted row and texel (it rides with
-      // the paint), smoothed away where a pixel covers many of them
-      float rowAt = floor(mod(row, uSpec.y)), texel = floor(x * ${SPEC_W.toFixed(1)});
-      float speck = hash12(vec2(texel, rowAt)) * 0.7 + hash12(vec2(texel * 0.37 + 3.1, rowAt * 1.7)) * 0.3;
-      float fine = 1.0 - smoothstep(0.6, 2.0, max(rowFw, laneFw));
-      e *= mix(1.0, 0.35 + 1.1 * speck, fine);
-      emis += mix(vec3(0.02, 0.10, 0.24), vec3(0.20, 0.48, 0.85), e) * e * 0.34 * fade * band * uSpec.w;
+      float note = floor(lane.r * 255.0 + 0.5);   // its key
+      // where across its lane, exactly (the table holds it at each texel's centre, and the key's width in texels)
+      float within = lane.b + (fract(u * ${LANE_W.toFixed(1)}) - 0.5) / max(lane.a * 255.0, 1.0);
+      int rowI = int(mod(floor(row + 0.5), uSpec.y)), base = int(note) * ${TRACK_SLOTS};
+      int n = int(texelFetch(uSpecTex, ivec2(base + ${TRACK_SLOTS - 1}, rowI), 0).r * 255.0 / 20.0 + 0.5);
+      // its stripes side by side across the middle 85% of the lane, a little gap between each
+      float x = (within - 0.075) / 0.85;
+      if (n > 0 && x > 0.0 && x < 1.0) {
+        float fk = x * float(n), local = fract(fk);
+        int k = min(int(floor(fk)), n - 1);
+        float e = texelFetch(uSpecTex, ivec2(base + k, rowI), 0).r;
+        float groove = smoothstep(0.0, 0.2, local) * (1.0 - smoothstep(0.8, 1.0, local));
+        // speckled like spray on snow: a static grain per painted row and stripe (it rides
+        // with the paint), smoothed away (and the gaps with it) where a pixel covers many
+        float speck = hash12(vec2(float(base + k), float(rowI))) * 0.7 + hash12(vec2(float(base + k) * 0.37 + 3.1, float(rowI) * 1.7)) * 0.3;
+        float fine = 1.0 - smoothstep(0.6, 2.0, max(rowFw, laneFw));
+        e *= mix(0.7, groove, fine) * mix(1.0, 0.35 + 1.1 * speck, fine);
+        // the key's colour, as the ribbons': a white key's holly red, a black key's gold
+        vec3 key = lane.g > 0.5 ? vec3(1.0, 0.74, 0.30) : vec3(1.0, 0.30, 0.26);
+        emis += mix(key * 0.15, key, e) * e * 0.5 * fade * band * uSpec.w;
+      }
     }
   }
   o = vec4(mix(col, vFogC, vFog) + emis * (1.0 - 0.6 * vFog), 1.0);
@@ -1944,7 +1969,7 @@ export class GLScene {
     this.trailEver = true;
   }
 
-  // The ring's rows from..to, each the row of SPEC_W bytes given (lightPartial), painted with
+  // The ring's rows from..to, each the row of SPEC_W bytes given (paintTracks), painted with
   // the eye at c (true lengths): where the lanes lay in the world then (uSpecC).
   writeSpectrum(row, from, to, c = 1) {
     const gl = this.gl;

@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, ribbonAxisX, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, paintTracks, TRACK_SLOTS, TRACKS, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -712,16 +712,21 @@ console.log('\n-- the energy levels on the lanes');
   scanWeights(ht, ph, 0, N, w);
   check(near(w[2], 1) && w[0] < 0.01 && w[4] < 0.01, 'and a snapshot shaped like the third harmonic lights the third harmonic');
   check(levelPartials(0, 0, 220, 0, E, P, 4, out) === 0, 'no eRef published: no levels to show');
-  // a partial lights a thin line at its exact pitch: 8 texels a semitone
-  const row = new Uint8Array(SPEC_W);
-  lightPartial(row, 440 * Math.pow(2, 0.25 / 12), 1);   // A4 a quarter of a semitone sharp
-  let peak = 0; for (let i = 1; i < SPEC_W; ++i) if (row[i] > row[peak]) peak = i;
-  check(near((peak + 0.5) / 8 - 0.5, 69.25, 0.07) && row[peak] > 150 && row[peak + 4] === 0, 'a partial lights a thin line at its exact pitch, a detuned one off its key\'s middle');
+  // the note tracks: each note's chosen partials as stripes in its own key's lane
+  const row = new Uint8Array(SPEC_W), S = 10, list = new Float64Array(S * 8);
+  const put = (i, note, idx, w) => { list[S * i] = note; list[S * i + 9] = idx; list[S * i + 4] = w; };
+  put(0, 60, 2, 0.5); put(1, 60, 0, 1); put(2, 60, 1, 0.25); put(3, 64, 0, 0.8); put(4, 64, 1, 0.4);
+  paintTracks(row, list, 5, S);
+  const lit = []; for (let i = 0; i < SPEC_W; ++i) if (row[i] > 0) lit.push(i);
+  check(lit.every((i) => (Math.floor(i / TRACK_SLOTS) === 60 || Math.floor(i / TRACK_SLOTS) === 64)) && row[60 * TRACK_SLOTS + TRACK_SLOTS - 1] === 3 * 20 && row[64 * TRACK_SLOTS + TRACK_SLOTS - 1] === 2 * 20,
+    'a note\'s stripes lie in its own key\'s lane, N stripes for N partials (C4 three, E4 two: chords do not collide)');
+  check(row[60 * TRACK_SLOTS] === 255 && row[60 * TRACK_SLOTS + 1] === Math.round(0.25 * 255) && row[60 * TRACK_SLOTS + 2] === Math.round(0.5 * 255) && row[64 * TRACK_SLOTS] === Math.round(0.8 * 255) && TRACKS <= TRACK_SLOTS - 1,
+    'left to right by partial index (the lowest at the lane\'s left edge), each as bright as its population times envelope when painted');
   // the lane table carries where across its key's lane each texel is
   const L3 = keyLayout(36, 96), lt = new Uint8Array(LANE_W * 4);
   laneTable(L3, LANE_W, lt);
   const i60 = 60 - 36, mid = Math.floor((L3.left[i60] + 0.5 * L3.width[i60]) * LANE_W);
-  check(lt[4 * mid] === 60 && Math.abs(lt[4 * mid + 2] - 128) < 8, 'the lane lookup knows each lane\'s key and where across it the road is (its middle: half way)');
+  check(lt[4 * mid] === 60 && Math.abs(lt[4 * mid + 2] - 128) < 8 && Math.abs(lt[4 * mid + 3] - L3.width[i60] * LANE_W) <= 0.5, 'the lane lookup knows each lane\'s key, where across it the road is (its middle: half way) and the key\'s width in texels (so the stripes have smooth edges)');
 }
 
 console.log('\n-- the 2D road travels as the WebGL scene does');
