@@ -1,0 +1,31 @@
+{
+  "title": "Jingle Bells",
+  "composer": "James Lord Pierpont",
+  "year": 1857,
+  "source": "tools/jingle_bells.py MELODY (the chorus alone), as usually sung today; no scan. Words: the standard chorus, public domain.",
+  "time_signature": [4, 4],
+  "tempo_qpm": 132,
+  "pickup_beats": 0,
+  "lyrics_language": "en",
+  "lyrics_notes": "Standard modern chorus words (public domain), placed one syllable per note with no melismas; not read from a score. Entries: a trailing '-' means the word continues, '_' continues the previous syllable on the next note (there are none), null is a rest (there are none); punctuation dropped, capitals and apostrophes kept. 'one-horse' is written as two words, 'one' 'horse'. The first half ends 'sleigh hey' (bar 8, A4 half then D5 half); the second half ends 'sleigh' on the G4 whole note (bar 16), the melody having one note fewer there.",
+  "bars": [
+    {"n": 1, "notes": [[71, 1.0], [71, 1.0], [71, 2.0]], "lyrics": ["Jin-", "gle", "bells"]},
+    {"n": 2, "notes": [[71, 1.0], [71, 1.0], [71, 2.0]], "lyrics": ["jin-", "gle", "bells"]},
+    {"n": 3, "notes": [[71, 1.0], [74, 1.0], [67, 1.5], [69, 0.5]], "lyrics": ["jin-", "gle", "all", "the"]},
+    {"n": 4, "notes": [[71, 4.0]], "lyrics": ["way"]},
+    {"n": 5, "notes": [[72, 1.0], [72, 1.0], [72, 1.5], [72, 0.5]], "lyrics": ["Oh", "what", "fun", "it"]},
+    {"n": 6, "notes": [[72, 1.0], [71, 1.0], [71, 1.0], [71, 0.5], [71, 0.5]], "lyrics": ["is", "to", "ride", "in", "a"]},
+    {"n": 7, "notes": [[71, 1.0], [69, 1.0], [69, 1.0], [71, 1.0]], "lyrics": ["one", "horse", "o-", "pen"]},
+    {"n": 8, "notes": [[69, 2.0], [74, 2.0]], "lyrics": ["sleigh", "hey"]},
+    {"n": 9, "notes": [[71, 1.0], [71, 1.0], [71, 2.0]], "lyrics": ["Jin-", "gle", "bells"]},
+    {"n": 10, "notes": [[71, 1.0], [71, 1.0], [71, 2.0]], "lyrics": ["jin-", "gle", "bells"]},
+    {"n": 11, "notes": [[71, 1.0], [74, 1.0], [67, 1.5], [69, 0.5]], "lyrics": ["jin-", "gle", "all", "the"]},
+    {"n": 12, "notes": [[71, 4.0]], "lyrics": ["way"]},
+    {"n": 13, "notes": [[72, 1.0], [72, 1.0], [72, 1.5], [72, 0.5]], "lyrics": ["Oh", "what", "fun", "it"]},
+    {"n": 14, "notes": [[72, 1.0], [71, 1.0], [71, 1.0], [71, 0.5], [71, 0.5]], "lyrics": ["is", "to", "ride", "in", "a"]},
+    {"n": 15, "notes": [[74, 1.0], [74, 1.0], [72, 1.0], [69, 1.0]], "lyrics": ["one", "horse", "o-", "pen"]},
+    {"n": 16, "notes": [[67, 4.0]], "lyrics": ["sleigh"]}
+  ],
+  "uncertain_bars": [],
+  "notes": "Key G major, 4/4, quarter note = 1 beat, 132 qpm, no pickup; the melody is tools/jingle_bells.py as usually sung today (Pierpont's 1857 chorus tune differed). Not transcribed from a score: there is no scan, and the notes are the same as web/songs/jingle_bells.mid apart from the converter's note gate. The chorus alone, melody only."
+}

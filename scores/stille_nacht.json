@@ -9,6 +9,8 @@
   ],
   "tempo_qpm": 78,
   "pickup_beats": 0,
+  "lyrics_language": "de",
+  "lyrics_notes": "Verse 1 only (Joseph Mohr's original text as underlaid in this edition), one entry per note: a trailing '-' means the word continues, '_' continues the previous syllable on a new pitch, null is a rest; punctuation dropped, umlaut and the apostrophe in 'Knab'' kept as printed. Melismas follow the printed underlay: 'Stil' A4-B4 (bar 1), 'Al' E5-D#5 (bar 3), 'ein' D5-C#5 (bar 4), 'trau' D5-C#5 (bar 5), 'Knab'' D5-C#5 under the printed extender (bar 7), 'Ruh' D5-F#5 under the slur and extender (bars 10, 14), and 'in' on the F#4-B4 sixteenths (bars 11, 15). No syllable had to be moved: the only merged note (the tied D4 'Ruh!' of the second ending, bar 16) carries one syllable. The written-out repeat (bars 13-16) carries the same words as bars 9-12. The print splits 'lockigen' as 'lok-ki-gen' (the old k-k division of ck); it is written 'lo-cki-gen' here so the joined text reads 'lockigen', the word as printed. Wording as printed differs from the familiar modern text: 'Nur das traute, heilige Paar' (not 'hochheilige'); 'Holder Knab' im lockigen Haar' (not 'Knabe'); and 'Schlafe in himmlischer Ruh' (not 'Schlaf') each of the four times the line is sung.",
   "bars": [
     {
       "n": 1,
@@ -33,6 +35,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Stil-",
+        "_",
+        "le",
+        "Nacht",
+        null
       ]
     },
     {
@@ -58,6 +67,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "hei-",
+        "li-",
+        "ge",
+        "Nacht",
+        null
       ]
     },
     {
@@ -83,6 +99,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Al-",
+        "_",
+        "les",
+        "schläft",
+        null
       ]
     },
     {
@@ -108,6 +131,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "ein-",
+        "_",
+        "sam",
+        "wacht",
+        null
       ]
     },
     {
@@ -133,6 +163,13 @@
           71,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Nur",
+        "das",
+        "trau-",
+        "_",
+        "te"
       ]
     },
     {
@@ -158,6 +195,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "hei-",
+        "li-",
+        "ge",
+        "Paar",
+        null
       ]
     },
     {
@@ -183,6 +227,13 @@
           71,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Hol-",
+        "der",
+        "Knab'",
+        "_",
+        "im"
       ]
     },
     {
@@ -208,6 +259,13 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "lo-",
+        "cki-",
+        "gen",
+        "Haar",
+        null
       ]
     },
     {
@@ -237,6 +295,14 @@
           73,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Schla-",
+        "fe",
+        "in",
+        "himm-",
+        "li-",
+        "scher"
       ]
     },
     {
@@ -254,6 +320,11 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Ruh",
+        "_",
+        null
       ]
     },
     {
@@ -287,6 +358,15 @@
           64,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Schla-",
+        "fe",
+        "in",
+        "_",
+        "himm-",
+        "li-",
+        "scher"
       ]
     },
     {
@@ -308,6 +388,12 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Ruh",
+        null,
+        null,
+        null
       ]
     },
     {
@@ -337,6 +423,14 @@
           73,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Schla-",
+        "fe",
+        "in",
+        "himm-",
+        "li-",
+        "scher"
       ]
     },
     {
@@ -354,6 +448,11 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Ruh",
+        "_",
+        null
       ]
     },
     {
@@ -387,6 +486,15 @@
           64,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Schla-",
+        "fe",
+        "in",
+        "_",
+        "himm-",
+        "li-",
+        "scher"
       ]
     },
     {
@@ -404,6 +512,11 @@
           null,
           0.5
         ]
+      ],
+      "lyrics": [
+        "Ruh",
+        null,
+        null
       ]
     }
   ],

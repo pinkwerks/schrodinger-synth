@@ -7,15 +7,17 @@
   "tempo_qpm": 72,
   "pickup_beats": 0,
   "bars": [
-    {"n": 1, "notes": [[74, 0.75], [75, 0.25], [74, 0.5], [74, 0.5]]},
-    {"n": 2, "notes": [[72, 0.5], [69, 0.5], [65, 0.5], [67, 0.25], [69, 0.25]]},
-    {"n": 3, "notes": [[70, 0.75], [69, 0.25], [67, 0.5], [69, 0.25], [67, 0.25]]},
-    {"n": 4, "notes": [[69, 0.5], [66, 0.5], [62, 1.0]]},
-    {"n": 5, "notes": [[74, 0.75], [75, 0.25], [74, 0.5], [74, 0.5]]},
-    {"n": 6, "notes": [[72, 0.5], [69, 0.5], [65, 0.5], [67, 0.25], [69, 0.25]]},
-    {"n": 7, "notes": [[70, 0.5], [69, 0.25], [67, 0.25], [66, 0.25], [67, 0.25], [69, 0.25], [66, 0.25]]},
-    {"n": 8, "notes": [[67, 0.25], [67, 0.25], [74, 0.5], [71, 0.5], [67, 0.5]]}
+    {"n": 1, "notes": [[74, 0.75], [75, 0.25], [74, 0.5], [74, 0.5]], "lyrics": [null, null, null, null]},
+    {"n": 2, "notes": [[72, 0.5], [69, 0.5], [65, 0.5], [67, 0.25], [69, 0.25]], "lyrics": [null, null, null, null, null]},
+    {"n": 3, "notes": [[70, 0.75], [69, 0.25], [67, 0.5], [69, 0.25], [67, 0.25]], "lyrics": [null, null, null, null, null]},
+    {"n": 4, "notes": [[69, 0.5], [66, 0.5], [62, 1.0]], "lyrics": [null, null, null]},
+    {"n": 5, "notes": [[74, 0.75], [75, 0.25], [74, 0.5], [74, 0.5]], "lyrics": [null, null, null, null]},
+    {"n": 6, "notes": [[72, 0.5], [69, 0.5], [65, 0.5], [67, 0.25], [69, 0.25]], "lyrics": [null, null, null, null, null]},
+    {"n": 7, "notes": [[70, 0.5], [69, 0.25], [67, 0.25], [66, 0.25], [67, 0.25], [69, 0.25], [66, 0.25]], "lyrics": [null, null, null, null, null, null, null]},
+    {"n": 8, "notes": [[67, 0.25], [67, 0.25], [74, 0.5], [71, 0.5], [67, 0.5]], "lyrics": [null, null, null, null, null]}
   ],
   "uncertain_bars": [],
-  "notes": "The PDF is not a lute-and-voice edition: it is 'Greensleeves, lute duet (with voices swap)', Folger's lute book, Anonym, rewritten by Vladimir Vasa (MuseScore 3.6.2, last modified 21.01.24). Footer: the original is public domain; everything added is licensed CC BY 4.0. There is no voice line and no lyrics. The piece is the Greensleeves tune over a romanesca ground (Bb-F-Gm-D), followed by divisions: the two lutes swap treble and ground every 8 bars (40 bars in all). Transcribed: Lute I bars 1-8, the first and plainest statement of the tune (the 'Alas my love' strain, half cadence at bar 4, full cadence on G major at bar 8). Skipped: the Lute II ground throughout, and bars 9-40, which are four further 8-bar division statements over the same ground (repeated-note, running-sixteenth and dotted variations); the edition has no separate plain refrain strain ('Greensleeves was all my joy'), so none is included. The staves use the treble clef with 8 below, so pitches are written here at sounding pitch, an octave below the notation (range D4-Eb5). The time signature is printed as cut C, but every bar holds two quarter notes' worth, so it is recorded as 2/4. Bar 4's middle note is printed Gb, enharmonic with F#, written as MIDI 66. No tempo marking; 72 qpm chosen. No grace notes, ties, slurs or fermatas in these bars."
+  "notes": "The PDF is not a lute-and-voice edition: it is 'Greensleeves, lute duet (with voices swap)', Folger's lute book, Anonym, rewritten by Vladimir Vasa (MuseScore 3.6.2, last modified 21.01.24). Footer: the original is public domain; everything added is licensed CC BY 4.0. There is no voice line and no lyrics. The piece is the Greensleeves tune over a romanesca ground (Bb-F-Gm-D), followed by divisions: the two lutes swap treble and ground every 8 bars (40 bars in all). Transcribed: Lute I bars 1-8, the first and plainest statement of the tune (the 'Alas my love' strain, half cadence at bar 4, full cadence on G major at bar 8). Skipped: the Lute II ground throughout, and bars 9-40, which are four further 8-bar division statements over the same ground (repeated-note, running-sixteenth and dotted variations); the edition has no separate plain refrain strain ('Greensleeves was all my joy'), so none is included. The staves use the treble clef with 8 below, so pitches are written here at sounding pitch, an octave below the notation (range D4-Eb5). The time signature is printed as cut C, but every bar holds two quarter notes' worth, so it is recorded as 2/4. Bar 4's middle note is printed Gb, enharmonic with F#, written as MIDI 66. No tempo marking; 72 qpm chosen. No grace notes, ties, slurs or fermatas in these bars.",
+  "lyrics_language": "en",
+  "lyrics_notes": "The scan prints no words: it is a lute duet (Lute I and Lute II staves only), with no voice line and no text under any stave. Every note therefore has null lyrics; none were supplied from memory."
 }

@@ -9,6 +9,8 @@
  ],
  "tempo_qpm": 120,
  "pickup_beats": 0,
+ "lyrics_language": "en",
+ "lyrics_notes": "Verse 1 only (the text line below the vocal staff; verse 2 is printed above it), then the soprano text of the SATB chorus. One entry per note: a trailing '-' means the word continues, '_' continues the previous syllable on a new pitch, null is a rest or a wordless note; punctuation dropped, capitals and apostrophes ('thro'', 'O'er') kept as printed. Bars 1-8 (piano introduction, plus the bar 8 rest) and 41-48 (piano postlude) carry no words and are null throughout. There are no melismas. No bar needed a syllable moved: the notes the transcription merged (the slurred same-pitch pairs on 'sleigh', 'go', 'ring', 'bright' in bars 12, 14, 18, 20) each carry one verse-1 syllable, and the eighths verse 1 leaves silent (verse 2's 'A' in bar 8 and 'The' in bar 16) are already rests. The print sets several split words without a hyphen ('Dashing', 'Laughing', 'Making spirits', 'sleighing', 'Jingle', and 'open' in bar 39); they are hyphenated here by note. 'bob tail' is printed as two words and kept so. Wording as printed differs from the familiar text: bar 9 'Dashing thro' the snow' ('through'), bar 21 'Oh what sport to ride and sing A sleighing song to night' (familiar: 'What fun it is to laugh and sing a sleighing song tonight'), and the chorus 'Oh! what joy it is to ride' (familiar: 'Oh what fun it is to ride').",
  "bars": [
   {
    "n": 1,
@@ -29,6 +31,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -38,6 +46,9 @@
      63,
      2.0
     ]
+   ],
+   "lyrics": [
+    null
    ]
   },
   {
@@ -59,6 +70,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -68,6 +85,9 @@
      65,
      2.0
     ]
+   ],
+   "lyrics": [
+    null
    ]
   },
   {
@@ -89,6 +109,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -110,6 +136,12 @@
      75,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -147,6 +179,16 @@
      67,
      0.25
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -160,6 +202,10 @@
      null,
      1.0
     ]
+   ],
+   "lyrics": [
+    null,
+    null
    ]
   },
   {
@@ -181,6 +227,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Dash-",
+    "ing",
+    "thro'",
+    "the"
    ]
   },
   {
@@ -202,6 +254,12 @@
      63,
      0.25
     ]
+   ],
+   "lyrics": [
+    "snow",
+    null,
+    "In",
+    "a"
    ]
   },
   {
@@ -223,6 +281,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    "one",
+    "horse",
+    "o-",
+    "pen"
    ]
   },
   {
@@ -232,6 +296,9 @@
      65,
      2.0
     ]
+   ],
+   "lyrics": [
+    "sleigh"
    ]
   },
   {
@@ -253,6 +320,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "O'er",
+    "the",
+    "hills",
+    "we"
    ]
   },
   {
@@ -262,6 +335,9 @@
      67,
      2.0
     ]
+   ],
+   "lyrics": [
+    "go"
    ]
   },
   {
@@ -283,6 +359,12 @@
      73,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Laugh-",
+    "ing",
+    "all",
+    "the"
    ]
   },
   {
@@ -296,6 +378,10 @@
      null,
      0.5
     ]
+   ],
+   "lyrics": [
+    "way",
+    null
    ]
   },
   {
@@ -317,6 +403,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Bells",
+    "on",
+    "bob",
+    "tail"
    ]
   },
   {
@@ -326,6 +418,9 @@
      63,
      2.0
     ]
+   ],
+   "lyrics": [
+    "ring"
    ]
   },
   {
@@ -347,6 +442,12 @@
      68,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Mak-",
+    "ing",
+    "spir-",
+    "its"
    ]
   },
   {
@@ -356,6 +457,9 @@
      65,
      2.0
     ]
+   ],
+   "lyrics": [
+    "bright"
    ]
   },
   {
@@ -377,6 +481,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Oh",
+    "what",
+    "sport",
+    "to"
    ]
   },
   {
@@ -398,6 +508,12 @@
      75,
      0.5
     ]
+   ],
+   "lyrics": [
+    "ride",
+    "and",
+    "sing",
+    "A"
    ]
   },
   {
@@ -419,6 +535,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "sleigh-",
+    "ing",
+    "song",
+    "to"
    ]
   },
   {
@@ -428,6 +550,9 @@
      68,
      2.0
     ]
+   ],
+   "lyrics": [
+    "night"
    ]
   },
   {
@@ -445,6 +570,11 @@
      72,
      1.0
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "bells"
    ]
   },
   {
@@ -462,6 +592,11 @@
      75,
      1.0
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "bells"
    ]
   },
   {
@@ -483,6 +618,12 @@
      77,
      0.25
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "all",
+    "the"
    ]
   },
   {
@@ -492,6 +633,9 @@
      76,
      2.0
     ]
+   ],
+   "lyrics": [
+    "way"
    ]
   },
   {
@@ -513,6 +657,12 @@
      77,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Oh",
+    "what",
+    "joy",
+    "it"
    ]
   },
   {
@@ -538,6 +688,13 @@
      70,
      0.25
     ]
+   ],
+   "lyrics": [
+    "is",
+    "to",
+    "ride",
+    "In",
+    "a"
    ]
   },
   {
@@ -559,6 +716,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "one",
+    "horse",
+    "o-",
+    "pen"
    ]
   },
   {
@@ -568,6 +731,9 @@
      72,
      2.0
     ]
+   ],
+   "lyrics": [
+    "sleigh"
    ]
   },
   {
@@ -585,6 +751,11 @@
      72,
      1.0
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "bells"
    ]
   },
   {
@@ -602,6 +773,11 @@
      75,
      1.0
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "bells"
    ]
   },
   {
@@ -623,6 +799,12 @@
      77,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Jin-",
+    "gle",
+    "all",
+    "the"
    ]
   },
   {
@@ -632,6 +814,9 @@
      76,
      2.0
     ]
+   ],
+   "lyrics": [
+    "way"
    ]
   },
   {
@@ -653,6 +838,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "Oh",
+    "what",
+    "joy",
+    "it"
    ]
   },
   {
@@ -678,6 +869,13 @@
      75,
      0.25
     ]
+   ],
+   "lyrics": [
+    "is",
+    "to",
+    "ride",
+    "In",
+    "a"
    ]
   },
   {
@@ -699,6 +897,12 @@
      70,
      0.5
     ]
+   ],
+   "lyrics": [
+    "one",
+    "horse",
+    "o-",
+    "pen"
    ]
   },
   {
@@ -712,6 +916,10 @@
      null,
      1.0
     ]
+   ],
+   "lyrics": [
+    "sleigh",
+    null
    ]
   },
   {
@@ -733,6 +941,12 @@
      92,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -754,6 +968,12 @@
      87,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -775,6 +995,12 @@
      92,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -796,6 +1022,12 @@
      89,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -817,6 +1049,12 @@
      94,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -838,6 +1076,12 @@
      87,
      0.5
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -875,6 +1119,16 @@
      79,
      0.25
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
    ]
   },
   {
@@ -892,6 +1146,11 @@
      68,
      1.0
     ]
+   ],
+   "lyrics": [
+    null,
+    null,
+    null
    ]
   }
  ],
