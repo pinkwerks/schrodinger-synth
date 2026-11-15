@@ -328,6 +328,17 @@ void SchrodingerAudioProcessorEditor::updateVisibility() {
     for (auto& g : groups_)
         for (size_t i = 0; i < g.controls.size(); ++i)
             g.controls[i]->setVisible(shownFor(g.ids[i], potential, mapping));
+    // LFO targets follow the same rules, except Depth and Width, which still squeeze
+    // and stretch the harmonic well's curvature when modulated.
+    for (int t = 0; t < qs::kLfoTargetCount; ++t) {
+        const auto target = static_cast<qs::LfoTarget>(t);
+        const bool on = target == qs::LfoTarget::BoxWidth ? potential == 3
+                      : target == qs::LfoTarget::ProbePos ? mapping == 0
+                      : target == qs::LfoTarget::ScanSpeed ? mapping == 1
+                      : true;
+        lfo1_->setTargetEnabled(t, on);
+        lfo2_->setTargetEnabled(t, on);
+    }
     resized();
 }
 

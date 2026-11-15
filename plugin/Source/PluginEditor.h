@@ -54,6 +54,8 @@ public:
     ParamChoice(juce::AudioProcessorValueTreeState& s, const juce::String& paramID,
                 const juce::String& labelText = {});
     void resized() override;
+    // Grey out a choice (index from 0) that does nothing in the current mode.
+    void setChoiceEnabled(int index, bool enabled) { box_.setItemEnabled(index + 1, enabled); }
 
 private:
     juce::Label label_;
@@ -68,6 +70,8 @@ public:
     LfoRow(juce::AudioProcessorValueTreeState& s, const juce::String& title, const char* targetID,
            const char* amountID, const char* syncID, const char* rateID, const char* ratioID);
     void resized() override;
+    // Grey out LFO targets that do nothing for this potential/mapping.
+    void setTargetEnabled(int index, bool enabled) { target_.setChoiceEnabled(index, enabled); }
 
 private:
     void updateDimming();
