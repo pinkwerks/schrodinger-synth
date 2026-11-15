@@ -297,9 +297,9 @@ void SchrodingerAudioProcessor::randomize() {
         {id::field, rng.nextFloat() < 0.5f ? 0.0f : uni(-0.5f, 0.5f)}, {id::lean, uni(-1.0f, 1.0f)},
         {id::packetPos, uni(-6.0f, 6.0f)}, {id::momentum, uni(-3.0f, 3.0f)}, {id::packetWidth, uni(0.3f, 2.0f)},
         {id::probePos, uni(-4.0f, 4.0f)}, {id::scanSpeed, logUni(0.5f, 20.0f)},
-        {id::lfoTarget, pick(qs::kLfoTargetCount)}, {id::lfoAmount, uni(0.0f, 0.6f)},
+        {id::lfoTarget, pick(qsp::lfoTargetChoices().size())}, {id::lfoAmount, uni(0.0f, 0.6f)},
         {id::lfoRate, logUni(0.05f, 8.0f)}, {id::lfoSync, pick(2)}, {id::lfoRatio, pick(qsp::kNumLfoRatios)},
-        {id::lfo2Target, pick(qs::kLfoTargetCount)}, {id::lfo2Amount, uni(0.0f, 0.6f)},
+        {id::lfo2Target, pick(qsp::lfoTargetChoices().size())}, {id::lfo2Amount, uni(0.0f, 0.6f)},
         {id::lfo2Rate, logUni(0.05f, 8.0f)}, {id::lfo2Sync, pick(2)}, {id::lfo2Ratio, pick(qsp::kNumLfoRatios)},
         // kept musical: never silent at once, never a 5 s attack
         {id::leak, rng.nextFloat() < 0.7f ? 0.0f : uni(0.0f, 0.3f)}, {id::gain, uni(0.4f, 0.8f)},

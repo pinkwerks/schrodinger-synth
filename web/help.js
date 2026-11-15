@@ -17,7 +17,7 @@ export const HELP = {
   packetWidth: "Starting width of the wave packet: narrow covers many levels (brighter), wide few (purer). On a held note it stretches or squeezes the wavefunction.",
   probePos: "Probe mapping: where the wavefunction is listened to, like moving a pickup along a string.",
   scanSpeed: "Scan mapping: how fast the simulation runs under the wavetable (simulated time per second).",
-  lfoTarget: "What this LFO moves: any continuous parameter. Targets that do nothing in the current mode are greyed out.",
+  lfoTarget: "What this LFO moves: any physics or packet parameter. Targets that do nothing in the current mode are greyed out.",
   lfoAmount: "How far the LFO moves its target (0 = off).",
   lfoSync: "Run the LFO at a ratio of the note's frequency instead of a rate in Hz. Ratios near the particle's own motion drive it: x2 on the harmonic well's Depth is parametric resonance.",
   lfoRate: "LFO speed in Hz (when Sync is off).",

@@ -177,8 +177,8 @@ console.log('\n-- presets and ranges vs plugin/Source');
     check(Math.abs(fromNormalised(f, 0.5) - 5) < 1e-12 && Math.abs(toNormalised(f, fromNormalised(f, 0.3)) - 0.3) < 1e-12,
       'skewed slider mapping: depth centre 5 at half travel, round trip exact');
   }
-  check(CHOICES.potential.length === 4 && CHOICES.output.length === 3 && CHOICES.lfoTarget.length === 16 && CHOICES.lfo2Target === CHOICES.lfoTarget,
-    'choice lists (16 LFO targets, both LFOs)');
+  check(CHOICES.potential.length === 4 && CHOICES.output.length === 3 && CHOICES.lfoTarget.length === 15 && CHOICES.lfo2Target === CHOICES.lfoTarget,
+    'choice lists (15 LFO targets: physics and packet, not the output level; both LFOs)');
   {
     const tm = par.match(/lfoTargetChoices\(\) \{[\s\S]*?StringArray c\{([^}]+)\}/);
     const names = [...tm[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);

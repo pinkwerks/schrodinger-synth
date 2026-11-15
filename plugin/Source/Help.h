@@ -38,7 +38,7 @@ inline juce::String helpFor(const juce::String& id) {
                         "(purer). On a held note it stretches or squeezes the wavefunction."},
         {"probePos", "Probe mapping: where the wavefunction is listened to, like moving a pickup along a string."},
         {"scanSpeed", "Scan mapping: how fast the simulation runs under the wavetable (simulated time per second)."},
-        {"lfoTarget", "What this LFO moves: any continuous parameter. Targets that do nothing in the current mode "
+        {"lfoTarget", "What this LFO moves: any physics or packet parameter. Targets that do nothing in the current mode "
                       "are greyed out."},
         {"lfoAmount", "How far the LFO moves its target (0 = off)."},
         {"lfoSync", "Run the LFO at a ratio of the note's frequency instead of a rate in Hz. Ratios near the "

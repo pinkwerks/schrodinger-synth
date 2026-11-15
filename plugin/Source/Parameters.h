@@ -86,10 +86,11 @@ inline const juce::StringArray& voicesChoices() {
 inline constexpr int kDefaultVoicesIndex = qs::kMaxVoices - 1;  // 8 voices
 
 inline const juce::StringArray& lfoTargetChoices() {
-    // Order matches qs::LfoTarget (core/include/qs/engine.h).
+    // Order matches qs::LfoTarget (core/include/qs/engine.h). The LFOs move the physics and
+    // the packet; the output level is not offered (the engine's LfoTarget::Gain stays, unused).
     static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt", "Mass", "Box width", "Anharmonic", "Field",
                                      "Leak", "Stretch", "Probe pos", "Scan speed", "Packet pos", "Momentum",
-                                     "Packet width", "Gain"};
+                                     "Packet width"};
     return c;
 }
 

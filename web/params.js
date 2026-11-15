@@ -4,7 +4,7 @@
 
 // LFO targets, in qs::LfoTarget order (plugin lfoTargetChoices() in Parameters.h).
 export const LFO_TARGETS = ['Depth', 'Width', 'Shift', 'Tilt', 'Mass', 'Box width', 'Anharmonic', 'Field',
-  'Leak', 'Stretch', 'Probe pos', 'Scan speed', 'Packet pos', 'Momentum', 'Packet width', 'Gain'];
+  'Leak', 'Stretch', 'Probe pos', 'Scan speed', 'Packet pos', 'Momentum', 'Packet width'];  // not Gain (engine target 15)
 
 export const CHOICES = {
   potential: ['Harmonic', 'Square well', 'Double well', 'Barrier box'],
