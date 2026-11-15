@@ -5,9 +5,9 @@
 //
 //   node web/test/highway_gl_test.mjs
 import {
-  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, deformCoord, midiFreq,
-  noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_U0, DEF_U1,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, moonShare, throwSpeed, THROW_MIN, THROW_MAX, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, markUv, markWorld, markEnds, MARK_Z1, midiFreq,
+  noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_W, DEF_H,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthScale, depthX, depthY, noteRect, songNotes,
@@ -95,9 +95,9 @@ console.log('\n-- note footprints: lanes and timing as the 2D peaks');
   noteRect(L, 64, 1, 1.01, TRAVEL, R);
   check(near(R[3] - R[2], approachDepth(0.06)), 'a very short note is drawn 0.06 s long, as the 2D peak');
   noteRect(L, 30, 0, 1, TRAVEL, R);
-  const lowOut = R[1] < 0 && R[0] > DEF_U0;
+  const lowOut = R[1] < 0 && R[0] > -0.1;
   noteRect(L, 100, 0, 1, TRAVEL, R);
-  check(lowOut && R[0] > 1 && R[1] < DEF_U1, 'notes beyond the keys sit just outside the road, inside the deformation texture');
+  check(lowOut && R[0] > 1 && R[1] < 1.1, 'notes beyond the keys sit just outside the road');
   // a note sounding from 10 to 10.5 s: it grows from its key, then recedes at 1.5 depth per second
   const S = new Float64Array(2);
   let ok = true;
@@ -107,14 +107,18 @@ console.log('\n-- note footprints: lanes and timing as the 2D peaks');
     ok &&= sounding === now < 10.5 && near(R[2], now < 10.5 ? 1 : 1 + 1.5 * (now - 10.5)) && near(R[3], 1 + 1.5 * Math.max(now - 10, 0.06));
   }
   check(ok, 'a note grows from its key while it sounds and then recedes up the road at 1.5 depth per second, its length its duration');
-  // the deformation texture covers the whole road's time
-  const D = new Float64Array(2);
-  const z0 = 0.6, z1 = 1 + approachDepth(TRAVEL * 1.04);
-  deformCoord(0, 1, z0, z1, D);
-  const a = D[1];
-  deformCoord(1, 1 + approachDepth(TRAVEL), z0, z1, D);
-  check(D[1] < 1 && a > 0 && near(deformCoord(DEF_U0, z0, z0, z1, D)[0], 0) && near(deformCoord(DEF_U1, z1, z0, z1, D)[1], 1),
-    'the deformation texture spans the keys to the far end of the road');
+  // the marks texture is in the world: it maps back and forth, fine by the road and near the eye
+  let round = 0;
+  for (const [X, Z] of [[0, 0.3], [-1.2, 1], [3.5, 7], [-14, 25]]) { const uv = markUv(X, Z), w = markWorld(uv[0], uv[1]); round = Math.max(round, Math.abs(w[0] - X), Math.abs(w[1] - Z)); }
+  const texelX = markWorld(0.5 + 1 / DEF_W, 0.5)[0] - markWorld(0.5, 0.5)[0], texelZ = (z) => markWorld(0, markUv(0, z)[1] + 1 / DEF_H)[1] - z;
+  check(round < 1e-9 && near(markUv(0, 1)[0], 0.5) && markUv(15, 1)[0] <= 1 + 1e-9 && markUv(-15, 1)[0] >= -1e-9 && markUv(0, MARK_Z1)[1] <= 1 + 1e-9 && texelX < 0.005 && texelZ(0.22) < 0.003,
+    `the marks texture maps world X and depth both ways: ${(texelX * 1.8 * 1000).toFixed(1)} mm a texel across the road, ${(texelZ(0.22) * 1.8 * 1000).toFixed(1)} mm deep near a low eye, out to ±15 and ${MARK_Z1} units`);
+  // a mark's ends are laid where the lanes were when each was made, then never move
+  const e1 = markEnds(0.2, 0.01, 1, 5, 1, 4, 5), e2 = markEnds(0.2, 0.01, 1, 5, 1, 4, 5.6);
+  check(near(e1[0], 0.2) && near(e1[1], 0.01) && near(e1[2], 1) && near(e1[5], 2) && near(e2[2] - e1[2], 0.6) && near(e2[0], e1[0]),
+    'a mark made at the standard eye meets its key as it is made (the near edge, the lane\'s place) and recedes with the ground, not sideways');
+  const hi = markEnds(0.2, 0.01, 11, 5, 11, 4, 5);
+  check(near(hi[0] / 11, 0.2) && near(hi[1] / 11, 0.01) && near(hi[2], 11), 'made with the eye 20 m up, it is laid where the lanes are then (wider, farther), still meeting its key');
 }
 
 console.log('\n-- the notes on the road, as both renderers see them: everything recedes');
@@ -251,7 +255,7 @@ console.log('\n-- marks in the snow: they stay as long as the deformation textur
   check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note stays on the road past TRAVEL, up to the marks\' horizon');
   const R = new Float64Array(4), L2 = keyLayout(36, 96);
   noteRect(L2, 60, TRAVEL * 1.3, TRAVEL * 1.3 + 0.5, TRAVEL, R);
-  check(R[2] < 1 + approachDepth(TRAVEL * 1.3 * 1.04), 'and its mark is still inside the deformation texture when it goes');
+  check(markUv(0, 11 + (R[2] - 1))[1] < 0.95, 'and its mark is still inside the marks texture when it goes, even laid from 20 m up (the near edge then 11 out)');
 }
 
 console.log('\n-- the camera tilt: the near edge stays put');
@@ -403,7 +407,7 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   const d = defaultSettings();
-  check(d.sway === 1 && d.terrain === 1 && d.spectrum === 0 && d.trees && d.gifts && d.snow, 'defaults: everything at 1 and on, but the spectrum on the road (off)');
+  check(d.sway === 1 && d.terrain === 1 && d.spectrum === 1 && d.trees && d.gifts && d.snow, 'defaults: everything at 1 and on, the energy levels on the road too');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d) && JSON.stringify(loadSettings(null)) === JSON.stringify(d), 'nothing stored (or no storage): the defaults');
   const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, gifts: 'no', snow: false, extra: 1 });
   check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.gifts === true && c.snow === false && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
@@ -730,8 +734,38 @@ console.log('\n-- moonlight, the throw, the spectrum');
     'a present is thrown faster the faster the packet moves (|<p>|, either way), from Throw speed min to max');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
-  store.set(SETTINGS_KEY, JSON.stringify({ v: 4, spectrum: 1.5, sway: 1.2 }));
-  check(loadSettings(storage).spectrum === 0 && loadSettings(storage).sway === 1.2, 'the spectrum on the road is off by default, and an older saved brightness gives way to that');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 7, spectrum: 0, sway: 1.2 }));
+  check(loadSettings(storage).spectrum === 1 && loadSettings(storage).sway === 1.2, 'the energy levels on the road are on by default, and the old spectrum\'s saved "off" gives way to that');
+}
+
+console.log('\n-- the energy levels on the lanes');
+{
+  const E = new Float64Array([0.5, 1.5, 2.5, 3.5]), P = new Float64Array([0.6, 0.3, 0.08, 0.02]), out = new Float64Array(128);
+  // Probe, Re / Im (and Mono): level n at f |E_n| / eRef, weighted by its population
+  let k = levelPartials(0, 0, 220, 0.5, E, P, 4, out);
+  check(k === 4 && near(out[0], 220) && near(out[2], 660) && near(out[4], 1100) && near(out[1], 1) && near(out[3], 0.5), 'Probe: each level at f E_n / eRef (the ground level at the note itself), weighted by its population');
+  // Prob: the differences, the strongest pairs first by the product of populations
+  k = levelPartials(0, 1, 220, 0.5, E, P, 4, out);
+  let strongest = 0; for (let i = 1; i < k; ++i) if (out[2 * i + 1] > out[2 * strongest + 1]) strongest = i;
+  check(k === 6 && near(out[2 * strongest], 440) && near(out[2 * strongest + 1], 0.5), 'Prob: the differences f |E_n - E_m| / eRef, the strongest pair (the two most populated levels) brightest');
+  // Scan: harmonics of f, weighted by the snapshot's spatial spectrum (or 1/h)
+  k = levelPartials(1, 0, 110, 0, null, null, 0, out);
+  check(k === 12 && near(out[0], 110) && near(out[22], 1320) && near(out[3], 0.5), 'Scan: harmonics h f, 1/h with no snapshot to go by');
+  const N = 128, ht = new Float32Array(N), ph = new Float32Array(N), w = new Float64Array(12);
+  for (let i = 0; i < N; ++i) { ht[i] = Math.cos((2 * Math.PI * 3 * i) / N) ** 2; ph[i] = Math.cos((2 * Math.PI * 3 * i) / N) >= 0 ? 0 : Math.PI; }
+  scanWeights(ht, ph, 0, N, w);
+  check(near(w[2], 1) && w[0] < 0.01 && w[4] < 0.01, 'and a snapshot shaped like the third harmonic lights the third harmonic');
+  check(levelPartials(0, 0, 220, 0, E, P, 4, out) === 0, 'no eRef published: no levels to show');
+  // a partial lights a thin line at its exact pitch: 8 texels a semitone
+  const row = new Uint8Array(SPEC_W);
+  lightPartial(row, 440 * Math.pow(2, 0.25 / 12), 1);   // A4 a quarter of a semitone sharp
+  let peak = 0; for (let i = 1; i < SPEC_W; ++i) if (row[i] > row[peak]) peak = i;
+  check(near((peak + 0.5) / 8 - 0.5, 69.25, 0.07) && row[peak] > 150 && row[peak + 4] === 0, 'a partial lights a thin line at its exact pitch, a detuned one off its key\'s middle');
+  // the lane table carries where across its key's lane each texel is
+  const L3 = keyLayout(36, 96), lt = new Uint8Array(LANE_W * 4);
+  laneTable(L3, LANE_W, lt);
+  const i60 = 60 - 36, mid = Math.floor((L3.left[i60] + 0.5 * L3.width[i60]) * LANE_W);
+  check(lt[4 * mid] === 60 && Math.abs(lt[4 * mid + 2] - 128) < 8, 'the lane lookup knows each lane\'s key and where across it the road is (its middle: half way)');
 }
 
 console.log('\n-- the handheld drift: slow and smooth');

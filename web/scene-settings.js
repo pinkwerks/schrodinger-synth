@@ -21,7 +21,7 @@ export const RANGES = {
   presentMaxM: [1, 0.2, 3],       // the biggest presents, metres
   bgTrees: [1, 0, 2],    // the background forest's density, times the default
   terrain: [1, 0, 2],    // the wavefunction terrain's height, times the default
-  spectrum: [0, 0, 2],   // the spectrum on the road, times its brightness (off by default)
+  spectrum: [1, 0, 2],   // the sounding notes' energy levels on the road, times their brightness (0: off)
 };
 // the Advanced section: the constants that shape the look, each clamped to a range that
 // keeps the scene whole (the ground covers the screen, the lanes meet the keys)
@@ -86,7 +86,7 @@ export function clampSettings(x) {
 
 // From a Storage (localStorage), or the defaults when it is missing, empty, unreadable or
 // not JSON.
-export const SETTINGS_VERSION = 7;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
+export const SETTINGS_VERSION = 8;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
 export function loadSettings(storage) {
   try {
     const raw = storage ? storage.getItem(SETTINGS_KEY) : null;
@@ -102,6 +102,7 @@ export function loadSettings(storage) {
       if (typeof x.markCm === 'number') x.markMaxCm = x.markCm;
       if (x.moonSide === -35) delete x.moonSide;   // still the old default: the new one
     }
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 8)) delete x.spectrum;   // 8: the energy levels, on by default
     return clampSettings(x);
   } catch {
     return defaultSettings();
@@ -230,7 +231,7 @@ const HELP = {
   sway: 'How far the view leans after the pointer: 0 holds it still, 1 is the usual sway, 2 twice that',
   handheld: 'How much the view drifts, as if the camera were held: 0 holds it steady',
   terrain: 'How high the wavefunction\'s mountains rise: 0 flattens the snow, 2 doubles them',
-  spectrum: 'How brightly the sound\'s spectrum glows down the keys\' lanes: 0 turns it off',
+  spectrum: 'The energy levels each sounding note is made of, as lines down its lane at their exact pitch, flowing away: 0 turns them off',
   trees: 'The sound plants pines where the particle is likely, as tall as it is loud, and leaves them behind',
   gifts: 'Each note leaves a present on top of its mark in the snow',
   giftsFly: 'Presents are thrown in from behind you, tumbling, and land on their marks (otherwise they just appear there)',
@@ -238,7 +239,7 @@ const HELP = {
 };
 const LABEL = { sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeDensity: 'Tree density', treeVariety: 'Tree variety', presentMinM: 'Present size min', presentMaxM: 'Present size max', treeMinM: 'Shortest trees', markMinCm: 'Mark depth min', markMaxCm: 'Mark depth max', leanMaxDeg: 'Tree lean max', throwMinMs: 'Throw speed min', throwMaxMs: 'Throw speed max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUp: 'Low tilt', lookDown: 'High tilt',
-  rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Spectrum on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
+  rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Energy levels on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
 const CSS = `
 #sceneSettings { position: relative; }

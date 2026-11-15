@@ -20,9 +20,11 @@
 //   - The notes' marks: each frame the notes are drawn as instanced quads into a small
 //     texture over (lane fraction u, Z): the snow they push up and their key's tint. The
 //     notes ride with the ground, so a mark keeps its shape as it recedes.
-//   - Spectrum: one 128-wide row of levels per MIDI pitch per 1 / ROWS_PER_Z of distance
-//     in a texture ring; each lane reads its key's pitch through a lookup texture built
-//     from keyLayout(), faintly, flowing away from the keys.
+//   - Energy levels: a row per 1 / ROWS_PER_Z of distance in a texture ring, 8 texels to a
+//     semitone, lit with the partials of every sounding note as the engine plays its energy
+//     levels (levelPartials); each lane reads its key's pitch and the position across it
+//     through a lookup texture built from keyLayout(), so a partial shows at its exact pitch,
+//     faintly, flowing away from the keys.
 //   - Left behind: pines planted around the packet's <x> (within its sigma_x, with twins
 //     mirrored across the road), as tall as the sound is loud, leaning with the probability
 //     flow; a sparse background forest no signal plants; and the notes' gifts (a present
@@ -41,9 +43,13 @@ export { POINTS };
 
 export const SPEC_RATE = 60;      // spectrum rows per second at 1x (ROWS_PER_Z times BASE_SPEED)
 export const SPEC_ROWS = 256;     // 6.4 units of distance of spectrum: past where it fades out
-export const DEF_W = 384;         // deformation texture: lane fraction across ...
-export const DEF_H = 768;         // ... by depth along the road
-export const DEF_U0 = -0.1, DEF_U1 = 1.1;  // lane fractions it covers (edge notes sit just outside 0..1)
+// The notes' marks texture is in the world, around the eye (true lengths): across, X =
+// MARK_A sinh(MARK_B s) for s from -1 to 1 (fine by the road, coarse far out, wide enough for
+// marks made with the crane at its highest); along, depth from MARK_Z0 to MARK_Z1 evenly in
+// log (fine near the eye). markUv and markWorld map between the two.
+export const DEF_W = 768;
+export const DEF_H = 768;
+export const MARK_B = 4.6, MARK_A = 15 / Math.sinh(4.6), MARK_Z0 = 0.08, MARK_Z1 = 40;
 export const LANE_W = 2048;       // lane lookup texels over the keyboard's width
 export const MAX_NOTES = 384;     // note instances per frame
 // The ground's world grid (true lengths: the standard eye, 1.8 m, is 1): columns uniform
@@ -238,16 +244,93 @@ export function specAdvance(lastIdx, now, rate, rows, out) {
   return out;
 }
 
-// Deformation texture coordinates of lane fraction u at world Z, for the texture's
-// depth range [z0, z1]. Writes [s, t] into out; outside 0..1 nothing is there.
-export function deformCoord(u, Z, z0, z1, out) {
-  out[0] = (u - DEF_U0) / (DEF_U1 - DEF_U0);
-  out[1] = (Z - z0) / (z1 - z0);
+// The marks texture's coordinates [u, v] (0..1) of world X and depth Z (true lengths, eye frame), and back.
+export function markUv(X, Z, out = [0, 0]) {
+  out[0] = 0.5 + (0.5 * Math.asinh(X / MARK_A)) / MARK_B;
+  out[1] = Math.log(Math.max(Z, 1e-4) / MARK_Z0) / Math.log(MARK_Z1 / MARK_Z0);
+  return out;
+}
+export function markWorld(u, v, out = [0, 0]) {
+  out[0] = MARK_A * Math.sinh((u * 2 - 1) * MARK_B);
+  out[1] = MARK_Z0 * Math.exp(v * Math.log(MARK_Z1 / MARK_Z0));
+  return out;
+}
+// Where a note's mark lies in the world (true lengths, eye frame) now: each end laid down at
+// the near edge (Zn = the eye's height then, c) when it was made, with the lanes' width and
+// place then (the lane's middle laneX and half width laneW in the view's units, times c),
+// and gone back with the ground since (the distance travelled then, d, to now, D).
+// out: [near X, near half width, near depth, far X, far half width, far depth].
+export function markEnds(laneX, laneW, cNear, dNear, cFar, dFar, D, out = new Float64Array(6)) {
+  out[0] = laneX * cNear; out[1] = laneW * cNear; out[2] = cNear + (D - dNear);
+  out[3] = laneX * cFar; out[4] = laneW * cFar; out[5] = cFar + (D - dFar);
   return out;
 }
 
 
 export function midiFreq(n) { return 440 * Math.pow(2, (n - 69) / 12); }
+
+// ---------------------------------------------------------------- the energy levels (pure)
+// The lanes show what each sounding note is made of, as the engine plays it
+// (core/src/engine.cpp): the Probe reads the state psi = sum c_n phi_n exp(-i E_n t), its
+// sim time running 2 pi f / eRef a second for a note at f, so level n sounds at f |E_n| / eRef
+// (Re / Im and Mono), and Prob, reading |psi|^2, at the differences f |E_n - E_m| / eRef; the
+// Scan reads psi along x as a waveform, sounding harmonics h f (weighted by the snapshot's
+// spatial spectrum, scanWeights). Each partial: [frequency (Hz), weight 0..1].
+export const SPEC_W = 1024;      // the ring's texels across: 8 to a semitone, so a partial shows at its exact pitch
+export const LEVEL_PAIRS = 24, SCAN_HARMONICS = 12;
+// mapping: 0 Probe, 1 Scan; output: 0 Re / Im, 1 Prob, 2 Mono (params.js CHOICES).
+export function levelPartials(mapping, output, f, eRef, energy, population, n, out, scanWeights = null) {
+  let k = 0;
+  if (mapping === 1) {
+    for (let h = 1; h <= SCAN_HARMONICS && 2 * k + 1 < out.length; ++h) { out[2 * k] = h * f; out[2 * k + 1] = scanWeights ? scanWeights[h - 1] : 1 / h; k++; }
+    return k;
+  }
+  if (!(eRef > 0) || !energy || n <= 0) return 0;
+  let pmax = 0;
+  for (let i = 0; i < n; ++i) pmax = Math.max(pmax, population[i]);
+  if (!(pmax > 0)) return 0;
+  if (output !== 1) {
+    for (let i = 0; i < n && 2 * k + 1 < out.length; ++i) {
+      const w = population[i] / pmax;
+      if (w < 1e-3) continue;
+      out[2 * k] = (f * Math.abs(energy[i])) / eRef; out[2 * k + 1] = w; k++;
+    }
+    return k;
+  }
+  // Prob: the strongest pairs (by the product of their populations)
+  const max = Math.min(LEVEL_PAIRS, (out.length / 2) | 0);
+  for (let i = 0; i < n; ++i) for (let j = i + 1; j < n; ++j) {
+    const w = (population[i] * population[j]) / (pmax * pmax);
+    if (w < 1e-3) continue;
+    if (k < max) { out[2 * k] = (f * Math.abs(energy[i] - energy[j])) / eRef; out[2 * k + 1] = w; k++; continue; }
+    let lo = 0; for (let q = 1; q < k; ++q) if (out[2 * q + 1] < out[2 * lo + 1]) lo = q;
+    if (w > out[2 * lo + 1]) { out[2 * lo] = (f * Math.abs(energy[i] - energy[j])) / eRef; out[2 * lo + 1] = w; }
+  }
+  return k;
+}
+// Lights a partial at frequency hz (Hz) with weight w (0..1) in a ring row (SPEC_W bytes
+// over MIDI 0..128): a thin line at its exact pitch, its brightest seen.
+export function lightPartial(row, hz, w) {
+  if (!(hz > 0) || !(w > 0)) return;
+  const pitch = 69 + 12 * Math.log2(hz / 440), x = (pitch + 0.5) * (SPEC_W / 128);
+  const i0 = Math.max(0, Math.floor(x - 2)), i1 = Math.min(SPEC_W - 1, Math.ceil(x + 2));
+  for (let i = i0; i <= i1; ++i) {
+    const d = (i + 0.5 - x) / 0.7, v = Math.round(255 * Math.min(1, w) * Math.exp(-0.5 * d * d));
+    if (v > row[i]) row[i] = v;
+  }
+}
+// The Scan's harmonic weights from a snapshot's psi along x (its height |psi|^2 and phase
+// per grid point, P of them): |its h-th spatial Fourier component|, the largest 1.
+export function scanWeights(height, phase, base, P, out) {
+  let max = 0;
+  for (let h = 1; h <= out.length; ++h) {
+    let re = 0, im = 0;
+    for (let k = 0; k < P; ++k) { const a = Math.sqrt(Math.max(0, height[base + k])) * Math.cos(phase[base + k]), th = (2 * Math.PI * h * k) / P; re += a * Math.cos(th); im -= a * Math.sin(th); }
+    out[h - 1] = Math.hypot(re, im); max = Math.max(max, out[h - 1]);
+  }
+  for (let h = 0; h < out.length; ++h) out[h] = max > 0 ? out[h] / max : 1 / (h + 1);
+  return out;
+}
 
 // FFT bin edges per MIDI pitch: pitch n covers bins [edges[n], edges[n + 1]), the bins
 // within half a semitone of it. Bins are binHz = sampleRate / fftSize apart.
@@ -290,7 +373,7 @@ export function laneTable(L, width, out) {
     if (key < 0) key = u < 0.5 ? 0 : count - 1;
     out[4 * j] = L.lo + key;
     out[4 * j + 1] = L.black[key] ? 255 : 0;
-    out[4 * j + 2] = 0;
+    out[4 * j + 2] = Math.round(255 * Math.min(1, Math.max(0, (u - L.left[key]) / L.width[key])));   // where across its lane: the pitch within the key
     out[4 * j + 3] = 255;
   }
   let whites = 0, c0 = -1;
@@ -339,7 +422,9 @@ export function roadSpeed(speed, qpm, minSpeed = speed * TEMPO_MIN / REFERENCE_Q
 // Clock time -> distance travelled, sampled each frame (times non-decreasing), in a fixed
 // ring: notes, timed on the audio clock, find where the ground was when they sounded.
 export class DistanceLog {
-  constructor(capacity = 4096) {
+  // slope: how the value runs before the oldest sample (BASE_SPEED for distance; 0 holds it)
+  constructor(capacity = 4096, slope = BASE_SPEED) {
+    this.slope = slope;
     this.t = new Float64Array(capacity);
     this.d = new Float64Array(capacity);
     this.capacity = capacity;
@@ -360,7 +445,7 @@ export class DistanceLog {
     const n = this.size;
     if (n === 0) return 0;
     const o = this.slot(0), l = this.slot(n - 1);
-    if (t <= this.t[o]) return this.d[o] - (this.t[o] - t) * BASE_SPEED;
+    if (t <= this.t[o]) return this.d[o] - (this.t[o] - t) * this.slope;
     if (t >= this.t[l]) return this.d[l];
     let lo = 0, hi = n - 1;   // t[lo] <= t < t[hi]
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (this.t[this.slot(mid)] <= t) lo = mid; else hi = mid; }
@@ -372,7 +457,7 @@ export class DistanceLog {
     const n = this.size;
     if (n === 0) return -Infinity;
     const o = this.slot(0), l = this.slot(n - 1);
-    if (d < this.d[o]) return this.t[o] - (this.d[o] - d) / BASE_SPEED;
+    if (d < this.d[o]) return this.slope > 0 ? this.t[o] - (this.d[o] - d) / this.slope : -Infinity;
     if (d >= this.d[l]) return this.t[l];
     let lo = 0, hi = n - 1;   // d[lo] <= d < d[hi]
     while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (this.d[this.slot(mid)] <= d) lo = mid; else hi = mid; }
@@ -689,13 +774,21 @@ vec3 fogColour(vec2 s) {
 }
 `;
 
+// the marks texture's mapping (markUv): world X across in sinh, depth along in log
+const MARKMAP = `
+const float MK_A = ${MARK_A.toFixed(6)}, MK_B = ${MARK_B.toFixed(4)}, MK_Z0 = ${MARK_Z0.toFixed(4)}, MK_LZ = ${Math.log(MARK_Z1 / MARK_Z0).toFixed(6)};
+vec2 markUv(float X, float Z) { return vec2(0.5 + 0.5 * asinh(X / MK_A) / MK_B, log(max(Z, 1e-4) / MK_Z0) / MK_LZ); }
+vec2 markWorld(vec2 uv) { return vec2(MK_A * sinh((uv.x * 2.0 - 1.0) * MK_B), MK_Z0 * exp(uv.y * MK_LZ)); }
+// how fast the coordinates run per true length there, across and along
+vec2 markRate(float X, float Z) { return vec2(0.5 / (MK_B * sqrt(MK_A * MK_A + X * X)), 1.0 / (max(Z, 1e-4) * MK_LZ)); }
+`;
+
 // The snow surface's height, shared by the ground and the pines standing on it. World
 // units: the camera is 1 above flat ground (Y = -1) and Z = 1 is the near edge.
-const HEIGHT = `
+const HEIGHT = MARKMAP + `
 uniform vec4 uRoad;    // world X of lane fraction 0, band width (world), band shown (0 or 1), mound height (world)
 uniform vec4 uRidgeA;  // ring position of the newest row (texture v times rows), rows filled, world X of grid point 0, grid points per world unit
 uniform vec4 uRidgeB;  // rows per unit Z, |psi|^2 height, V height (world), ring rows
-uniform vec4 uDefA;    // deformation texture: lane fraction range, Z range
 uniform vec4 uMove;    // how far the ground has travelled away (world Z), 0, 0, 0
 uniform vec4 uLook;    // the scene settings' look: band flattening, V's surface, far mountains, drifts
 uniform vec4 uLook2;   // the scene settings' look: fog density, heights' scale (1 / camera height), terrain distance, the camera's rise (world)
@@ -753,10 +846,8 @@ vec4 ridgeAt(float X, float Z, float dx, float dz) {
           * smoothstep(-1.0, 28.0, k) * (1.0 - smoothstep(${(POINTS - 29).toFixed(1)}, ${POINTS.toFixed(1)}, k));   // the grid's ends fade over a fifth of it, not in a seam
   return s * w;
 }
-vec2 deformUv(float X, float Z) {
-  float u = (X - uRoad.x) / uRoad.y;
-  return vec2((u - uDefA.x) / (uDefA.y - uDefA.x), (Z - uDefA.z) / (uDefA.w - uDefA.z));
-}
+// the marks texture at a view point (X, Z): its marks are in the world, true lengths
+vec2 deformUv(float X, float Z) { return markUv(X / uLook2.y, Z / uLook2.y); }
 bool inside(vec2 uv) { return uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0; }
 // 1 inside the marks' texture, falling smoothly to 0 over its border texels
 float border(vec2 uv) { return smoothstep(0.0, 0.02, uv.x) * (1.0 - smoothstep(0.98, 1.0, uv.x)) * smoothstep(0.0, 0.02, uv.y); }
@@ -808,7 +899,7 @@ float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def)
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * 1.3) * sin(Xt * 0.7 - w * 1.9 + 1.0);
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * 5.0 + 1.5 * sin(Xt * 1.7 - w * 0.6));
   vec2 uv = deformUv(X, Z);
-  vec2 dg = ON_FILTER * vec2(dx / (uRoad.y * (uDefA.y - uDefA.x)), dz / (uDefA.w - uDefA.z));
+  vec2 mr = markRate(X / uLook2.y, Z / uLook2.y), dg = ON_FILTER * vec2(dx, dz) / uLook2.y * mr;
   def = inside(uv) ? textureGrad(uDeform, uv, vec2(dg.x, 0.0), vec2(0.0, dg.y)) * ON_DEFORM * (1.0 - smoothstep(0.88, 1.0, uv.y)) * border(uv) : vec4(0.0);
   return (h + max(def.r, def.b * 0.7) * uRoad.w) * ON_DISPLACE * uLook2.y;
 }
@@ -897,7 +988,7 @@ void main() {
 }
 `;
 
-const GROUND_FS = COMMON + `
+const GROUND_FS = COMMON + MARKMAP + `
 in vec3 vPos;
 in vec3 vLit;
 in vec3 vFogC;
@@ -906,12 +997,12 @@ in vec3 vHalo;
 in float vFresh;
 uniform vec4 uRoad;
 uniform vec4 uRoad2;   // nearest Z of the keys' band (a little under the keys), 0, 0, 0
-uniform vec4 uDefA;
 uniform vec4 uSpec;    // ring position of the newest row, ring rows, rows per unit of distance, spectrum brightness (0 off)
 uniform vec4 uMove;
 uniform sampler2D uDeform;
 uniform sampler2D uLaneTex;
 uniform sampler2D uSpecTex;
+uniform vec4 uLook2;   // (.y: the view over true lengths, for the marks' world texture)
 uniform vec4 uWire;    // 1: drawing the mesh's edges (the Wireframe setting), in one colour
 out vec4 o;
 const vec3 HOLLY = vec3(0.95, 0.24, 0.30);
@@ -921,7 +1012,7 @@ void main() {
   float X = vPos.x, Z = vPos.z;
   float u = (X - uRoad.x) / uRoad.y;
   // derivatives first, outside any branch
-  vec2 duv = vec2((u - uDefA.x) / (uDefA.y - uDefA.x), (Z - uDefA.z) / (uDefA.w - uDefA.z));
+  vec2 duv = markUv(X / uLook2.y, Z / uLook2.y);
   vec2 gx = dFdx(duv), gy = dFdy(duv);
   vec3 col = vLit * (1.0 + 0.25 * vFresh);
   vec3 emis = vHalo;
@@ -930,9 +1021,9 @@ void main() {
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
     float back = max(0.0, Z - 1.0) * uSpec.z;   // rows back: the distance travelled since this row was at the keys
     if (back < uSpec.y - 3.0) {
-      float note = floor(texture(uLaneTex, vec2(u, 0.5)).r * 255.0 + 0.5);
-      float lvl = texture(uSpecTex, vec2((note + 0.5) / 128.0, (uSpec.x - back) / uSpec.y)).r;
-      float e = smoothstep(0.42, 1.0, lvl);
+      vec4 lane = texture(uLaneTex, vec2(u, 0.5));
+      float note = floor(lane.r * 255.0 + 0.5), within = lane.b;   // its key, and where across its lane
+      float e = texture(uSpecTex, vec2((note + within) / 128.0, (uSpec.x - back) / uSpec.y)).r;   // the levels sounding at this exact pitch
       float fade = 1.0 - smoothstep(3.9, 5.4, Z - 1.0);
       emis += mix(vec3(0.02, 0.10, 0.24), vec3(0.20, 0.48, 0.85), e) * e * 0.34 * fade * band * uSpec.w;
     }
@@ -1353,36 +1444,36 @@ const SPREAD = 1.9;   // a mark reaches this many of its lane's widths beyond it
 // note's envelope at each point's time, the envelope frozen at the note-on.
 const NOTE_VS = `#version 300 es
 precision highp float;
+` + MARKMAP + `
 layout(location = 0) in vec2 aCorner;
-layout(location = 1) in vec4 aRect;    // lane fraction u0, u1, world Z near (the tail's end), far (the note-on)
+layout(location = 1) in vec4 aRect;    // near end's X, half width, depth (the tail's end), far end's depth (the note-on); true lengths
 layout(location = 2) in vec4 aInfo;    // height, tint, gold (0 or 1), seconds per unit Z along the mark
 layout(location = 3) in vec4 aEnv;     // attack, decay, sustain, release
-layout(location = 4) in vec4 aHold;    // seconds held (to the note-off, or so far), 0, 0, 0
-uniform vec4 uDefA;
-out vec2 vLocal;
-out float vZ;
+layout(location = 4) in vec4 aHold;    // seconds held (to the note-off, or so far), far end's X, half width, 0
 flat out vec4 vRect;
+flat out vec4 vHold;
 flat out vec4 vInfo;
 flat out vec4 vEnv;
 flat out float vHeld;
 void main() {
-  float spread = ${SPREAD.toFixed(2)} * (aRect.y - aRect.x);   // snow is pushed aside beyond the lane
-  float u = mix(aRect.x - spread, aRect.y + spread, aCorner.x);
-  float Z = mix(aRect.z, aRect.w, aCorner.y);
-  vLocal = aCorner;
-  vZ = Z;
+  // its box in the texture (the map runs one way along each axis), a texel to spare
+  float E = ${(1 + 2 * SPREAD).toFixed(3)};   // the snow it pushes aside reaches beyond its lane
+  float x0 = min(aRect.x - aRect.y * E, aHold.y - aHold.z * E), x1 = max(aRect.x + aRect.y * E, aHold.y + aHold.z * E);
+  vec2 lo = markUv(x0, aRect.z) - 1.0 / ${DEF_W.toFixed(1)}, hi = markUv(x1, aRect.w) + 1.0 / ${DEF_W.toFixed(1)};
+  vec2 uv = mix(lo, hi, aCorner);
   vRect = aRect;
+  vHold = aHold;
   vInfo = aInfo;
   vEnv = aEnv;
   vHeld = aHold.x;
-  gl_Position = vec4(2.0 * (u - uDefA.x) / (uDefA.y - uDefA.x) - 1.0, 2.0 * (Z - uDefA.z) / (uDefA.w - uDefA.z) - 1.0, 0.0, 1.0);
+  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 const NOTE_FS = `#version 300 es
 precision highp float;
-in vec2 vLocal;
-in float vZ;
+` + MARKMAP + `
 flat in vec4 vRect;
+flat in vec4 vHold;
 flat in vec4 vInfo;
 flat in vec4 vEnv;
 flat in float vHeld;
@@ -1397,11 +1488,20 @@ float envLevel(float tau, float held, vec4 e) {
   return max(0.0, attackDecay(held, a, d, s) - (tau - held) / r);
 }
 void main() {
+  // this texel's ground (true lengths, eye frame), and where on the mark it is: along from its
+  // near end to its far one, across from its middle there
+  vec2 w = markWorld(gl_FragCoord.xy / vec2(${DEF_W.toFixed(1)}, ${DEF_H.toFixed(1)}));
+  float Z = w.y;
+  if (Z < vRect.z || Z > vRect.w) { o = vec4(0.0); return; }
+  float s = (Z - vRect.z) / max(vRect.w - vRect.z, 1e-6);
+  float xc = mix(vRect.x, vHold.y, s), hw = mix(vRect.y, vHold.z, s) * ${(1 + 2 * SPREAD).toFixed(3)};
+  float xl = (w.x - xc) / max(hw, 1e-6);
+  if (abs(xl) >= 1.0) { o = vec4(0.0); return; }
   // a raised cosine across: smooth to zero at its edges, no flat top, no crease; marks that
   // overlap merge by the max blend
-  float across = 0.5 - 0.5 * cos(6.2831853 * vLocal.x);
+  float across = 0.5 + 0.5 * cos(3.14159265 * xl);
   float core = across;
-  float tau = (vRect.w - vZ) * vInfo.w;   // seconds after the note-on that this ground was at the keys
+  float tau = (vRect.w - Z) * vInfo.w;   // seconds after the note-on that this ground was at the keys
   float level = envLevel(tau, vHeld, vEnv);
   float h = vInfo.x * across * level;
   o = vec4(h, vInfo.y * core * min(1.0, 2.0 * level), 0.0, vInfo.z * step(0.001, core));
@@ -1464,13 +1564,13 @@ export class GLScene {
     this.gl = gl;
     this.off = off;
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
-    const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uDefA', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
+    const U_HEIGHT = this.uHeight = ['uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
     this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uWire'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
-    this.noteProg = program(gl, NOTE_VS, NOTE_FS, ['uDefA']);
+    this.noteProg = program(gl, NOTE_VS, NOTE_FS, []);
 
     // ground mesh: the world grid's (column, row) per vertex, triangles between
     const cols = 2 * GRID.nx + 1, nrows = GRID.nBack + GRID.nz + 1;
@@ -1634,7 +1734,7 @@ export class GLScene {
     this.defHad = false;  // the texture holds notes from the last frame
     this.laneTex = texture(gl, LANE_W, 1, gl.RGBA8, { filter: gl.NEAREST });
     this.laneBytes = new Uint8Array(LANE_W * 4);
-    this.specTex = texture(gl, 128, SPEC_ROWS, gl.R8, { wrapT: gl.REPEAT });
+    this.specTex = texture(gl, SPEC_W, SPEC_ROWS, gl.R8, { wrapT: gl.REPEAT });
     const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
     if (aniso) {
       const most = Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
@@ -1732,12 +1832,13 @@ export class GLScene {
 
   // Spectrum rows from ring index `from` to `to` (inclusive, at most SPEC_ROWS), all
   // holding these 128 levels.
-  writeSpectrum(levels, from, to) {
+  // The ring's rows from..to, each the row of SPEC_W bytes given (lightPartial).
+  writeSpectrum(row, from, to) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.specTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     for (let k = Math.max(from, to - SPEC_ROWS + 1); k <= to; ++k) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, 128, 1, gl.RED, gl.UNSIGNED_BYTE, levels);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, SPEC_W, 1, gl.RED, gl.UNSIGNED_BYTE, row);
     }
   }
 
@@ -1776,18 +1877,18 @@ export class GLScene {
     if (k.count < GIFTS) k.count++;
   }
 
-  // The height of the notes' marks this frame (world, before the camera-height scale) at
-  // lane fraction u and world Z, as the marks texture holds it (NOTE_FS), for the presents'
-  // contact. moundH: the marks' full height (uRoad.w).
-  markAt(u, Z, moundH) {
-    const d = this.noteData;
+  // The height of the notes' marks this frame at world X and depth Z (true lengths, eye frame),
+  // as the marks texture holds it (NOTE_FS), for the presents' contact. moundH: their full height.
+  markAt(X, Z, moundH) {
+    const d = this.noteData, E = 1 + 2 * SPREAD;
     let best = 0;
     for (let i = 0; i < this.noteCount; ++i) {
-      const o = 16 * i, u0 = d[o], u1 = d[o + 1], zn = d[o + 2], zf = d[o + 3];
+      const o = 16 * i, zn = d[o + 2], zf = d[o + 3];
       if (Z < zn || Z > zf) continue;
-      const sp = SPREAD * (u1 - u0), a = u0 - sp, b = u1 + sp;
-      if (u <= a || u >= b) continue;
-      const across = 0.5 - 0.5 * Math.cos((2 * Math.PI * (u - a)) / (b - a));
+      const s = (Z - zn) / Math.max(zf - zn, 1e-6), xc = d[o] + (d[o + 13] - d[o]) * s, hw = (d[o + 1] + (d[o + 14] - d[o + 1]) * s) * E;
+      const xl = (X - xc) / Math.max(hw, 1e-6);
+      if (Math.abs(xl) >= 1) continue;
+      const across = 0.5 + 0.5 * Math.cos(Math.PI * xl);
       const tau = (zf - Z) * d[o + 7];
       const h = d[o + 4] * across * envLevel(tau, d[o + 12], d[o + 8], d[o + 9], d[o + 10], d[o + 11]);
       if (h > best) best = h;
@@ -1801,13 +1902,13 @@ export class GLScene {
   // One note's mark: lane fractions u0..u1, world Z from the near end of its release tail
   // to its note-on, height and key tint (0..1), gold (black key), seconds per unit Z along
   // it, its envelope ({ attack, decay, sustain, release }) and the seconds it was held.
-  addNote(u0, u1, zNear, zFar, height, tint, gold, secPerZ, env, held) {
+  addNote(e, height, tint, gold, secPerZ, env, held) {
     if (this.noteCount >= MAX_NOTES) return false;
     const d = this.noteData, o = 16 * this.noteCount++;
-    d[o] = u0; d[o + 1] = u1; d[o + 2] = zNear; d[o + 3] = zFar;
+    d[o] = e[0]; d[o + 1] = e[1]; d[o + 2] = e[2]; d[o + 3] = e[5];
     d[o + 4] = height; d[o + 5] = tint; d[o + 6] = gold; d[o + 7] = secPerZ;
     d[o + 8] = env.attack; d[o + 9] = env.decay; d[o + 10] = env.sustain; d[o + 11] = env.release;
-    d[o + 12] = held; d[o + 13] = 0; d[o + 14] = 0; d[o + 15] = 0;
+    d[o + 12] = held; d[o + 13] = e[3]; d[o + 14] = e[4]; d[o + 15] = 0;
     return true;
   }
 
@@ -1836,7 +1937,6 @@ export class GLScene {
         gl.enable(gl.BLEND);
         gl.blendEquation(gl.MAX);
         gl.useProgram(this.noteProg.p);
-        gl.uniform4f(this.noteProg.u.uDefA, DEF_U0, DEF_U1, v.defZ0, v.defZ1);
         gl.bindVertexArray(this.noteVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.noteBuf);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.noteData, 0, this.noteCount * 16);
@@ -2022,7 +2122,6 @@ export class GLScene {
     gl.uniform4f(u.uRoad, v.roadX0, v.roadW, v.roadOk ? 1 : 0, v.moundH);
     gl.uniform4f(u.uRidgeA, this.ridgePos, this.rowsFilled, v.gridX0, v.gridPerX);
     gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.vH, this.ridgeRows);
-    gl.uniform4f(u.uDefA, DEF_U0, DEF_U1, v.defZ0, v.defZ1);
     gl.uniform4f(u.uMove, v.scroll % SCROLL_PERIOD, 0, 0, 0);
     gl.uniform4f(u.uProbe, 0, 0, 0, 0);
     gl.uniform4f(u.uLook, v.look[0], v.look[1], v.look[2], v.look[3]);
