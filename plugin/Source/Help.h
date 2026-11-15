@@ -28,8 +28,8 @@ inline juce::String helpFor(const juce::String& id) {
                        "like a bell or a piano."},
         {"field", "A steady tilt, a force pushing the particle sideways. It changes the motion more than the levels: "
                   "on the double well it detunes the wells and stops the tunnelling."},
-        {"lean", "Squeeze: scales the landscape, up to twice as narrow (levels spread, brighter) or twice as wide "
-                 "(levels close up, darker). The tone moves at once."},
+        {"lean", "Stretch: scales the landscape. Right makes it up to twice as wide (levels close up, darker), "
+                 "left up to twice as narrow (levels spread, brighter). The tone moves at once."},
         {"leak", "Lets probability escape past the walls into an absorber at the edges, so the note decays "
                  "physically, upper partials first. No effect if the packet never reaches the edges."},
         {"packetPos", "Where the particle starts. On a held note, moving it pushes the wavefunction sideways."},

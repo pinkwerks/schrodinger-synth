@@ -55,7 +55,7 @@ def shape(p, x):
 
 def potential(p, x):
     # engine physics.h potentialAt: the shape plus terms every potential shares
-    squeeze = 2.0 ** p.get("lean", 0.0)  # "Squeeze"
+    squeeze = 2.0 ** -p.get("lean", 0.0)  # "Stretch": +1 twice as wide
     return shape(p, x * squeeze) + p.get("anharmonic", 0.0) * x**4 + p.get("field", 0.0) * x
 
 

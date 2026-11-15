@@ -407,8 +407,8 @@ static void testExtraPhysics() {
         const auto a0 = qs::Engine::analyse(p);
         p.lean = 1.0;
         const auto a1 = qs::Engine::analyse(p);
-        std::printf("  squeeze: harmonic level spacing %.4f -> %.4f at +1 (expect about 2x)\n", a0.eRef, a1.eRef);
-        CHECK(a1.eRef > 1.8 * a0.eRef && a1.eRef < 2.2 * a0.eRef, "squeeze +1 did not double the harmonic level spacing");
+        std::printf("  stretch: harmonic level spacing %.4f -> %.4f at +1 (expect about 0.5x)\n", a0.eRef, a1.eRef);
+        CHECK(a1.eRef > 0.45 * a0.eRef && a1.eRef < 0.55 * a0.eRef, "stretch +1 did not halve the harmonic level spacing");
     }
     {
         auto p = paramsFor(ref::kCases[1]);  // square well, packet above low walls

@@ -46,7 +46,7 @@ inline real shapeAt(const Params& p, real x, real depth, real width, real curvat
 // The potential's shape plus the extra terms every potential shares.
 inline real potentialAt(const Params& p, real x, real depth, real width, real curvature) {
     const real x2 = x * x;
-    const real squeeze = std::exp2(p.lean);  // "Squeeze": 2^lean, 0.5x .. 2x
+    const real squeeze = std::exp2(-p.lean);  // "Stretch": +1 is twice as wide, -1 half as wide
     return shapeAt(p, x * squeeze, depth, width, curvature) + p.anharmonic * x2 * x2 + p.field * x;
 }
 
