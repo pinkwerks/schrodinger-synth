@@ -123,6 +123,9 @@ header, .view, .group, .row, .keys-bar {
 .song-mode { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .song-mode label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .song-mode input { accent-color: var(--accent); margin: 0; }
+.choir { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.choir label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.choir input { accent-color: var(--accent); margin: 0; }
 #transposeReset { min-width: 116px; }
 #presets { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .file { position: relative; overflow: hidden; background: var(--button); border: 1px solid var(--button-border); border-radius: 5px; padding: 5px 10px; cursor: pointer; }

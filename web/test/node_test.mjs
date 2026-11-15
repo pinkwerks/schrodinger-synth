@@ -6,6 +6,9 @@
 //   4. the MIDI parser and the song scheduler on the embedded songs
 //   5. the AudioWorklet processor under stubbed worklet globals, against direct
 //      wasm calls split at the same frames
+//  5c. the choir: songs.js timelines vs songs/voice/*.json, qs::Voice wasm vs native,
+//      the worklet's voice clock (frames land on round(T * sampleRate)), choir off
+//      bit-identical to the engine alone, and the player's frame scheduling
 //   6. the analysis debounce logic with a fake clock
 //   7. speed: microseconds per solver step at N = 512, wasm vs native
 //   8. syntax check of every JS module
@@ -13,7 +16,7 @@
 //   node web/test/node_test.mjs [--no-build]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -459,9 +462,10 @@ console.log('\n-- transposition (note mapping, link keys tk / to)');
   const junk = P.decodeTranspose('#v=1&tk=99&to=x');
   const none = P.decodeTranspose('#v=1&depth=2');
   check(junk.key === 12 && junk.oct === 0 && none.key === 0 && none.oct === 0, 'decodeTranspose clamps junk and defaults to 0');
-  check(!('tk' in backParams) && !('to' in backParams) && packParams(backParams).length === 30, 'tk / to are not engine params (decodeParams drops them; packed params stay 30 doubles)');
+  check(!('tk' in backParams) && !('to' in backParams) && packParams(backParams).length === 31, 'tk / to are not engine params (decodeParams drops them; packed params stay 31 doubles)');
 }
 
+let workletProcessor = null;  // the registered class, for the choir tests in 5c
 // ---------------------------------------------------------------- 5. worklet
 console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
 {
@@ -477,6 +481,7 @@ console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
   globalThis.registerProcessor = (name, cls) => { Processor = cls; };
   await import(pathToFileURL(join(web, 'worklet.js')).href + '?t=' + Date.now());
   check(Processor !== null, 'worklet registers qs-processor');
+  workletProcessor = Processor;
 
   const node = new Processor({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
   for (let i = 0; i < 100 && !node.ready; ++i) await new Promise((r) => setTimeout(r, 10));
@@ -607,6 +612,540 @@ console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
     // a live release after the gate is applied on its own frame, not deferred
     const { pr, heldAfter } = await tap([], { later: [[0, { type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' }], [40, { type: 'noteOff', note: 57, source: 'keys' }]] });
     check(heldAfter[39] === 1 && heldAfter[40] === 0 && pr.gated === null, 'a live release later than the gate applies in its own quantum');
+  }
+}
+
+// ---------------------------------------------------------------- 5c. choir
+console.log('\n-- choir: embedded timelines, qs::Voice wasm vs native, worklet timing, choir off, player');
+{
+  const { VOICE_FIELDS, VOWELS, decodeVoice } = await import('../voice.js');
+  const { VOICE_PALETTE, VOICE_TICK } = await import(pathToFileURL(join(web, 'songs.js')).href);
+  check(qs.x.qs_voice_fields() === VOICE_FIELDS && qs.x.qs_voice_capacity() === 4096 && VOWELS.length === 5,
+    `voice frames have ${qs.x.qs_voice_fields()} fields, queue ${qs.x.qs_voice_capacity()}, ${VOWELS.length} vowels`);
+
+  // ---- songs.js carries every timeline exactly (times to the bit, fields as float32)
+  for (const s of SONGS) {
+    const name = s.file.slice(6).replace(/\.mid$/i, '');
+    const path = join(web, 'songs/voice', `${name}.json`);
+    if (!existsSync(path)) { check(s.voice === null, `${s.title}: no timeline file, none embedded`); continue; }
+    const j = JSON.parse(readFileSync(path, 'utf8'));
+    const v = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK);
+    const ok = v && v.times.length === j.frames.length &&
+      j.frames.every((fr, k) => v.times[k] === fr[0] && fr.slice(1).every((x, m) => v.frames[k * VOICE_FIELDS + m] === Math.fround(x)));
+    check(ok, `${s.title}: embedded choir timeline equals songs/voice/${name}.json (${j.frames.length} frames, ${j.language})`);
+  }
+  const manifest = JSON.parse(readFileSync(join(web, 'songs/songs.json'), 'utf8'));
+  check(Object.keys(manifest).every((f) => SONGS.find((s) => s.file === `songs/${f}`)?.voice), 'every song in songs.json has a timeline embedded');
+
+  const holy = SONGS.find((s) => s.file === 'songs/o_holy_night.mid');
+  const tl = decodeVoice(holy.voice, VOICE_PALETTE, VOICE_TICK);
+  const frameOf = (k) => tl.frames.subarray(k * VOICE_FIELDS, (k + 1) * VOICE_FIELDS);
+
+  // ---- wasm vs native: the same engine and voice, the same frames, through the same C API
+  {
+    const p = applyPreset(DEFAULTS, 1);  // square well: a bright source
+    // long enough for the first frames with aspiration and with frication
+    const firstWith = (m) => { for (let k = 0; k < tl.times.length; ++k) if (tl.frames[k * VOICE_FIELDS + m] > 0) return tl.times[k]; return 0; };
+    const SEC = Math.max(3, Math.ceil(Math.max(firstWith(9), firstWith(10)) + 0.5));
+    const VFR = SEC * SR, VOFF = Math.round((SEC - 0.5) * SR);
+    const sched = [];
+    for (let k = 0; k < tl.times.length && tl.times[k] < SEC; ++k) sched.push([Math.round(tl.times[k] * SR), frameOf(k)]);
+    const noisy = sched.some(([, f]) => f[9] > 0) && sched.some(([, f]) => f[10] > 0);
+    const rec = new Float64Array(sched.length * 14);
+    sched.forEach(([at, f], i) => { rec[i * 14] = at; for (let m = 0; m < 13; ++m) rec[i * 14 + 1 + m] = f[m]; });
+    const schedPath = join(buildDir, 'voice_sched.f64');
+    writeFileSync(schedPath, rec);
+    const packed = packParams(p);
+    const eRefV = qs.analyse(packed).eRef;
+    const render = (voiced) => {
+      const eng = qs.createEngine(512);
+      eng.prepare(SR, BLOCK);
+      if (voiced) { eng.voiceEnable(true); for (const [at, f] of sched) eng.voiceSchedule(at, f); }
+      const l = new Float32Array(VFR), r = new Float32Array(VFR);
+      let on = false;
+      for (let pos = 0; pos < VFR;) {
+        eng.setParams(packed);
+        eng.setReferenceEnergy(eRefV);
+        if (!on) { eng.noteOn(FREQ, VEL); on = true; }
+        const end = Math.min(VFR, pos + BLOCK);
+        if (VOFF > pos && VOFF < end) {
+          eng.process(l, r, VOFF - pos, pos);
+          eng.noteOff();
+          eng.process(l, r, end - VOFF, VOFF);
+        } else {
+          if (VOFF === pos) eng.noteOff();
+          eng.process(l, r, end - pos, pos);
+        }
+        pos = end;
+      }
+      eng.destroy();
+      return { l, r };
+    };
+    const t0 = process.hrtime.bigint();
+    const w = render(true);
+    const tWet = Number(process.hrtime.bigint() - t0) / 1e9;
+    const t1 = process.hrtime.bigint();
+    const d = render(false);
+    const tDry = Number(process.hrtime.bigint() - t1) / 1e9;
+    const out = join(buildDir, 'native_voice.f32');
+    execFileSync(harness, ['voice', out, SR, BLOCK, FREQ, VEL, VFR, VOFF, schedPath, ...argsOf(p)].map(String));
+    const nat = new Float32Array(readFileSync(out).buffer.slice(0));
+    let maxDiff = 0, peak = 0, wet2 = 0, dry2 = 0, changed = 0;
+    for (let k = 0; k < VFR; ++k) {
+      maxDiff = Math.max(maxDiff, Math.abs(w.l[k] - nat[2 * k]), Math.abs(w.r[k] - nat[2 * k + 1]));
+      peak = Math.max(peak, Math.abs(nat[2 * k]));
+      wet2 += w.l[k] * w.l[k];
+      dry2 += d.l[k] * d.l[k];
+      if (w.l[k] !== d.l[k]) changed++;
+    }
+    console.log(`square well + O Holy Night's first ${sched.length} frames (${SEC} s): max|wasm-native| ${maxDiff.toExponential(3)} (peak ${peak.toFixed(3)}), ` +
+      `wet/dry rms ${Math.sqrt(wet2 / dry2).toFixed(3)}, voice cost ${(100 * (tWet - tDry) / SEC).toFixed(2)}% of real time in wasm`);
+    check(noisy, `the frames include aspiration and frication (the noise path)`);
+    check(maxDiff < 1e-3 && changed > VFR / 2, `wasm voice matches native within 1e-3 (${maxDiff.toExponential(2)}) and shapes the sound (${changed} of ${VFR} samples changed)`);
+  }
+
+  // ---- the worklet: frames land on round(T * sampleRate) of currentFrame, the choir
+  // turned on at a non-zero quantum with frames posted while it was off, turned off
+  // (bit-identical to the engine alone), and on again (a fresh voice, realigned)
+  const VP = workletProcessor;  // worklet.js loads once per process (Node takes it as CommonJS)
+  const p = applyPreset(DEFAULTS, 1);
+  const packed = packParams(p);
+  const eRefW = qs.analyse(packed).eRef;
+  const Q = 128, QUANTA = 480;
+  const make = async () => {
+    globalThis.currentFrame = 0;
+    const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+    for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+    pr.port.onmessage({ data: { type: 'params', values: packed } });
+    pr.port.onmessage({ data: { type: 'eRef', value: eRefW } });
+    pr.port.onmessage({ data: { type: 'noteOn', note: 57, velocity: 0.8, time: 300 / SR, source: 'song' } });
+    return pr;
+  };
+  const run = (pr, msgs) => {
+    const L = new Float32Array(QUANTA * Q), R = new Float32Array(QUANTA * Q);
+    const l = new Float32Array(Q), r = new Float32Array(Q);
+    for (let q = 0; q < QUANTA; ++q) {
+      globalThis.currentFrame = q * Q;
+      for (const m of msgs[q] || []) pr.port.onmessage({ data: m });
+      pr.process([], [[l, r]]);
+      L.set(l, q * Q);
+      R.set(r, q * Q);
+    }
+    return { L, R };
+  };
+  const vowel = (i) => qs.vowel(i);
+  const withVoiced = (f, v) => { const g = Float32Array.from(f); g[8] = v; return g; };
+  const X = 20077;                                  // inside quantum 156, while the choir is on
+  const A = withVoiced(vowel(2), 1), B = withVoiced(vowel(2), 0);  // 'ee' sung, then silent, one sample apart
+  const C = vowel(4), G = vowel(1);                 // 'oo', 'eh'
+  const FE = 400 * Q + 1000;
+  const frames = (list) => ({ type: 'voiceFrames', times: Float64Array.from(list.map(([f]) => f / SR)), frames: Float32Array.from(list.flatMap(([, v]) => Array.from(v))) });
+  const msgs = {
+    0: [frames([[X - 1, A], [X, B]])],             // the live vowel is 'ah' by default
+    37: [{ type: 'choir', on: true }],
+    200: [frames([[X + 8000, C]])],
+    300: [{ type: 'choir', on: false }],
+    350: [frames([[FE, C], [FE + 3000, G]])],      // posted while off
+    400: [{ type: 'choir', on: true }],
+  };
+  const W = await make();
+  const wet = run(W, msgs);
+  const offMsgs = Object.fromEntries(Object.entries(msgs).map(([q, ms]) => [q, ms.filter((m) => m.type !== 'choir')]));
+  const D1 = await make();
+  const dryMsgs = run(D1, offMsgs);  // every voice message, but the choir never on
+
+  // reference: direct calls; the voice runs as "sessions" [startQ, endQ], each a fresh
+  // voice set to `now` with its frames scheduled at (frame - startQ * Q)
+  const reference = (sessions) => {
+    const x = qs.x;
+    const eng = qs.createEngine(512);
+    eng.prepare(SR, Q);
+    const L = new Float32Array(QUANTA * Q), R = new Float32Array(QUANTA * Q);
+    const hl = qs.f32(eng.lPtr, Q), hr = qs.f32(eng.rPtr, Q);
+    const dl = new Float32Array(Q), dr = new Float32Array(Q);
+    let on = false;
+    for (let q = 0; q < QUANTA; ++q) {
+      const start = q * Q;
+      eng.setParams(packed);
+      eng.setReferenceEnergy(eRefW);
+      if (!on && start + Q > 300) {
+        x.qs_process(eng.h, eng.lPtr, eng.rPtr, 300 - start);
+        eng.noteOn(220, 0.8);
+        x.qs_process(eng.h, eng.lPtr + 4 * (300 - start), eng.rPtr + 4 * (300 - start), start + Q - 300);
+        on = true;
+      } else x.qs_process(eng.h, eng.lPtr, eng.rPtr, Q);
+      const s = sessions.find((ss) => q >= ss.startQ && (ss.endQ === null || q <= ss.endQ));
+      if (s) {
+        if (q === s.startQ) {
+          eng.voiceReset(SR);
+          eng.voiceEnable(true);
+          eng.voiceSetNow(s.now);
+        }
+        for (const [f, v, atQ] of s.frames) if (atQ === q || (q === s.startQ && atQ < q)) eng.voiceSchedule(f - s.startQ * Q, v);
+        const fade = q === s.startQ ? 1 : q === s.endQ ? -1 : 0;
+        dl.set(hl); dr.set(hr);
+        x.qs_voice_process(eng.h, eng.lPtr, eng.rPtr, Q);
+        if (fade !== 0) {
+          for (let i = 0; i < Q; ++i) {
+            const g = fade > 0 ? (i + 1) / Q : 1 - (i + 1) / Q;
+            hl[i] = dl[i] + (hl[i] - dl[i]) * g;
+            hr[i] = dr[i] + (hr[i] - dr[i]) * g;
+          }
+        }
+        if (q === s.endQ) eng.voiceEnable(false);
+      }
+      L.set(hl, start);
+      R.set(hr, start);
+    }
+    eng.destroy();
+    return { L, R };
+  };
+  const sessions = (shift = 0, withB = true) => [
+    { startQ: 37, endQ: 300, now: vowel(0), frames: [[X - 1, A, 0], ...(withB ? [[X + shift, B, 0]] : []), [X + 8000, C, 200]] },
+    { startQ: 400, endQ: null, now: C, frames: [[FE, C, 350], [FE + 3000, G, 350]] },
+  ];
+  const ref = reference(sessions());
+  const refShift = reference(sessions(1));
+  const refNoB = reference(sessions(0, false));
+  const dry = reference([]);
+  const maxAbs = (a, b, from = 0, to = a.L.length) => { let m = 0; for (let i = from; i < to; ++i) m = Math.max(m, Math.abs(a.L[i] - b.L[i]), Math.abs(a.R[i] - b.R[i])); return m; };
+  const firstDiff = (a, b) => { for (let i = 0; i < a.L.length; ++i) if (a.L[i] !== b.L[i] || a.R[i] !== b.R[i]) return i; return -1; };
+  check(maxAbs(wet, ref) === 0, `worklet choir is bit-identical to direct calls with frames at round(T * sampleRate) - (frame the choir came on) (max diff ${maxAbs(wet, ref)})`);
+  check(firstDiff(wet, refShift) >= 0 && firstDiff(wet, refNoB) === X,
+    `a frame scheduled for T = ${X}/48000 s takes effect on sample ${firstDiff(wet, refNoB)} (expected ${X}); one sample later is not identical (first diff ${firstDiff(wet, refShift)})`);
+  check(maxAbs(dryMsgs, dry) === 0, `choir off: voice messages change nothing, the output is the engine's alone, bit for bit (max diff ${maxAbs(dryMsgs, dry)})`);
+  const offFrom = 301 * Q, offTo = 400 * Q;
+  check(maxAbs(wet, dry, 0, 37 * Q) === 0 && maxAbs(wet, dry, offFrom, offTo) === 0 && maxAbs(wet, dry, 38 * Q, 300 * Q) > 0.01,
+    `before the choir comes on and after it goes off (one-quantum fades), bit-identical to the engine alone; shaped in between (max diff ${maxAbs(wet, dry, 38 * Q, 300 * Q).toFixed(3)})`);
+  check(W.voiceBase === 400 * Q && W.x.qs_voice_now(W.h) === W.voiceDone && W.voiceBase + W.voiceDone === QUANTA * Q && W.vCount === 0 && W.voiceDropped === 0,
+    `on again: a fresh voice whose clock 0 is frame ${W.voiceBase}, now ${W.x.qs_voice_now(W.h)} samples in, the frames posted while off replayed on time`);
+
+  // live vowel: a change with nothing scheduled glides there over 20 ms; a song's
+  // frames ahead keep it waiting until voiceClear
+  {
+    const pr = await make();
+    run(pr, { 0: [{ type: 'choir', on: true }], 10: [{ type: 'voiceVowel', index: 2 }] });
+    const ee = vowel(2);
+    check(pr.vCount === 0 && pr.anchorF.every((v, k) => v === ee[k]), 'with nothing scheduled, a new live vowel becomes the shape');
+    // two changes with no render between (audio paused): the second wins
+    pr.port.onmessage({ data: { type: 'voiceVowel', index: 1 } });
+    pr.port.onmessage({ data: { type: 'voiceVowel', index: 4 } });
+    for (let q = 0; q < 20; ++q) { globalThis.currentFrame = (QUANTA + q) * Q; pr.process([], [[new Float32Array(Q), new Float32Array(Q)]]); }
+    const oo = vowel(4);
+    check(pr.vCount === 0 && pr.anchorF.every((v, k) => v === oo[k]), 'two vowel changes before the first glide is rendered: the voice ends on the second');
+    let qq = QUANTA + 20;
+    const step = (count) => { for (let q = 0; q < count; ++q, ++qq) { globalThis.currentFrame = qq * Q; pr.process([], [[new Float32Array(Q), new Float32Array(Q)]]); } };
+    const at = qq * Q;
+    pr.port.onmessage({ data: frames([[at + 9000, C]]) });
+    pr.port.onmessage({ data: { type: 'voiceVowel', index: 3 } });
+    check(pr.vCount === 1 && pr.vT[pr.vHead] === at + 9000, 'with a song frame ahead, a new live vowel waits');
+    step(80);  // the song's frame is reached and none is pending: a rest between two lyric frames
+    pr.port.onmessage({ data: { type: 'voiceVowel', index: 3 } });
+    check(pr.vCount === 0 && C.every((v, k) => pr.anchorF[k] === v) && pr.songAhead,
+      'a song frame reached with nothing pending yet: a new live vowel still waits for voiceClear');
+    pr.port.onmessage({ data: { type: 'voiceClear' } });
+    const oh = vowel(3);
+    const muted = Float32Array.from(C); muted[8] = muted[9] = muted[10] = 0;
+    const last = (pr.vHead + pr.vCount - 1) % 4096;
+    check(pr.vCount === 2 && pr.vT[last] === qq * Q + Math.round(0.02 * SR) && muted.every((v, k) => pr.vF[last * 13 + k] === v) && pr.livePending,
+      "voiceClear during a song drops the frames ahead and mutes the song's shape in 20 ms (voicing and noise off, formants kept)");
+    step(40);
+    check(pr.livePending && pr.vCount === 0 && muted.every((v, k) => pr.anchorF[k] === v),
+      'while the engine still sounds (a note is held), the voice stays muted');
+    pr.port.onmessage({ data: { type: 'allNotesOff' } });
+    let idleAt = -1;
+    for (let q = 0; q < 200 && idleAt < 0; ++q) { step(1); if (pr.x.qs_active(pr.h) === 0) idleAt = q; }
+    const pendingAtIdle = pr.livePending;
+    step(10);  // the quanta after the glide: the voice's own queue follows the copy
+    const shape = pr.anchorF;
+    check(idleAt > 0 && !pendingAtIdle && pr.voiceSync === false && pr.vCount === 0 && pr.x.qs_voice_pending(pr.h) === 0 && oh.every((v, k) => shape[k] === v),
+      `once the release is over (${(idleAt * Q / SR).toFixed(3)} s after allNotesOff) it glides to the live vowel: 10 quanta later nothing is pending and it holds 'oh'`);
+  }
+
+  // ---- the player posts the timeline with the notes: same t0, same pass offsets
+  {
+    for (const name of ['o_holy_night', 'jingle_bells']) {
+      const s = SONGS.find((x) => x.file === `songs/${name}.mid`);
+      const song = parseMidi(base64ToBytes(s.b64));
+      song.voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK);
+      let t = 10, timerFn = null;
+      const posted = [];
+      const pl = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+      pl.start(song, { loop: true, startDelay: 0.1 });
+      const t0 = 10.1, pass = pl.passLength();
+      const n = song.voice.times.length;
+      let late = 0, early = 0, missed = 0, maxLead = 0, holds = true, count = 0;
+      const due = (k) => t0 + Math.floor(k / n) * pass + song.voice.times[k % n];  // frame k of the posted sequence
+      let seen = 0;
+      for (let first = true; first || t < t0 + 2 * pass + 1 && timerFn; first = false) {
+        if (!first) { t += 0.025; timerFn(); }  // the first round reads what start() posted
+        const fresh = posted.slice(seen);
+        seen = posted.length;
+        for (const m of fresh) {
+          if (m.type !== 'voiceFrames') continue;
+          // a pass's first batch holds from the pass's start; no other batch does
+          const passStart = count % n === 0;
+          holds &&= passStart ? m.hold === true && m.start === t0 + Math.floor(count / n) * pass : m.hold === undefined;
+          for (const v of m.times) {
+            if (v < t - 1e-9) late++;
+            // frame k > 0 of a pass goes out once frame k - 1 is within the lookahead; frame 0 once it is
+            const k = count % n, by = k === 0 ? due(count) : due(count - 1);
+            const flushed = k > 0 && song.voice.times[k - 1] > song.duration;  // after the last note: flushed before the pass moves on
+            if (by - t > 0.3 + (flushed ? pl.loopGap : 0) + 1e-9) early++;
+            if (k > 0 && by < t - 1e-9) missed++;  // frame k - 1 was reached before frame k arrived: it would hold, then step
+            maxLead = Math.max(maxLead, v - t);
+            count++;
+          }
+        }
+      }
+      pl.stop();
+      const vt = [];
+      let shapes = true;
+      for (const m of posted) if (m.type === 'voiceFrames') { vt.push(...m.times); shapes &&= m.times instanceof Float64Array && m.frames.length === 13 * m.times.length; }
+      const exact = (k0, off) => song.voice.times.every((tt, k) => vt[k0 + k] === off + tt);
+      const sameFrames = posted.filter((m) => m.type === 'voiceFrames').flatMap((m) => Array.from(m.frames)).slice(0, 13 * n).every((v, i) => v === song.voice.frames[i]);
+      check(shapes && posted[0].type === 'voiceClear' && vt.length > 2 * n && exact(0, t0) && exact(n, t0 + pass) && sameFrames && vt.every((v, i) => i === 0 || v >= vt[i - 1]),
+        `${s.title}: choir frames posted at t0 + t and t0 + ${pass.toFixed(3)} s + t on the loop pass, in order (${vt.length} frames, the last at ${(song.voice.times[n - 1] - song.duration).toFixed(3)} s from the song's end)`);
+      check(late === 0 && early === 0 && missed === 0 && holds,
+        `${s.title}: each choir frame is posted once the frame before it is within the lookahead, so before that one is reached (max lead ${maxLead.toFixed(3)} s); a pass's first batch is marked hold with the pass's start`);
+      check(posted.slice(-3).map((m) => m.type).join(',') === 'voiceClear,cancel,allNotesOff', 'Stop posts voiceClear, then cancel and allNotesOff');
+    }
+    // once: the song's end returns the choir to the live vowel; a song without a timeline posts none
+    const song = parseMidi(base64ToBytes(SONGS[0].b64));
+    let t = 10, timerFn = null;
+    const posted = [];
+    const pl = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+    pl.start(song, { loop: false });
+    while (timerFn && t < 10 + song.duration + 1) { t += 0.025; timerFn(); }
+    const types = posted.map((m) => m.type);
+    check(types[0] === 'voiceClear' && !types.includes('voiceFrames') && types.slice(-2).join(',') === 'allNotesOff,voiceClear',
+      'a song without a timeline posts no frames; the end of a song posts voiceClear after its allNotesOff');
+  }
+
+  // ---- the player and the worklet on one clock (a tick every 25 ms, now = currentFrame / SR)
+  {
+    const songOf = (name) => {
+      const s = SONGS.find((x) => x.file === `songs/${name}.mid`);
+      const song = parseMidi(base64ToBytes(s.b64));
+      song.voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK);
+      return song;
+    };
+    // a song cut to [from, to): the notes starting in it, the frames in it (the one in
+    // force at `from` moved to 0), times shifted to start at 0
+    const cut = (song, from, to) => {
+      const on = new Set();
+      const events = [];
+      for (const e of song.events) {
+        if (e.time < from || e.time >= to) continue;
+        if (e.type === 'noteOn') on.add(e.note);
+        else if (!on.has(e.note)) continue;
+        events.push({ ...e, time: e.time - from });
+      }
+      const vt = song.voice.times, idx = [];
+      for (let k = 0; k < vt.length; ++k) if (vt[k] < to && (vt[k] >= from || k + 1 < vt.length && vt[k + 1] > from)) idx.push(k);
+      const times = Float64Array.from(idx.map((k) => Math.max(0, vt[k] - from)));
+      const frames = new Float32Array(idx.length * 13);
+      idx.forEach((k, i) => frames.set(song.voice.frames.subarray(k * 13, k * 13 + 13), i * 13));
+      return { ...song, events, duration: to - from, voice: { times, frames } };
+    };
+    const defaultsPacked = packParams(DEFAULTS);  // the page's defaults: Harmonic, gain 0.5, release 0.25 s
+    const eRefD = qs.analyse(defaultsPacked).eRef;
+    const live = async ({ values = defaultsPacked, notes = true, choir = true } = {}) => {
+      globalThis.currentFrame = 0;
+      const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+      for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+      const to = (m) => pr.port.onmessage({ data: m });
+      to({ type: 'params', values });
+      to({ type: 'eRef', value: eRefD });
+      if (choir) to({ type: 'choir', on: true });
+      let q = 0, timerFn = null, nextTick = 0;
+      // notes: false keeps the engine idle (only the choir's messages reach the worklet)
+      const pl = new SongPlayer({ now: () => (q * Q) / SR, post: (m) => { if (notes || m.type.startsWith('voice')) to(m); },
+        setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      const out = [];  // [from, buf] recordings
+      const run = (seconds, each) => {
+        const end = q + Math.ceil((seconds * SR) / Q);
+        for (; q < end; ++q) {
+          const t = (q * Q) / SR;
+          if (t >= nextTick) { nextTick += 0.025; if (timerFn) timerFn(); }
+          globalThis.currentFrame = q * Q;
+          pr.process([], [[l, r]]);
+          for (const [a, buf] of out) for (let i = 0; i < Q; ++i) { const j = q * Q + i - a; if (j >= 0 && j < buf.length) buf[j] = l[i]; }
+          if (each) each(q * Q);
+        }
+      };
+      const record = (a, b) => { const buf = new Float32Array(Math.round(b * SR) - Math.round(a * SR)); out.push([Math.round(a * SR), buf]); return buf; };
+      return { pr, pl, to, run, record, now: () => (q * Q) / SR };
+    };
+    const dB = (buf, a = 0, b = buf.length) => { let e = 0; for (let i = a; i < b; ++i) e += buf[i] * buf[i]; return 10 * Math.log10(e / Math.max(1, b - a) + 1e-60); };
+    const maxAbsOf = (buf, a = 0, b = buf.length) => { let m = 0; for (let i = a; i < b; ++i) m = Math.max(m, Math.abs(buf[i])); return m; };
+
+    // A long gap between two frames glides across it, as the timeline and python/choir.py
+    // do: O Holy Night's "th" after "birth" (14.58 s, frication 0.35) fades out linearly
+    // until the next syllable at 18.41 s. A vowel picked during the gap waits for the song.
+    {
+      const song = songOf('o_holy_night');
+      const L = await live({ notes: false });
+      L.pl.start(song, { loop: false, startDelay: 0.1 });
+      const t0 = 0.1;
+      const fk = Array.from(song.voice.times, (t) => Math.round((t0 + t) * SR));
+      const expect = (frame, m) => {  // linear interpolation of the JSON between the frames' samples
+        let k = 0;
+        while (k + 1 < fk.length && fk[k + 1] <= frame) k++;
+        const a = song.voice.frames[k * 13 + m], b = song.voice.frames[Math.min(k + 1, fk.length - 1) * 13 + m];
+        return k + 1 < fk.length ? a + (b - a) * (frame - fk[k]) / (fk[k + 1] - fk[k]) : a;
+      };
+      L.run(t0 + 14.5);
+      const shape = new Float32Array(13);
+      let worst = 0, fricAt18 = -1;
+      L.run(4, (start) => {
+        if (start >= Math.round((t0 + 16) * SR) && start < Math.round((t0 + 16) * SR) + Q) L.to({ type: 'voiceVowel', index: 2 });
+        L.pr.shapeAt(start, shape);
+        for (const m of [0, 1, 2, 8, 9, 10]) worst = Math.max(worst, Math.abs(shape[m] - expect(start, m)) / (m < 4 ? 1000 : 1));
+        if (fricAt18 < 0 && start >= Math.round((t0 + 18) * SR)) fricAt18 = shape[10];
+      });
+      check(worst < 1e-4 && Math.abs(fricAt18 - expect(Math.round((t0 + 18) * SR), 10)) < 1e-3 && Math.abs(fricAt18 - 0.037) < 2e-3,
+        `O Holy Night 14.5 to 18.5 s, a Vowel change at 16 s included: the choir's shape is the timeline's linear interpolation (frication ${fricAt18.toFixed(4)} at 18.0 s, worst error ${worst.toExponential(2)} of a frame field, formants in kHz)`);
+    }
+
+    // The start of a pass: in silence before the first note there is no hiss. Stille Nacht
+    // and Shchedryk open on a fricative at t = 0; Play has a 0.1 s start delay, Play all 1.5 s.
+    for (const name of ['stille_nacht', 'shchedryk']) {
+      for (const startDelay of [0.1, 1.5]) {
+        const song = cut(songOf(name), 0, 1);
+        const L = await live();
+        L.pl.start(song, { loop: false, startDelay });
+        const t0 = startDelay;
+        const buf = L.record(0, t0 + 0.05);
+        L.run(t0 + 0.05);
+        const lead = Math.round((t0 - 0.005) * SR);
+        check(maxAbsOf(buf, 0, lead) === 0 && dB(buf, Math.round(t0 * SR)) > -40,
+          `${name}, start delay ${startDelay} s: exact silence until 5 ms before the first note (peak ${maxAbsOf(buf, 0, lead).toExponential(2)}), then the consonant (${dB(buf, Math.round(t0 * SR)).toFixed(1)} dBFS)`);
+      }
+    }
+    // Play as the first gesture: the song's first frames reach the worklet before qs.wasm
+    // has compiled, and the pass still holds
+    {
+      const song = cut(songOf('stille_nacht'), 0, 1);
+      globalThis.currentFrame = 0;
+      const pr = new VP({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+      const to = (m) => pr.port.onmessage({ data: m });
+      const pl = new SongPlayer({ now: () => 0, post: (m) => { if (m.type.startsWith('voice')) to(m); }, setTimer: () => 1, clearTimer: () => {} });
+      pl.start(song, { loop: false, startDelay: 0.1 });
+      const early = !pr.ready;
+      for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+      to({ type: 'params', values: defaultsPacked });
+      to({ type: 'choir', on: true });
+      const l = new Float32Array(Q), r = new Float32Array(Q);
+      let peak = 0;
+      for (let q = 0; q * Q < Math.round(0.095 * SR) - Q; ++q) { globalThis.currentFrame = q * Q; pr.process([], [[l, r]]); for (const v of l) peak = Math.max(peak, Math.abs(v)); }
+      check(early && peak === 0, `frames posted before the worklet is ready: still silent until 5 ms before the first note (peak ${peak})`);
+    }
+    // The loop gap: the shape of the pass's end holds until the next pass, instead of
+    // gliding towards the next pass's "St" across the gap (Stille Nacht cut to 1.7 s, so
+    // the pass ends on a vowel; no notes, so all of the output is the voice's noise)
+    {
+      const song = cut(songOf('stille_nacht'), 0, 1.7);
+      const L = await live({ notes: false });
+      L.pl.start(song, { loop: true, startDelay: 0.1 });
+      const next = 0.1 + song.duration + L.pl.loopGap;
+      const buf = L.record(0.1 + 1.3, next + 0.05);
+      L.run(next + 0.05);
+      const lead = Math.round((next - 0.005) * SR) - Math.round(1.4 * SR);
+      check(maxAbsOf(buf, 0, lead) === 0 && dB(buf, lead + 240) > -40,
+        `Loop song: no noise in the loop gap until 5 ms before the next pass (peak ${maxAbsOf(buf, 0, lead).toExponential(2)}), then its "St" (${dB(buf, lead + 240).toFixed(1)} dBFS)`);
+    }
+    // A pass that starts on a vowel 30 ms after its first note (O Holy Night): that
+    // frame holds from the note, as python/choir.py holds its first key
+    {
+      const song = cut(songOf('o_holy_night'), 0, 1);
+      const L = await live({ notes: false });
+      L.pl.start(song, { loop: false, startDelay: 0.1 });
+      const shape = new Float32Array(13);
+      let ok = true;
+      L.run(0.2, (start) => { if (start >= Math.round(0.1 * SR) && start < Math.round(0.13 * SR)) { L.pr.shapeAt(start, shape); ok &&= shape.every((v, m) => v === song.voice.frames[m]); } });
+      check(ok, "O Holy Night: the first frame (at 0.03 s) is the shape from the first note on");
+    }
+
+    // The end of a song and Stop: the release tail decays in the song's shape (muted over
+    // 20 ms) instead of swelling into the live vowel; the live vowel returns once the
+    // engine is idle, or at once with a key pressed in the tail.
+    for (const [name, stopAt] of [['hark_the_herald', null], ['o_little_town', null], ['o_holy_night', null], ['hark_the_herald', 1.0]]) {
+      const full = songOf(name);
+      const song = cut(full, full.duration - 2, full.duration);
+      const L = await live();
+      L.pl.start(song, { loop: false, startDelay: 0.1 });
+      const end = 0.1 + (stopAt ?? song.duration);
+      const buf = L.record(end - 0.2, end + 0.15);
+      if (stopAt !== null) { L.run(end); L.pl.stop(); }
+      L.run(end + 0.15 - L.now());
+      const before = dB(buf, 0, Math.round(0.2 * SR)), after = dB(buf, Math.round(0.25 * SR), Math.round(0.35 * SR));
+      check(after < before - 10, `${name}, ${stopAt === null ? 'its end' : `Stop at ${stopAt} s`}: the release tail decays (${before.toFixed(1)} dBFS in the last 200 ms, ${after.toFixed(1)} dBFS 50 to 150 ms after)`);
+      if (stopAt !== null) continue;
+      L.run(0.5);
+      const liveF = L.pr.liveF;
+      check(!L.pr.livePending && L.pr.vCount === 0 && liveF.every((v, k) => L.pr.anchorF[k] === v),
+        `${name}: once the engine is idle the choir is back on the live vowel`);
+    }
+    {
+      const full = songOf('hark_the_herald');
+      const song = cut(full, full.duration - 2, full.duration);
+      const L = await live();
+      L.pl.start(song, { loop: false, startDelay: 0.1 });
+      L.run(0.1 + song.duration + 0.06);
+      const pending = L.pr.livePending;
+      L.to({ type: 'noteOn', note: 60, velocity: 0.8, source: 'keys' });
+      L.run(0.05);
+      const last = (L.pr.vHead + L.pr.vCount - 1) % 4096;
+      check(pending && !L.pr.livePending && L.pr.liveF.every((v, k) => (L.pr.vCount > 0 ? L.pr.vF[last * 13 + k] : L.pr.anchorF[k]) === v),
+        'a key pressed during the muted release tail sings the live vowel at once');
+    }
+
+    // Gain scales the consonant noise with the vowels: at Gain 0 the choir is silent too
+    {
+      const song = cut(songOf('o_holy_night'), 0, 12);
+      const noisy = Array.from({ length: song.voice.times.length }, (_, k) => song.voice.frames[k * 13 + 9] + song.voice.frames[k * 13 + 10]).filter((v) => v > 0).length;
+      const level = async (gain, notes) => {
+        const L = await live({ values: packParams({ ...DEFAULTS, gain }), notes });
+        L.pl.start(song, { loop: false, startDelay: 0.1 });
+        const buf = L.record(0, 12);
+        L.run(12);
+        return buf;
+      };
+      const g0 = await level(0, true);
+      const n5 = await level(0.5, false), n25 = await level(0.25, false), n8 = await level(0.8, false);
+      const ratio = Math.pow(10, (dB(n25) - dB(n5)) / 20);
+      check(noisy > 10 && maxAbsOf(g0) === 0 && Math.abs(ratio - 0.5) < 0.05 && maxAbsOf(n8) === maxAbsOf(n5) && dB(n5) > -60,
+        `Gain 0: the choir is silent through ${noisy} noisy frames (peak ${maxAbsOf(g0)}); the noise alone at Gain 0.25 is ${ratio.toFixed(3)} of Gain 0.5, and Gain 0.8 leaves it as at 0.5 (${dB(n5).toFixed(1)} dBFS)`);
+    }
+
+    // Idle after a note: the voice is rebuilt once its output has been exactly zero for
+    // 1 s (subnormal filter state otherwise triples its CPU), inaudibly and on the same clock
+    {
+      const L = await live();
+      const ms = (seconds) => { const best = []; for (let i = 0; i < 4; ++i) { const a = process.hrtime.bigint(); L.run(seconds / 4); best.push(Number(process.hrtime.bigint() - a) / 1e6 / (seconds / 4)); } return Math.min(...best); };
+      L.run(1);
+      const fresh = ms(1);
+      L.to({ type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' });
+      L.run(1);
+      L.to({ type: 'noteOff', note: 57, source: 'keys' });
+      const tail = L.record(L.now(), L.now() + 5);
+      let restedAt = -1, clockOk = true;
+      L.run(4, (start) => {
+        if (restedAt < 0 && L.pr.voiceRested) restedAt = start;
+        clockOk &&= L.pr.voiceBase + L.pr.voiceDone === start + Q && L.pr.x.qs_voice_now(L.pr.h) === L.pr.voiceDone;
+      });
+      const idle = ms(1);
+      const from = restedAt - Math.round(2 * SR);  // tail starts 2 s in (1 s fresh, 1 s note)
+      check(restedAt > 0 && clockOk && maxAbsOf(tail, Math.max(0, from - SR)) === 0 && L.pr.choirOn && L.pr.voiceLive,
+        `idle after a note: the voice is rebuilt ${(restedAt / SR - 3).toFixed(2)} s after the note-off, its clock continuous, the output exactly zero around it`);
+      check(idle < 2 * fresh, `idle choir CPU after a note: ${idle.toFixed(1)} ms per second of audio, a fresh voice ${fresh.toFixed(1)} ms/s`);
+      L.to({ type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' });
+      const again = L.record(L.now(), L.now() + 0.2);
+      L.run(0.2);
+      check(!L.pr.voiceRested && maxAbsOf(again) > 0.05, `after the rebuild a note sings again (peak ${maxAbsOf(again).toFixed(3)})`);
+    }
   }
 }
 

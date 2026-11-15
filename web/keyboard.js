@@ -124,6 +124,7 @@ export class PianoKeyboard {
 
 // A W S E D F T G Y H U J K = C .. C (by physical key position), Z / X = octave down / up.
 const CODES = ['KeyA', 'KeyW', 'KeyS', 'KeyE', 'KeyD', 'KeyF', 'KeyT', 'KeyG', 'KeyY', 'KeyH', 'KeyU', 'KeyJ', 'KeyK'];
+const PLAY_CODES = new Set([...CODES, 'KeyZ', 'KeyX']);
 
 export class ComputerKeyboard {
   constructor({ noteOn, noteOff, onOctave, base = 60 }) {
@@ -137,13 +138,18 @@ export class ComputerKeyboard {
     window.addEventListener('blur', () => this.releaseAll());
   }
 
+  // A focused select keeps only the keys that do not play: a select can hold focus
+  // without a change event (a click on its label, Escape out of its list), and a played
+  // key would otherwise pick an option by type-ahead.
   static typingInto(e) {
     const t = e.target;
+    if (t && t.tagName === 'SELECT') return !PLAY_CODES.has(e.code);
     return t && (t.tagName === 'INPUT' && t.type !== 'range' && t.type !== 'checkbox' && t.type !== 'radio' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
   }
 
   keydown(e) {
     if (e.ctrlKey || e.metaKey || e.altKey || ComputerKeyboard.typingInto(e)) return;
+    if (e.target && e.target.tagName === 'SELECT') e.target.blur();  // give the keys back; preventDefault below stops the type-ahead
     if (e.code === 'KeyZ' || e.code === 'KeyX') {
       if (!e.repeat) {
         this.base = Math.min(96, Math.max(24, this.base + (e.code === 'KeyZ' ? -12 : 12)));

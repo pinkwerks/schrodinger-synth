@@ -56,6 +56,10 @@
           <label title="Repeat the song"><input id="modeLoop" type="radio" name="songMode" value="loop"> Loop song</label>
           <label title="When a song ends, play the next one in the list (wraps around)"><input id="modeAll" type="radio" name="songMode" value="all" checked> Play all</label>
         </span>
+        <span class="choir">
+          <label title="Sing: the sound goes through a formant voice. A song sings its lyrics; keys, the piano and MIDI hold the vowel"><input id="choir" type="checkbox"> Choir</label>
+          <label title="The vowel the choir holds when no song lyrics are playing">Vowel <select id="vowel" aria-label="Vowel"></select></label>
+        </span>
         <label class="file">Load .mid<input id="songFile" type="file" accept=".mid,.midi,audio/midi" multiple></label>
         <span id="songInfo" class="muted"></span>
         <span id="songPos" class="mono muted"></span>

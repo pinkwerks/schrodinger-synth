@@ -3,12 +3,26 @@
 // worklet applies them sample-accurately and plays them monophonically with last
 // note priority, so overlapping notes glide as in the plugin.
 //
+// A song may carry a choir timeline, song.voice = { times, frames } (voice.js):
+// its frames go out with the notes, same start and loop passes, as
+//   { type: 'voiceFrames', times: Float64Array (absolute seconds), frames: Float32Array }
+// A frame goes out once the frame before it is within the lookahead (the first of a
+// pass, once it is itself), so the voice always has the end of the span it is gliding
+// along, however far apart two frames are. The first batch of a pass carries
+// hold: true and start (the pass's start in seconds): the worklet holds the shape
+// until the pass starts instead of gliding to its first frame across the start delay
+// or the loop gap.
+// The player posts { type: 'voiceClear' } when a song starts, stops or ends, so the
+// choir goes back to the live vowel; a song without a timeline leaves it there.
+// Transposition does not touch the frames (formants do not follow the pitch).
+//
 // Dependencies are injected so the scheduler runs unchanged under Node:
 //   now()        current AudioContext time in seconds
 //   post(msg)    send a message to the worklet
 //   setTimer(fn, ms) / clearTimer(id)
 
 export const SONG_SOURCE = 'song';
+const VOICE_FIELDS = 13;
 
 export class SongPlayer {
   constructor({ now, post, setTimer = setInterval, clearTimer = clearInterval, lookahead = 0.3, interval = 25, onEnd = null }) {
@@ -33,12 +47,13 @@ export class SongPlayer {
   passLength() { return this.song.duration + this.loopGap; }
 
   start(song, { loop = this.loop, startDelay = 0.1 } = {}) {
-    this.stop();
+    if (!this.stop()) this.post({ type: 'voiceClear' });  // the voice holds until the first pass starts
     this.song = song;
     this.loop = loop;
     this.t0 = this.now() + startDelay;
     this.pass = 0;
     this.index = 0;
+    this.voiceIndex = 0;
     this.timer = this.setTimer(() => this.tick(), this.interval);
     this.tick();
   }
@@ -50,6 +65,7 @@ export class SongPlayer {
     if (!loop && this.loop && this.timer !== null && this.pass > 0 && this.index === 0) {
       this.pass--;
       this.index = this.song.events.length;
+      this.voiceIndex = this.song.voice ? this.song.voice.times.length : 0;  // flushed before the pass moved on
     }
     this.loop = loop;
   }
@@ -72,20 +88,26 @@ export class SongPlayer {
         if (e.type === 'noteOn') msg.velocity = e.velocity;
         this.post(msg);
       }
+      this.postVoice(base, horizon);
       if (this.index < events.length) return;
       // every event of this pass is scheduled
       const end = base + this.song.duration;
       if (this.loop) {
         if (end < horizon) {
+          // the pass's last frames (a timeline may end a little after the last note)
+          // go before the next pass's first; any past the loop gap are dropped
+          this.postVoice(base, base + this.passLength());
           this.post({ type: 'allNotesOff', time: end, source: SONG_SOURCE });
           this.pass++;
           this.index = 0;
+          this.voiceIndex = 0;
           continue;
         }
         return;
       }
       if (this.now() >= end) {
         this.post({ type: 'allNotesOff', time: end, source: SONG_SOURCE });
+        this.post({ type: 'voiceClear' });
         this.clearTimer(this.timer);
         this.timer = null;
         if (this.onEnd) this.onEnd();
@@ -94,13 +116,35 @@ export class SongPlayer {
     }
   }
 
-  // Drops everything already queued in the worklet for the song, then releases.
+  // Posts this pass's choir frames as one batch: each frame whose predecessor is due
+  // before `until` (frame 0 once it is itself), none at or past the loop gap's end.
+  postVoice(base, until) {
+    const v = this.song.voice;
+    if (!v) return;
+    const from = this.voiceIndex;
+    const n = v.times.length, gapEnd = this.loop ? this.passLength() : Infinity;
+    let to = from;
+    while (to < n && base + v.times[to === 0 ? 0 : to - 1] < until && v.times[to] < gapEnd) to++;
+    if (to === from) return;
+    this.voiceIndex = to;
+    const times = new Float64Array(to - from);
+    for (let k = from; k < to; ++k) times[k - from] = base + v.times[k];
+    const msg = { type: 'voiceFrames', times, frames: v.frames.slice(from * VOICE_FIELDS, to * VOICE_FIELDS), source: SONG_SOURCE };
+    if (from === 0) { msg.hold = true; msg.start = base; }
+    this.post(msg);
+  }
+
+  // Drops everything already queued in the worklet for the song, then releases, and
+  // returns the choir to the live vowel. Returns whether a song was playing.
   stop() {
     if (this.timer !== null) {
       this.clearTimer(this.timer);
       this.timer = null;
+      this.post({ type: 'voiceClear' });
       this.post({ type: 'cancel', source: SONG_SOURCE });
       this.post({ type: 'allNotesOff' });
+      return true;
     }
+    return false;
   }
 }

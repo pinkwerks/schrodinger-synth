@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds web/qs.wasm from the unchanged engine (core/src/engine.cpp) plus the flat
-# C API in web/src/qs_wasm.cpp, then regenerates web/songs.js from web/songs/*.mid.
+# Builds web/qs.wasm from the unchanged engine (core/src/engine.cpp) and formant
+# voice (core/include/qs/voice.h) plus the flat C API in web/src/qs_wasm.cpp, then regenerates web/songs.js from web/songs/*.mid.
 #
 # The module is standalone (no Emscripten JS glue): the page posts its bytes to the
 # AudioWorklet and to the analysis worker, which instantiate it themselves. It has
@@ -16,6 +16,9 @@ exports=(
   qs_malloc qs_free qs_create qs_destroy qs_prepare qs_set_params
   qs_set_reference_energy qs_note_on qs_note_off qs_set_pitch qs_process
   qs_active qs_substeps qs_dt qs_sim_time qs_norm qs_step qs_snapshot qs_analyse
+  qs_voice_fields qs_voice_capacity qs_voice_reset qs_voice_prepare qs_voice_enable
+  qs_voice_enabled qs_voice_vowel qs_voice_set_vowel qs_voice_set_now qs_voice_schedule
+  qs_voice_clear qs_voice_pending qs_voice_now qs_voice_process
 )
 list=$(printf '"_%s",' "${exports[@]}")
 list="[${list%,}]"

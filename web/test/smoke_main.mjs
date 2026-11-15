@@ -9,7 +9,10 @@
 //   - keys resume a context the browser suspended but not one the user paused;
 //   - an unplugged MIDI input releases its notes; the song controls give focus back;
 //   - the song mode (Once / Loop song / Play all) defaults to Play all, is remembered,
-//     and decides what happens at a song's end.
+//     and decides what happens at a song's end;
+//   - the Choir toggle (off by default) and Vowel choice are remembered and reach the
+//     worklet; a song posts its choir timeline at its own times, untouched by
+//     transposition, and Stop sends voiceClear.
 //
 //   node web/test/smoke_main.mjs      (run by node_test.mjs)
 import { readFileSync } from 'node:fs';
@@ -143,6 +146,8 @@ globalThis.AudioWorkletNode = class {
 globalThis.GainNode = class { constructor(ctx, o) { this.gain = { value: o.gain, setTargetAtTime() {} }; } connect(x) { return x; } };
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
+const parseMidiFirst = (s) => { const { events } = midiModule.parseMidi(midiModule.base64ToBytes(s.b64)); return events.find((e) => e.type === 'noteOn'); };
+const midiModule = await import('../midi.js');
 
 // per-browser storage
 const stored = new Map();
@@ -175,6 +180,9 @@ const $ = (id) => document.getElementById(id);
 check($('modeAll').checked === true && $('modeOnce').checked === false && $('modeLoop').checked === false && !stored.has('songMode'),
   'song mode defaults to Play all');
 
+check($('choir').checked === false && !stored.has('choir') && $('vowel').value === '0' && $('vowel').children.length === 5 &&
+  $('vowel').children.map((o) => o.text).join(',') === 'ah,eh,ee,oh,oo', 'Choir defaults to off, Vowel offers ah eh ee oh oo and starts on ah');
+
 await fire(document.getElementById('audio'), 'click');
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
 check(nodePort !== null, 'Start audio creates the worklet node');
@@ -182,12 +190,27 @@ const types = nodeMessages.map((x) => x.m.type);
 check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
 check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
   'the engine received the linked settings (barrier box, scan, depth 2.2, LFO 1 synced at x2)');
-check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 30, 'params message is a Float64Array(30)');
+check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 31, 'params message is a Float64Array(31)');
+check(types[2] === 'voiceVowel' && nodeMessages[2].m.index === 0 && types[3] === 'choir' && nodeMessages[3].m.on === false,
+  `after params and eRef, the node gets the live vowel and the choir state (${types.slice(2, 4).join(',')})`);
 
 for (const fn of winListeners.keydown || []) fn({ code: 'KeyA', repeat: false, target: {}, preventDefault() {} });
 for (const fn of winListeners.keyup || []) fn({ code: 'KeyA', target: {}, preventDefault() {} });
 const notes = nodeMessages.filter((x) => x.m.type === 'noteOn' || x.m.type === 'noteOff').map((x) => x.m);
 check(notes.length === 2 && notes[0].note === 60 && notes[0].velocity === 0.8 && notes[1].type === 'noteOff', 'key A plays C4 (noteOn 60, then noteOff)');
+{
+  // a select focused without a change event (its label clicked): a piano key plays and
+  // leaves it, without type-ahead; other keys still reach the select
+  const sel = { tagName: 'SELECT', blurs: 0, blur() { this.blurs++; } };
+  const key = (type, code) => { let prevented = false; for (const fn of winListeners[type] || []) fn({ code, repeat: false, target: sel, preventDefault() { prevented = true; } }); return prevented; };
+  const at = nodeMessages.length;
+  const prevented = key('keydown', 'KeyE');
+  key('keyup', 'KeyE');
+  const other = key('keydown', 'KeyQ');
+  const sent = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'noteOn' || m.type === 'noteOff');
+  check(prevented && sel.blurs === 1 && sent.length === 2 && sent[0].note === 63 && !other,
+    `key E on a focused select plays D#4, blurs the select and stops its type-ahead; key Q is left to the select (${sent.map((m) => `${m.type}:${m.note}`).join(',')})`);
+}
 
 const before = nodeMessages.length;
 const presetButtons = document.getElementById('presets').children;
@@ -374,6 +397,48 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   for (const fn of winListeners.keyup || []) fn({ code: 'KeyA', target: {}, preventDefault() {} });
   midiInputs.set('a', pad);
   check(nodeMessages.slice(at).filter((x) => x.m.type === 'noteOn').length === 3, 'three notes were played');
+}
+
+// ---- choir: remembered, sent to the worklet; a song sings its timeline
+{
+  const { SONGS, VOICE_PALETTE, VOICE_TICK } = await import('../songs.js');
+  const { decodeVoice } = await import('../voice.js');
+  const tl = decodeVoice(SONGS[0].voice, VOICE_PALETTE, VOICE_TICK);
+  const at = nodeMessages.length;
+  $('choir').checked = true;
+  await fire($('choir'), 'change');
+  $('vowel').value = '2';
+  await fire($('vowel'), 'change');
+  const sent = nodeMessages.slice(at).map((x) => x.m);
+  check(stored.get('choir') === '1' && stored.get('vowel') === '2' && sent.some((m) => m.type === 'choir' && m.on === true) &&
+    sent.some((m) => m.type === 'voiceVowel' && m.index === 2) && $('choir').blurs >= 1 && $('vowel').blurs >= 1,
+    'Choir on and Vowel ee are remembered, sent to the worklet, and give the keys back');
+  // a song under Key +2 sings the same frames at t0 + t
+  await fire($('keyUp'), 'click');
+  await fire($('keyUp'), 'click');
+  $('song').value = '0';
+  audioCtx.currentTime = 150;
+  const s0 = nodeMessages.length;
+  await fire($('play'), 'click');
+  audioCtx.currentTime = 151;
+  for (let i = 0; i < 8; ++i) await tick();
+  const msgs = nodeMessages.slice(s0).map((x) => x.m);
+  const batches = msgs.filter((m) => m.type === 'voiceFrames');
+  const times = batches.flatMap((m) => Array.from(m.times));
+  const fr = batches.flatMap((m) => Array.from(m.frames));
+  const n = times.length;
+  const iClear = msgs.findIndex((m) => m.type === 'voiceClear'), iFrames = msgs.findIndex((m) => m.type === 'voiceFrames');
+  check(iClear >= 0 && iClear < iFrames && n > 3 && times.every((t, k) => t === 150.1 + tl.times[k]) && fr.every((v, i) => v === tl.frames[i]) &&
+    msgs.some((m) => m.type === 'noteOn' && m.note !== parseMidiFirst(SONGS[0]).note && m.note === parseMidiFirst(SONGS[0]).note + 2),
+    `Play: voiceClear, then the song's choir frames at t0 + t, untransposed under Key +2 (${n} frames in the first 1.3 s)`);
+  const st = nodeMessages.length;
+  await fire($('play'), 'click');  // Stop
+  const after = nodeMessages.slice(st).map((x) => x.m.type);
+  check(after.join(',').startsWith('voiceClear,cancel,allNotesOff'), `Stop: ${after.join(',')}`);
+  await fire($('transposeReset'), 'click');
+  $('choir').checked = false;
+  await fire($('choir'), 'change');
+  check(stored.get('choir') === '0', 'Choir off is remembered');
 }
 
 // ---- song mode: what happens at the end of a song

@@ -7,6 +7,10 @@
 //       of <block> frames, split at offFrame, with setParams + setReferenceEnergy at
 //       the start of every chunk. Writes interleaved float32 L, R.
 //       Prints "eRef <v> substeps <k>".
+//   native_harness voice <out.f32> <sr> <block> <freq> <vel> <frames> <offFrame> <sched.f64> p0 .. p29
+//       as render, with the engine's formant voice enabled: every record of sched.f64
+//       (14 doubles: sample time, then the 13 frame fields) is scheduled up front, and
+//       qs_voice_process runs right after each qs_process on the same buffers.
 //   native_harness analyse p0 .. p18
 //       Prints "eRef <published> valid <0|1> raw <eRef> eMean <> eSpread <> eClassical <> levels <>".
 //   native_harness bench <grid> <steps> p0 .. p18
@@ -30,6 +34,9 @@ void qs_process(Handle*, float*, float*, int);
 int qs_substeps(Handle*);
 void qs_step(Handle*, int);
 double qs_analyse(const double*, int, double*);
+void qs_voice_enable(Handle*, int);
+int qs_voice_schedule(Handle*, double, const float*);
+void qs_voice_process(Handle*, float*, float*, int);
 }
 
 static std::vector<double> readParams(char** argv, int at, int argc) {
@@ -50,7 +57,8 @@ int main(int argc, char** argv) {
                     static_cast<int>(a[0]), a[1], a[2], a[3], a[4], static_cast<int>(a[5]));
         return 0;
     }
-    if (!std::strcmp(argv[1], "render")) {
+    const bool voice = !std::strcmp(argv[1], "voice");
+    if (!std::strcmp(argv[1], "render") || voice) {
         if (argc < 9) return 2;
         const char* out = argv[2];
         const double sr = std::strtod(argv[3], nullptr);
@@ -59,10 +67,24 @@ int main(int argc, char** argv) {
         const float vel = static_cast<float>(std::strtod(argv[6], nullptr));
         const int frames = std::atoi(argv[7]);
         const int offFrame = std::atoi(argv[8]);
-        const auto p = readParams(argv, 9, argc);
+        const auto p = readParams(argv, voice ? 10 : 9, argc);
         const double eRef = qs_analyse(p.data(), 512, nullptr);
         Handle* h = qs_create(512);
         qs_prepare(h, sr, block);
+        // both calls together, as QsEngine.process in qs-api.js (a no-op voice when disabled)
+        auto process = [h](float* l, float* r, int n) { qs_process(h, l, r, n); qs_voice_process(h, l, r, n); };
+        if (voice) {
+            FILE* f = std::fopen(argv[9], "rb");
+            if (!f) { std::perror(argv[9]); return 1; }
+            double rec[14];
+            while (std::fread(rec, sizeof rec, 1, f) == 1) {
+                float fr[13];
+                for (int k = 0; k < 13; ++k) fr[k] = static_cast<float>(rec[1 + k]);
+                qs_voice_schedule(h, rec[0], fr);
+            }
+            std::fclose(f);
+            qs_voice_enable(h, 1);
+        }
         std::vector<float> l(frames), r(frames);
         bool on = false;
         for (int pos = 0; pos < frames;) {
@@ -71,12 +93,12 @@ int main(int argc, char** argv) {
             if (!on) { qs_note_on(h, freq, vel); on = true; }
             const int end = std::min(frames, pos + block);
             if (offFrame > pos && offFrame < end) {
-                qs_process(h, &l[pos], &r[pos], offFrame - pos);
+                process(&l[pos], &r[pos], offFrame - pos);
                 qs_note_off(h);
-                qs_process(h, &l[offFrame], &r[offFrame], end - offFrame);
+                process(&l[offFrame], &r[offFrame], end - offFrame);
             } else {
                 if (offFrame == pos) qs_note_off(h);
-                qs_process(h, &l[pos], &r[pos], end - pos);
+                process(&l[pos], &r[pos], end - pos);
             }
             pos = end;
         }

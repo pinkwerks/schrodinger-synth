@@ -11,7 +11,8 @@ import { packParams } from './qs-api.js';
 import { AnalysisScheduler } from './analysis.js';
 import { parseMidi, base64ToBytes } from './midi.js';
 import { SongPlayer } from './player.js';
-import { SONGS } from './songs.js';
+import { SONGS, VOICE_PALETTE, VOICE_TICK } from './songs.js';
+import { VOWELS, decodeVoice } from './voice.js';
 import { PlotView, readoutText } from './plot.js';
 import { Landscape } from './landscape.js';
 import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
@@ -296,6 +297,8 @@ async function startAudio() {
     node.connect(masterGain).connect(ctx.destination);
     node.port.postMessage({ type: 'params', values: packParams(params) });
     node.port.postMessage({ type: 'eRef', value: eRef });
+    sendVowel();
+    sendChoir();
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
     updateAudioButton();
@@ -504,6 +507,40 @@ function onMidiMessage(e) {
   else if (hi === 0xb0 && (d1 === 120 || d1 === 123)) allNotesOff();
 }
 
+// ---------------------------------------------------------------- choir
+// The engine's sound through a formant voice (qs::Voice in the worklet). A song with
+// a timeline sings its lyrics; otherwise, and for live playing, it holds the chosen
+// vowel. Off by default (see README); both settings are remembered per browser and
+// are not part of the shareable link.
+let choir = false;
+let vowel = 0;
+try {
+  const c = localStorage.getItem('choir');
+  if (c === '1' || c === '0') choir = c === '1';
+  const v = localStorage.getItem('vowel');
+  if (v !== null && /^[0-9]$/.test(v) && +v < VOWELS.length) vowel = +v;
+} catch { /* no storage */ }
+// sent when the node exists, and again when audio starts
+function sendChoir() { if (node) node.port.postMessage({ type: 'choir', on: choir }); }
+function sendVowel() { if (node) node.port.postMessage({ type: 'voiceVowel', index: vowel }); }
+VOWELS.forEach((name, i) => $('vowel').add(new Option(name, String(i))));
+$('vowel').value = String(vowel);
+$('choir').checked = choir;
+$('choir').addEventListener('change', () => {
+  choir = !!$('choir').checked;
+  try { localStorage.setItem('choir', choir ? '1' : '0'); } catch { /* no storage */ }
+  sendChoir();
+  $('choir').blur();  // give the keys back to play
+});
+$('vowel').addEventListener('change', () => {
+  const v = +$('vowel').value;
+  if (!(v >= 0 && v < VOWELS.length)) return;
+  vowel = v;
+  try { localStorage.setItem('vowel', String(vowel)); } catch { /* no storage */ }
+  sendVowel();
+  $('vowel').blur();
+});
+
 // ---------------------------------------------------------------- MIDI file player
 const songTimers = new Set();
 const player = new SongPlayer({
@@ -524,7 +561,10 @@ const player = new SongPlayer({
   onEnd: () => { songEnded(); },
 });
 
-const songList = SONGS.map((s) => ({ title: s.title, bytes: () => base64ToBytes(s.b64) }));
+const songList = SONGS.map((s) => {
+  let voice;  // decoded on first play
+  return { title: s.title, bytes: () => base64ToBytes(s.b64), voice: () => (voice !== undefined ? voice : (voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK))) };
+});
 
 function fillSongSelect(selectIndex = 0) {
   const sel = $('song');
@@ -595,6 +635,7 @@ function startSong(index, startDelay = 0.1) {
   if (!s) return false;
   let song;
   try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return false; }
+  song.voice = s.voice ? s.voice() : null;  // a loaded .mid has no timeline: the choir holds the live vowel
   allNotesOff();
   player.start(song, { loop: songMode === 'loop', startDelay });
   $('play').textContent = 'Stop';

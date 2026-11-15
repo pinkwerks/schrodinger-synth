@@ -12,7 +12,7 @@ export const PARAM_FIELDS = [
   'lfoTarget', 'lfoRate', 'lfoAmount', 'lfoSync', 'lfoRatio',
   'lfo2Target', 'lfo2Rate', 'lfo2Amount', 'lfo2Sync', 'lfo2Ratio',
   'gain', 'attack', 'decay', 'sustain', 'release',
-  'boxWidth', 'anharmonic', 'field', 'leak',
+  'boxWidth', 'anharmonic', 'field', 'leak', 'lean',
 ];
 
 export const SNAP_HEADER = 16;
@@ -21,6 +21,8 @@ export const SNAP = {
   scanLo: 8, scanHi: 9, substeps: 10, eRef: 11, active: 12, serial: 13,
 };
 export const MAX_GRID = 1024;
+export const VOICE_FIELDS = 13;  // qs::kVoiceFields: F1-F4, B1-B4, voiced, aspiration, frication, fricF, fricB
+export const VOWELS = ['ah', 'eh', 'ee', 'oh', 'oo'];  // qs::voiceVowel(0..4)
 export const SNAP_FLOATS = SNAP_HEADER + 4 * MAX_GRID;
 
 // Params object -> Float64Array in C field order. Values are rounded to float32
@@ -96,6 +98,15 @@ export class QsWasm {
   createEngine(gridPoints = 512) {
     return new QsEngine(this, gridPoints);
   }
+
+  // qs::voiceVowel(index) as a Float32Array(VOICE_FIELDS).
+  vowel(index) {
+    const p = this.x.qs_malloc(4 * VOICE_FIELDS);
+    this.x.qs_voice_vowel(index, p);
+    const v = this.f32(p, VOICE_FIELDS).slice();
+    this.x.qs_free(p);
+    return v;
+  }
 }
 
 export class QsEngine {
@@ -108,6 +119,15 @@ export class QsEngine {
     this.lPtr = 0;
     this.rPtr = 0;
     this.snapPtr = x.qs_malloc(4 * SNAP_FLOATS);
+    this.framePtr = x.qs_malloc(4 * VOICE_FIELDS);
+  }
+
+  // Frees the engine and its buffers; the object is unusable afterwards.
+  destroy() {
+    const x = this.qs.x;
+    for (const p of [this.lPtr, this.rPtr, this.snapPtr, this.framePtr]) if (p) x.qs_free(p);
+    x.qs_destroy(this.h);
+    this.h = 0;
   }
 
   prepare(sampleRate, maxBlock) {
@@ -128,12 +148,25 @@ export class QsEngine {
   active() { return this.qs.x.qs_active(this.h) === 1; }
   step(count) { this.qs.x.qs_step(this.h, count); }
 
-  // Renders n <= maxBlock frames into left[offset..] and right[offset..].
+  // Renders n <= maxBlock frames into left[offset..] and right[offset..]. With the
+  // voice enabled, it shapes the same buffers right after the engine (as the worklet).
   process(left, right, n, offset = 0) {
     this.qs.x.qs_process(this.h, this.lPtr, this.rPtr, n);
+    this.qs.x.qs_voice_process(this.h, this.lPtr, this.rPtr, n);
     left.set(this.qs.f32(this.lPtr, n), offset);
     right.set(this.qs.f32(this.rPtr, n), offset);
   }
+
+  // The formant voice this engine owns (src/qs_wasm.cpp documents the calls).
+  writeFrame(frame) { const f = this.qs.f32(this.framePtr, VOICE_FIELDS); f.set(frame.subarray ? frame.subarray(0, VOICE_FIELDS) : frame.slice(0, VOICE_FIELDS)); return this.framePtr; }
+  voiceReset(sampleRate) { this.qs.x.qs_voice_reset(this.h, sampleRate); }
+  voiceEnable(on) { this.qs.x.qs_voice_enable(this.h, on ? 1 : 0); }
+  voiceVowel(index) { this.qs.x.qs_voice_set_vowel(this.h, index); }
+  voiceSetNow(frame) { this.qs.x.qs_voice_set_now(this.h, this.writeFrame(frame)); }
+  voiceSchedule(at, frame) { return this.qs.x.qs_voice_schedule(this.h, at, this.writeFrame(frame)) === 1; }
+  voiceClear() { this.qs.x.qs_voice_clear(this.h); }
+  voicePending() { return this.qs.x.qs_voice_pending(this.h); }
+  voiceNow() { return this.qs.x.qs_voice_now(this.h); }
 
   // Returns a Float32Array copy (header + re, im, prob, v).
   snapshot() {

@@ -13,7 +13,8 @@ Needs Emscripten (`em++` on PATH; built with 3.1.69) and Node.
 ```
 
 It writes `qs.wasm` (standalone: no Emscripten JS glue, no imports, no threads, fixed
-16 MiB memory) and regenerates `songs.js` from `songs/*.mid`.
+16 MiB memory) from `engine.cpp` and the formant voice in `../core/include/qs/voice.h`,
+and regenerates `songs.js` from `songs/*.mid` and their choir timelines in `songs/voice/`.
 
 ## Serve
 
@@ -46,6 +47,25 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   Playback is monophonic with last-note priority, as in the plugin: overlapping notes
   glide. Where a pitch is struck again on the tick its previous note ends, the parser puts
   the note-off first, so it sounds twice.
+- **Choir** (next to the song controls) sends the sound through a formant voice
+  (`qs::Voice`: four Klatt resonators and band-passed noise). A built-in song then sings
+  its lyrics, from the phoneme timeline in `songs/voice/<name>.json` on the clock of its
+  `.mid`; keys, the piano, MIDI input and a loaded `.mid` hold the **Vowel** (ah, eh, ee,
+  oh, oo). A new vowel glides in over 20 ms, or after the song when one is singing.
+  Stop and the end of a song silence the choir over 20 ms (voicing and noise off, the
+  song's last formants kept), so the release does not turn into the vowel; the vowel
+  returns once the sound has ended, or at once with a key played. A song's first
+  consonant starts with its first note; in **Loop song** the noise of the song's end
+  fades out across the gap. The consonant noise follows Gain (at full level from the
+  default 0.5 up). Transposition leaves the formants where they are. Turning the choir
+  on or off fades over one 128-sample block.
+  Both settings are remembered in this browser and are not part of the link.
+  The choir is off by default: on the default Harmonic preset (Re / Im) the vowels hardly
+  differ (power 300-600 Hz over 800-1100 Hz, ee against ah, is 1.0 to 1.2 times, against
+  280 to 9600 times on the other presets), and on all four presets the level moves by
+  -13 to +15 dB with the vowel and the note, with 14% of samples in the output
+  saturation for "ah" at 220 Hz on Harmonic (measured 2026-11-14 at 220 and 440 Hz). It
+  costs about 1% of one core.
 - LFO 1 and LFO 2: with **Sync** off an LFO runs at Rate in Hz; with it on, at its Ratio
   to the note frequency (x 1/4 to x 8, the plugin's list). The control not in use is dimmed.
 - The note highway is the page's background: a road from the horizon down to the
@@ -66,8 +86,10 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
 
 ## Adding a song
 
-Copy the `.mid` into `songs/`, optionally give it a title in `songs/songs.json`, and run
-`./build.sh` (or just `node tools/embed-songs.mjs`). For example:
+Copy the `.mid` into `songs/`, optionally give it a title in `songs/songs.json` and a
+choir timeline in `songs/voice/<name>.json` (`{"fields": 13, "frames": [[t, 13 values],
+...]}`, t in seconds on the `.mid`'s clock, a multiple of 1e-4 s), and run `./build.sh`
+(or just `node tools/embed-songs.mjs`). For example:
 
 ```bash
 cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
@@ -77,8 +99,8 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 
 | File | Role |
 |---|---|
-| `src/qs_wasm.cpp` | Flat C API over `qs::Engine`; documents the params, snapshot and analysis layouts |
-| `worklet.js` | AudioWorkletProcessor: one engine, sample-accurate scheduled note events, snapshots at about 60 per second |
+| `src/qs_wasm.cpp` | Flat C API over `qs::Engine` and the `qs::Voice` each engine owns; documents the params, snapshot, analysis and voice-frame layouts |
+| `worklet.js` | AudioWorkletProcessor: one engine and its voice, sample-accurate scheduled note events and voice frames, snapshots at about 60 per second |
 | `analysis-worker.js` | Web Worker with a second wasm instance that runs `analyse()` |
 | `analysis.js` | Debounce of the analysis, as the plugin's analysis thread (publishes 0 while pending) |
 | `main.js` | UI, parameter state, note input, Web MIDI, song player wiring, frame loop |
@@ -86,11 +108,12 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 | `qs-api.js` | JS wrapper over `qs.wasm`, used by the worker and the tests |
 | `plot.js` | Canvas2D wavefunction plot and its readout line |
 | `landscape.js` | Background scenery: each snapshot becomes a phase-coloured terrain ridge at the piano's edge that flows to the horizon; drawn into a detached canvas that the highway paints under its road, so the page has one animated background layer |
-| `midi.js`, `player.js` | MIDI file parser and the look-ahead scheduler |
+| `midi.js`, `player.js` | MIDI file parser and the look-ahead scheduler (notes and choir frames) |
+| `voice.js` | The vowel names and the decoder of a song's embedded choir timeline |
 | `keyboard.js` | On-screen piano and computer-keyboard play |
 | `highway.js` | Note highway: the background road of song notes coming to the keys and live notes leaving them, and its snow |
 | `scene.js` | Horizon, vanishing point and depth factor shared by the background layers |
-| `songs.js` | Generated: the `songs/*.mid` files as base64 |
+| `songs.js` | Generated: the `songs/*.mid` files as base64, and their choir timelines as indices into one palette of the distinct frames |
 | `test/` | Node tests and the native harness |
 
 ## Test
@@ -102,6 +125,9 @@ node test/node_test.mjs
 It rebuilds `qs.wasm`, builds `test/native_harness.cpp` with g++ from the same
 `engine.cpp`, compares wasm with native sample by sample and `analyse()` by value, checks
 presets and ranges against the plugin's sources, tests the MIDI parser, the scheduler, the
-worklet (under stubbed AudioWorklet globals), the analysis debounce, the plot's scale, the
+worklet (under stubbed AudioWorklet globals), the choir (embedded timelines against their
+JSON, the voice in wasm against native, voice frames landing on the sample
+`round(T * sampleRate)`, choir off bit-identical to the engine alone, the player's frames
+across loop passes), the analysis debounce, the plot's scale, the
 scenery and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the song modes),
 and reports the solver speed. It does not open a browser or play audio.

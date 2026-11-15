@@ -4,7 +4,7 @@
 // Every value crosses as a number or a pointer into linear memory. Buffers are
 // allocated with qs_malloc and released with qs_free.
 //
-// Params array: QS_PARAM_COUNT (30) doubles, in qs::Params field order. Enum fields
+// Params array: QS_PARAM_COUNT (31) doubles, in qs::Params field order. Enum fields
 // carry their integer value; bool fields are 0 or 1.
 //    0 potential    (0 Harmonic, 1 SquareWell, 2 DoubleWell, 3 BarrierBox)
 //    1 mapping      (0 Probe, 1 Scan)
@@ -17,6 +17,7 @@
 //   16 lfo2Target   17 lfo2Rate     18 lfo2Amount      19 lfo2Sync    20 lfo2Ratio
 //   21 gain        22 attack      23 decay       24 sustain     25 release
 //   26 boxWidth    27 anharmonic  28 field       29 leak
+//   30 lean
 //
 // Snapshot buffer: QS_SNAP_HEADER floats, then n floats each of re, im, prob, v
 // (header + 4 n floats in total; at most QS_SNAP_HEADER + 4 * kMaxGrid).
@@ -27,10 +28,29 @@
 //
 // Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
 //    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels
+//
+// Voice (the choir, qs::Voice in core/include/qs/voice.h): each engine handle owns
+// one formant voice that shapes the engine's output in place. A voice frame is
+// QS_VOICE_FIELDS (13) floats: F1 F2 F3 F4, B1 B2 B3 B4, voiced, aspiration,
+// frication, fricF, fricB. Sample times are doubles counting the samples the voice
+// has processed (qs_voice_now), exact integers up to 2^53; the caller keeps that
+// clock aligned with its own. The voice starts disabled, prepared at 48 kHz, on "ah".
+//    qs_voice_reset(h, sr)          a fresh voice: clock 0, nothing pending, filters at rest
+//    qs_voice_prepare(h, sr)        sample rate only (keeps the clock and the queue)
+//    qs_voice_enable(h, on)         qs_voice_process does nothing while disabled
+//    qs_voice_set_vowel(h, i)       steady vowel 0..4 (ah eh ee oh oo), drops anything scheduled
+//    qs_voice_set_now(h, frame)     steady shape from 13 floats, drops anything scheduled
+//    qs_voice_vowel(i, out)         writes vowel i's 13 floats to out
+//    qs_voice_schedule(h, at, f)    frame f at sample `at` (non-decreasing; an earlier one
+//                                   clears what is pending); returns 0 when the queue is full
+//    qs_voice_clear(h)              drops what is scheduled; the shape reached so far holds
+//    qs_voice_process(h, l, r, n)   shapes l and r in place; run right after qs_process
 #include "qs/engine.h"
+#include "qs/voice.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <new>
 
@@ -43,15 +63,23 @@
 
 namespace {
 
-constexpr int kParamCount = 30;
+constexpr int kParamCount = 31;
 constexpr int kSnapHeader = 16;
 constexpr int kAnalysisCount = 6;
 
 struct Handle {
     qs::Engine engine;
     qs::Snapshot snap;  // ~16 KB: lives on the heap with the engine, not on the stack
+    qs::Voice voice;    // ~246 KB (its frame queue): never copied or built on the stack
+    bool voiceOn = false;
     explicit Handle(int n) : engine(n) {}
 };
+
+qs::VoiceFrame readFrame(const float* f) {
+    qs::VoiceFrame v;
+    for (int k = 0; k < qs::kVoiceFields; ++k) v[k] = f[k];
+    return v;
+}
 
 template <typename E>
 E choice(double v, int maxIndex) {
@@ -91,6 +119,7 @@ qs::Params readParams(const double* a) {
     p.anharmonic = a[27];
     p.field = a[28];
     p.leak = a[29];
+    p.lean = a[30];
     return p;
 }
 
@@ -114,6 +143,33 @@ QS_API void qs_note_on(Handle* h, double freqHz, float velocity) { h->engine.not
 QS_API void qs_note_off(Handle* h) { h->engine.noteOff(); }
 QS_API void qs_set_pitch(Handle* h, double freqHz) { h->engine.setPitch(freqHz); }
 QS_API void qs_process(Handle* h, float* left, float* right, int n) { h->engine.process(left, right, n); }
+
+QS_API int qs_voice_fields() { return qs::kVoiceFields; }
+QS_API int qs_voice_capacity() { return qs::Voice::kCapacity; }
+QS_API void qs_voice_reset(Handle* h, double sampleRate) {
+    // in place: a Voice is too large for the stack, so no temporary and no assignment
+    h->voice.~Voice();
+    new (&h->voice) qs::Voice(sampleRate);
+}
+QS_API void qs_voice_prepare(Handle* h, double sampleRate) { h->voice.prepare(sampleRate); }
+QS_API void qs_voice_enable(Handle* h, int on) { h->voiceOn = on != 0; }
+QS_API int qs_voice_enabled(Handle* h) { return h->voiceOn ? 1 : 0; }
+QS_API void qs_voice_vowel(int index, float* out) {
+    const qs::VoiceFrame v = qs::voiceVowel(index);
+    std::copy(v.begin(), v.end(), out);
+}
+QS_API void qs_voice_set_vowel(Handle* h, int index) { h->voice.setNow(qs::voiceVowel(index)); }
+QS_API void qs_voice_set_now(Handle* h, const float* frame) { h->voice.setNow(readFrame(frame)); }
+QS_API int qs_voice_schedule(Handle* h, double at, const float* frame) {
+    const double t = std::isfinite(at) && at > 0 ? std::floor(at + 0.5) : 0.0;  // a negative time would wrap
+    return h->voice.schedule(static_cast<std::uint64_t>(t), readFrame(frame)) ? 1 : 0;
+}
+QS_API void qs_voice_clear(Handle* h) { h->voice.clear(); }
+QS_API int qs_voice_pending(Handle* h) { return h->voice.pending(); }
+QS_API double qs_voice_now(Handle* h) { return static_cast<double>(h->voice.now()); }
+QS_API void qs_voice_process(Handle* h, float* left, float* right, int n) {
+    if (h->voiceOn) h->voice.process(left, right, n);
+}
 
 QS_API int qs_active(Handle* h) { return h->engine.active() ? 1 : 0; }
 QS_API int qs_substeps(Handle* h) { return h->engine.substeps(); }

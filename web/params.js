@@ -20,6 +20,7 @@ export const FLOATS = {
   anharmonic: { name: 'Anharmonic', lo: 0.0, hi: 0.1, centre: 0.01, def: 0.0 },
   field: { name: 'Field', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
   leak: { name: 'Leak', lo: 0.0, hi: 1.0, centre: null, def: 0.0 },
+  lean: { name: 'Lean', lo: -1.0, hi: 1.0, centre: null, def: 0.0 },
   packetPos: { name: 'Packet pos', lo: -12.0, hi: 12.0, centre: null, def: 3.0 },
   momentum: { name: 'Momentum', lo: -6.0, hi: 6.0, centre: null, def: 0.0 },
   packetWidth: { name: 'Packet width', lo: 0.2, hi: 3.0, centre: null, def: 0.7 },
@@ -75,7 +76,7 @@ export const DEFAULTS = {
 // Each id is a choice (CHOICES), a ratio choice (RATIOS), a toggle (BOOLS) or a
 // slider (FLOATS).
 export const GROUPS = [
-  ['Potential', ['potential', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'leak']],
+  ['Potential', ['potential', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'lean', 'leak']],
   ['Packet', ['packetPos', 'momentum', 'packetWidth']],
   ['Readout', ['mapping', 'output', 'probePos', 'scanSpeed']],
   ['LFO 1', ['lfoTarget', 'lfoAmount', 'lfoSync', 'lfoRate', 'lfoRatio']],
@@ -99,7 +100,7 @@ export function fromNormalised(f, t) {
 // The analysis-relevant inputs (plugin Parameters.h sameAnalysisInputs): everything
 // except probePos, scanSpeed, the LFO, gain and the envelope. Compared exactly, after
 // the float32 rounding the plugin's parameter atomics apply.
-export const ANALYSIS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'packetPos', 'momentum', 'packetWidth', 'boxWidth', 'anharmonic', 'field'];
+export const ANALYSIS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'packetPos', 'momentum', 'packetWidth', 'boxWidth', 'anharmonic', 'field', 'lean'];
 export function sameAnalysisInputs(a, b) {
   return ANALYSIS_FIELDS.every((k) => Math.fround(a[k]) === Math.fround(b[k]));
 }
@@ -115,7 +116,7 @@ export const SHOWN_WHEN = {
 };
 
 // The fields applyPreset resets to the engine defaults before applying a preset.
-const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'leak', 'packetPos', 'momentum', 'packetWidth', 'probePos', 'scanSpeed'];
+const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'width', 'boxWidth', 'anharmonic', 'field', 'leak', 'lean', 'packetPos', 'momentum', 'packetWidth', 'probePos', 'scanSpeed'];
 
 // The four plugin presets set only the physics fields, starting from the engine
 // defaults, and leave the LFO, gain and envelope as they are (applyPreset).
