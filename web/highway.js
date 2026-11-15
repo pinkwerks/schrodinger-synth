@@ -271,8 +271,6 @@ export class NoteHighway {
       fg.fillStyle = rg;
       fg.fillRect(0, 0, 16, 16);
     }
-    this.cost = 0;  // ms per drawn frame, smoothed (CPU side; for measuring)
-    canvas.noteHighway = this;  // debugging handle: document.getElementById('highway').noteHighway
     // canvas size (CSS px), backing scale, and the road: near edge from px to px + pw
     // at y ny (the piano's top), horizon at hy, vanishing point at x vx, and ext px
     // more of road under the keys
@@ -441,12 +439,6 @@ export class NoteHighway {
   // ------------------------------------------------------------ frame
   // now: ctx.currentTime, or null before audio exists. player: the SongPlayer.
   draw(now, player) {
-    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-    this.drawFrame(now, player);
-    if (this.wasActive && t0) this.cost += ((performance.now() - t0) - this.cost) * 0.05;
-  }
-
-  drawFrame(now, player) {
     this.resize();
     if (this.cw <= 0 || this.ch <= 0) return;
     const log = this.log, travel = this.travel;

@@ -16,6 +16,13 @@
 // sample-accurate: the quantum is split at each event's frame, and events on the
 // same frame keep their arrival order.
 //
+// A note-off without `time` (a live key or MIDI release) that would end the only
+// held note less than MIN_GATE seconds after it started is deferred to MIN_GATE
+// after that start. Live events sent before the processor renders (while the
+// context opens, the wasm compiles, or audio is paused) all land on one frame, and
+// a press and release on the same sample would make no sound. Timed (song) events
+// are never moved.
+//
 // Messages out:
 //   { type: 'ready', sampleRate }
 //   { type: 'snapshot', buffer: Float32Array, count }   at most ~60 per second, transferred
@@ -23,7 +30,7 @@
 //
 // Params and eRef are applied at the start of every quantum, before its events,
 // as the plugin's processBlock does. Note handling is monophonic, last-note
-// priority, exactly as SchrodingerAudioProcessor::handleMidi.
+// priority, as SchrodingerAudioProcessor::handleMidi (which has no minimum gate).
 
 const SNAP_HEADER = 16;
 const MAX_GRID = 1024;
@@ -32,6 +39,7 @@ const PARAM_COUNT = 30;  // src/qs_wasm.cpp; checked against qs_param_count() at
 const GRID_POINTS = 512;
 const MAX_BLOCK = 128;
 const MAX_SNAPSHOTS_IN_FLIGHT = 4;
+const MIN_GATE = 0.03;  // seconds: the shortest live note
 
 function midiToHz(note) {
   return 440 * Math.pow(2, (note - 69) / 12);
@@ -50,6 +58,9 @@ class QsProcessor extends AudioWorkletProcessor {
     this.inFlight = 0;
     this.samplesPerSnapshot = Math.max(1, Math.ceil(sampleRate / 60));
     this.samplesToSnapshot = 0;
+    this.onFrame = -Infinity;   // frame at which the held notes started from idle
+    this.minGate = Math.round(MIN_GATE * sampleRate);
+    this.gated = null;          // the queue entry of a deferred live note-off
     this.port.onmessage = (e) => this.onMessage(e.data);
 
     const bytes = options && options.processorOptions && options.processorOptions.wasmBytes;
@@ -126,7 +137,9 @@ class QsProcessor extends AudioWorkletProcessor {
       const mid = (lo + hi) >> 1;
       if (this.queue[mid].frame <= frame) lo = mid + 1; else hi = mid;
     }
-    this.queue.splice(lo, 0, { frame, ev });
+    const entry = { frame, ev };
+    this.queue.splice(lo, 0, entry);
+    return entry;
   }
 
   removeHeld(note) {
@@ -189,7 +202,21 @@ class QsProcessor extends AudioWorkletProcessor {
       const at = Math.min(n, Math.max(pos, frame - start));
       this.render(pos, at);
       pos = at;
+      if (ev.type === 'noteOff' && typeof ev.time !== 'number' && this.held.length === 1 &&
+          this.held[0] === ev.note && start + pos < this.onFrame + this.minGate) {
+        this.gated = this.enqueue({ ...ev, time: (this.onFrame + this.minGate) / sampleRate });
+        continue;
+      }
+      if (this.gated && ev === this.gated.ev) this.gated = null;
+      else if (this.gated && ev.type === 'noteOn' && ev.note === this.gated.ev.note) {
+        // struck again before its deferred release: that press now owns the release
+        const i = this.queue.indexOf(this.gated);
+        if (i >= 0) this.queue.splice(i, 1);
+        this.gated = null;
+      }
+      const wasIdle = this.held.length === 0;
       this.handle(ev);
+      if (ev.type === 'noteOn' && wasIdle) this.onFrame = start + pos;
     }
     this.render(pos, n);
 

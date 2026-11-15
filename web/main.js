@@ -26,6 +26,7 @@ let eRef = 0;
 let wasmBytes = null;
 let ctx = null, node = null, masterGain = null;
 let startingAudio = null;
+let userPaused = false;  // Pause audio was pressed: keys do not resume the context
 const pendingToWorklet = [];
 let volume = 0.3;
 
@@ -269,6 +270,7 @@ async function loadWasm() {
 }
 
 async function startAudio() {
+  userPaused = false;
   if (ctx) {
     if (ctx.state !== 'running') await ctx.resume();
     updateAudioButton();
@@ -279,7 +281,8 @@ async function startAudio() {
     if (!wasmBytes) throw new Error('qs.wasm is not loaded yet');
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ latencyHint: 'interactive' });
-    const resumed = ctx.resume();  // inside the user gesture
+    ctx.onstatechange = updateAudioButton;
+    const resumed = ctx.resume();  // inside the user gesture (a touch or pen tap only grants it at pointerup)
     await ctx.audioWorklet.addModule(new URL('./worklet.js', import.meta.url));
     node = new AudioWorkletNode(ctx, 'qs-processor', {
       numberOfInputs: 0,
@@ -295,7 +298,6 @@ async function startAudio() {
     node.port.postMessage({ type: 'eRef', value: eRef });
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
-    ctx.onstatechange = updateAudioButton;
     updateAudioButton();
     enableMidi();
   })();
@@ -318,7 +320,7 @@ function updateAudioButton() {
 }
 
 $('audio').addEventListener('click', async () => {
-  if (ctx && ctx.state === 'running') { await ctx.suspend(); updateAudioButton(); return; }
+  if (ctx && ctx.state === 'running') { userPaused = true; await ctx.suspend(); updateAudioButton(); return; }
   await startAudio();
 });
 
@@ -414,8 +416,11 @@ for (const [id, dKey, dOct] of [['keyDown', -1, 0], ['keyUp', 1, 0], ['octDown',
   });
 }
 
+// A key starts audio, and resumes a context the browser left suspended, but not one
+// the user paused.
+const audioWanted = () => !ctx || (ctx.state !== 'running' && !userPaused);
 function noteOn(note, velocity, source) {
-  if (!ctx) startAudio();
+  if (audioWanted()) startAudio();
   note = toPitch('noteOn', note, source);
   post({ type: 'noteOn', note, velocity, source });
   piano.setLit(note, true);
@@ -429,6 +434,7 @@ function noteOff(note, source) {
 }
 function allNotesOff() {
   forgetPitches();
+  midiHeld.clear();
   post({ type: 'allNotesOff' });
   piano.clearLit();
   highway.liveAllOff(audioNow());
@@ -439,6 +445,11 @@ const piano = new PianoKeyboard($('piano'), {
   noteOn: (n, v) => noteOn(n, v, 'ui'),
   noteOff: (n) => noteOff(n, 'ui'),
 });
+// Touch and pen taps grant user activation at pointerup, not at the pointerdown that
+// played the note, so the context the first tap created may still be suspended.
+for (const type of ['pointerup', 'touchend']) {
+  $('piano').addEventListener(type, () => { if (ctx && audioWanted()) startAudio(); });
+}
 const highway = new NoteHighway($('highway'), piano);
 highway.setBackground(landscape);
 const computerKeys = new ComputerKeyboard({
@@ -471,15 +482,25 @@ async function enableMidi() {
     }
     $('midi').textContent = names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: no inputs connected';
   };
-  midiAccess.onstatechange = attach;
+  midiAccess.onstatechange = (e) => {
+    // an unplugged controller sends no note-offs: release what it was holding
+    if (e.port && e.port.type === 'input' && e.port.state === 'disconnected') {
+      for (const n of midiHeld.get(e.port.id) || []) noteOff(n, 'midi');
+      midiHeld.delete(e.port.id);
+    }
+    attach();
+  };
   attach();
 }
 
+const midiHeld = new Map();  // MIDI input id -> Set of notes it holds
 function onMidiMessage(e) {
   const [status, d1 = 0, d2 = 0] = e.data;
   const hi = status & 0xf0;
-  if (hi === 0x90 && d2 > 0) noteOn(d1, d2 / 127, 'midi');
-  else if (hi === 0x80 || hi === 0x90) noteOff(d1, 'midi');
+  const port = e.target && e.target.id;
+  if (!midiHeld.has(port)) midiHeld.set(port, new Set());
+  if (hi === 0x90 && d2 > 0) { midiHeld.get(port).add(d1); noteOn(d1, d2 / 127, 'midi'); }
+  else if (hi === 0x80 || hi === 0x90) { midiHeld.get(port).delete(d1); noteOff(d1, 'midi'); }
   else if (hi === 0xb0 && (d1 === 120 || d1 === 123)) allNotesOff();
 }
 
@@ -546,23 +567,36 @@ function songStopped() {
   $('songPos').textContent = '';
 }
 
-$('song').addEventListener('change', describeSong);
-// Loop repeats one song; Play all moves through the list. They exclude each other.
-$('loop').addEventListener('change', () => {
-  if ($('loop').checked) $('playAll').checked = false;
-  player.setLoop($('loop').checked);
+$('song').addEventListener('change', () => { describeSong(); $('song').blur(); });  // give the keys back to play
+// What happens at a song's end: Once stops, Loop song repeats it, Play all moves on
+// through the list. A change while a song plays applies at its end. Remembered per
+// browser.
+const SONG_MODES = { once: 'modeOnce', loop: 'modeLoop', all: 'modeAll' };  // mode -> radio id
+let songMode = 'all';
+try { const m = localStorage.getItem('songMode'); if (m in SONG_MODES) songMode = m; } catch { /* no storage */ }
+function setSongMode(mode) {
+  songMode = mode;
+  for (const [m, id] of Object.entries(SONG_MODES)) $(id).checked = m === mode;
+  player.setLoop(mode === 'loop');
+  try { localStorage.setItem('songMode', mode); } catch { /* no storage */ }
+}
+for (const [mode, id] of Object.entries(SONG_MODES)) {
+  $(id).addEventListener('change', () => { if ($(id).checked) setSongMode(mode); });
+  $(id).addEventListener('click', () => $(id).blur());  // give the keys back to play
+}
+for (const [m, id] of Object.entries(SONG_MODES)) $(id).checked = m === songMode;
+$('songFile').addEventListener('change', () => {
+  for (const f of $('songFile').files) addSongFile(f);
+  $('songFile').value = '';
+  $('songFile').blur();
 });
-$('playAll').addEventListener('change', () => {
-  if ($('playAll').checked) { $('loop').checked = false; player.setLoop(false); }
-});
-$('songFile').addEventListener('change', () => { for (const f of $('songFile').files) addSongFile(f); $('songFile').value = ''; });
 function startSong(index, startDelay = 0.1) {
   const s = songList[index];
   if (!s) return false;
   let song;
   try { song = parseMidi(s.bytes()); } catch (err) { $('songInfo').textContent = err.message; return false; }
   allNotesOff();
-  player.start(song, { loop: $('loop').checked, startDelay });
+  player.start(song, { loop: songMode === 'loop', startDelay });
   $('play').textContent = 'Stop';
   return true;
 }
@@ -572,7 +606,7 @@ function startSong(index, startDelay = 0.1) {
 const PLAY_ALL_GAP = 1.5;  // seconds between songs
 function songEnded() {
   songStopped();
-  if (!$('playAll').checked || !ctx || songList.length === 0) return;
+  if (songMode !== 'all' || !ctx || songList.length === 0) return;
   let next = +$('song').value;
   for (let tries = 0; tries < songList.length; ++tries) {
     next = (next + 1) % songList.length;

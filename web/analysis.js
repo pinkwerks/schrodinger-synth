@@ -8,12 +8,15 @@
 //   - the published eRef is 0 unless the result is valid, finite and positive
 //     (qs_analyse already returns it that way).
 // A result whose inputs changed while it ran is not published; the next pass
-// publishes 0 and schedules the new inputs instead.
+// publishes 0 and schedules the new inputs instead. When the inputs go back to the
+// last analysed set while a 0 is published, that set's result is published again.
 //
 // analyse() itself runs in a Web Worker (analysis-worker.js), never on the audio
 // thread. Clock and timers are injected so the logic is testable under Node.
 
 import { sameAnalysisInputs } from './params.js';
+
+const eRefOf = (r) => (r && r.eRef > 0 && Number.isFinite(r.eRef) ? r.eRef : 0);
 
 export class AnalysisScheduler {
   constructor({ runAnalysis, publish, now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 150 }) {
@@ -31,7 +34,7 @@ export class AnalysisScheduler {
     this.pendingSince = 0;
     this.busy = false;
     this.timer = null;
-    this.lastResult = null;
+    this.analysedResult = null;      // the result for `analysed`, published or not
   }
 
   get isPending() { return this.busy || this.pending !== null; }
@@ -45,8 +48,10 @@ export class AnalysisScheduler {
     if (this.busy || !this.latest) return;  // re-checked when the running analysis lands
     const first = this.analysed === null;
     if (!first && sameAnalysisInputs(this.latest, this.analysed)) {
+      const republish = this.pending !== null;  // a 0 was published since
       this.pending = null;
       this.cancelTimer();
+      if (republish) this.publish(eRefOf(this.analysedResult), this.analysedResult);
       return;
     }
     if (!this.pending || !sameAnalysisInputs(this.latest, this.pending)) {
@@ -80,11 +85,9 @@ export class AnalysisScheduler {
     }
     this.busy = false;
     this.analysed = p;
+    this.analysedResult = result;
     this.pending = null;
-    if (sameAnalysisInputs(this.latest, p)) {
-      this.lastResult = result;
-      this.publish(result && result.eRef > 0 && Number.isFinite(result.eRef) ? result.eRef : 0, result);
-    }
+    if (sameAnalysisInputs(this.latest, p)) this.publish(eRefOf(result), result);
     this.check();
   }
 }

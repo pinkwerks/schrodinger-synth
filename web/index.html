@@ -51,8 +51,11 @@
         <span class="section-title">Song</span>
         <select id="song" aria-label="Song"></select>
         <button id="play">Play</button>
-        <label><input id="loop" type="checkbox"> Loop</label>
-        <label title="When a song ends, play the next one in the list (wraps around)"><input id="playAll" type="checkbox"> Play all</label>
+        <span class="song-mode" role="radiogroup" aria-label="At the end of a song">
+          <label title="Stop at the end of the song"><input id="modeOnce" type="radio" name="songMode" value="once"> Once</label>
+          <label title="Repeat the song"><input id="modeLoop" type="radio" name="songMode" value="loop"> Loop song</label>
+          <label title="When a song ends, play the next one in the list (wraps around)"><input id="modeAll" type="radio" name="songMode" value="all" checked> Play all</label>
+        </span>
         <label class="file">Load .mid<input id="songFile" type="file" accept=".mid,.midi,audio/midi" multiple></label>
         <span id="songInfo" class="muted"></span>
         <span id="songPos" class="mono muted"></span>

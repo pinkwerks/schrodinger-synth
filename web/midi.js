@@ -1,6 +1,9 @@
 // Standard MIDI File parser (formats 0 and 1), a port of parseMidi() in
-// tools/qs_song.cpp: note on/off from every track merged by tick (file order
-// breaks ties), running status, and the tempo map applied across all tracks.
+// tools/qs_song.cpp: note on/off from every track merged by tick, running status,
+// and the tempo map applied across all tracks. Within a tick, a note-off that ends
+// a note begun on an earlier tick comes first, so a pitch struck again where it
+// ends sounds twice; everything else keeps file order (a zero-length note stays on
+// then off). The C++ original breaks every tie by file order.
 
 export function parseMidi(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -18,6 +21,7 @@ export function parseMidi(bytes) {
   const ntrk = be(2);
   const div = be(2);
   if (div & 0x8000) throw new Error('SMPTE time division is not supported');
+  if (div === 0) throw new Error('invalid MIDI time division (0 ticks per quarter note)');
   const tpq = div;
   p += hlen - 6;
 
@@ -51,6 +55,26 @@ export function parseMidi(bytes) {
     p = end;
   }
   raw.sort((a, c) => (a.tick !== c.tick ? a.tick - c.tick : a.order - c.order));
+  // per tick: note-offs of notes open before the tick first (see the header)
+  const open = new Int32Array(128);  // notes sounding per pitch, as of the previous tick
+  for (let i = 0; i < raw.length;) {
+    let j = i;
+    while (j < raw.length && raw[j].tick === raw[i].tick) j++;
+    if (j - i > 1) {
+      const before = open.slice(), first = [], rest = [];
+      for (let k = i; k < j; ++k) {
+        const e = raw[k];
+        if (e.kind === 0 && before[e.note] > 0) { before[e.note]--; first.push(e); } else rest.push(e);
+      }
+      if (first.length) raw.splice(i, j - i, ...first, ...rest);
+    }
+    for (let k = i; k < j; ++k) {
+      const e = raw[k];
+      if (e.kind === 1) open[e.note]++;
+      else if (e.kind === 0 && open[e.note] > 0) open[e.note]--;
+    }
+    i = j;
+  }
 
   // tick -> seconds through the tempo map
   let usPerQ = 500000, seconds = 0, lastTick = 0;

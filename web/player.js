@@ -43,7 +43,16 @@ export class SongPlayer {
     this.tick();
   }
 
-  setLoop(loop) { this.loop = loop; }
+  // Turning loop off ends the song after the pass now playing. When the next pass
+  // is already set up but none of its notes is posted (the last lookahead of a pass,
+  // or the gap), step back so the pass that just played is the last.
+  setLoop(loop) {
+    if (!loop && this.loop && this.timer !== null && this.pass > 0 && this.index === 0) {
+      this.pass--;
+      this.index = this.song.events.length;
+    }
+    this.loop = loop;
+  }
 
   // Seconds into the current pass, for a progress display.
   position() {

@@ -6,8 +6,8 @@
 //   - Every snapshot becomes a terrain ridge emitted at the near edge (the on-screen
 //     piano's top, the road's near edge) and flowing away towards the horizon at the
 //     road's speed, newest nearest, like a released live note. |psi|^2 is the height (peak-hold
-//     scale, as plot.js), and the crest is coloured by phase, hue = arg psi (the
-//     waterfall's domain colouring), saturated only where there is probability and going
+//     scale, as plot.js), and the crest is coloured by phase (hue = arg psi / 2 pi + 0.5),
+//     saturated only where there is probability and going
 //     snow-white at the peaks. Each ridge is filled with the ground colour below its line,
 //     so nearer ridges hide farther ones (painter's order, far to near), and the lines fade
 //     into the night fog with distance. A bouncing packet reads as zig-zag mountain ridges
@@ -145,7 +145,7 @@ export class RidgeRing {
 }
 
 // ---------------------------------------------------------------- colour (pure)
-// Phase hue as the waterfall's domain colouring (hue = arg psi / 2 pi + 0.5), saturated
+// Phase hue, hue = arg psi / 2 pi + 0.5 (domain colouring), saturated
 // only where there is probability (empty ground reads as pale fog), brighter with |psi|,
 // and mixed to snow white towards the peaks. h is |psi|^2 over the peak-hold scale.
 // Writes 8-bit RGB at out[o..o+2].

@@ -34,11 +34,17 @@ export class PlotView {
     const re = snap.subarray(SNAP_HEADER, SNAP_HEADER + n);
     const im = snap.subarray(SNAP_HEADER + n, SNAP_HEADER + 2 * n);
     const pr = snap.subarray(SNAP_HEADER + 2 * n, SNAP_HEADER + 3 * n);
+    // non-finite samples are skipped (NaN fails every comparison), so one bad
+    // snapshot cannot latch a NaN scale
     let peakAmp = 0, peakProb = 0;
     for (let i = 0; i < n; ++i) {
-      peakAmp = Math.max(peakAmp, Math.abs(re[i]), Math.abs(im[i]));
-      peakProb = Math.max(peakProb, pr[i]);
+      const a = Math.abs(re[i]), b = Math.abs(im[i]);
+      if (a > peakAmp && a < Infinity) peakAmp = a;
+      if (b > peakAmp && b < Infinity) peakAmp = b;
+      if (pr[i] > peakProb && pr[i] < Infinity) peakProb = pr[i];
     }
+    if (!Number.isFinite(this.ampScale)) this.ampScale = 0;
+    if (!Number.isFinite(this.probScale)) this.probScale = 0;
     this.ampScale = Math.max(peakAmp, this.ampScale * 0.985);
     this.probScale = Math.max(peakProb, this.probScale * 0.985);
   }

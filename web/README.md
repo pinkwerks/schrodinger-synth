@@ -31,14 +31,21 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
 ## Play
 
 - **Start audio** first (browsers only start audio after a click or key press). Pressing a
-  key or Play also starts it.
+  key or Play also starts it, and a key resumes audio the browser left suspended (on touch
+  and pen, the tap's release does), but not audio paused with **Pause audio**. A tap
+  shorter than 30 ms, or one made while audio is starting, still sounds for 30 ms.
 - On-screen keyboard: mouse, pen or touch; drag across keys to glide.
 - Computer keyboard, by physical key position: `A W S E D F T G Y H U J K` play C to C,
   `Z` / `X` move an octave down / up.
-- Web MIDI input is enabled with audio where the browser has it (not Safari).
-- Songs: pick one and press Play; Loop repeats it. Load a `.mid` with the file picker or
-  drop it anywhere on the page. Playback is monophonic with last-note priority, as in the
-  plugin: overlapping notes glide.
+- Web MIDI input is enabled with audio where the browser has it (not Safari). Unplugging a
+  controller releases the notes it was holding.
+- Songs: pick one and press Play. At a song's end, **Once** stops, **Loop song** plays it
+  again and **Play all** (the default) plays the next one in the list after 1.5 s, wrapping
+  round. A change of mode during a song applies at its end; the page remembers the mode in
+  this browser. Load a `.mid` with the file picker or drop it anywhere on the page.
+  Playback is monophonic with last-note priority, as in the plugin: overlapping notes
+  glide. Where a pitch is struck again on the tick its previous note ends, the parser puts
+  the note-off first, so it sounds twice.
 - LFO 1 and LFO 2: with **Sync** off an LFO runs at Rate in Hz; with it on, at its Ratio
   to the note frequency (x 1/4 to x 8, the plugin's list). The control not in use is dimmed.
 - The note highway is the page's background: a road from the horizon down to the
@@ -79,7 +86,6 @@ cp ../out/song/o_holy_night.mid songs/ && node tools/embed-songs.mjs
 | `qs-api.js` | JS wrapper over `qs.wasm`, used by the worker and the tests |
 | `plot.js` | Canvas2D wavefunction plot and its readout line |
 | `landscape.js` | Background scenery: each snapshot becomes a phase-coloured terrain ridge at the piano's edge that flows to the horizon; drawn into a detached canvas that the highway paints under its road, so the page has one animated background layer |
-| `waterfall.js` | WebGL2 history waterfall; no longer on the page, kept for its row test |
 | `midi.js`, `player.js` | MIDI file parser and the look-ahead scheduler |
 | `keyboard.js` | On-screen piano and computer-keyboard play |
 | `highway.js` | Note highway: the background road of song notes coming to the keys and live notes leaving them, and its snow |
@@ -96,5 +102,6 @@ node test/node_test.mjs
 It rebuilds `qs.wasm`, builds `test/native_harness.cpp` with g++ from the same
 `engine.cpp`, compares wasm with native sample by sample and `analyse()` by value, checks
 presets and ranges against the plugin's sources, tests the MIDI parser, the scheduler, the
-worklet (under stubbed AudioWorklet globals), the analysis debounce and `main.js` (under a
-stub DOM), and reports the solver speed. It does not open a browser or play audio.
+worklet (under stubbed AudioWorklet globals), the analysis debounce, the plot's scale, the
+scenery and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the song modes),
+and reports the solver speed. It does not open a browser or play audio.

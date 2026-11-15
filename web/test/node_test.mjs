@@ -269,6 +269,58 @@ console.log('\n-- MIDI parser and scheduler');
   }
 }
 
+// a Standard MIDI File from tracks of [deltaTicks, ...eventBytes] (tpq 480 unless given)
+function smf(tracks, tpq = 480) {
+  const vl = (v) => { const out = [v & 0x7f]; while ((v >>= 7)) out.unshift((v & 0x7f) | 0x80); return out; };
+  const u32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const bytes = [0x4d, 0x54, 0x68, 0x64, ...u32(6), 0, tracks.length > 1 ? 1 : 0, 0, tracks.length, (tpq >> 8) & 255, tpq & 255];
+  for (const t of tracks) {
+    const body = [];
+    for (const [dt, ...ev] of t) body.push(...vl(dt), ...ev);
+    body.push(0, 0xff, 0x2f, 0);
+    bytes.push(0x4d, 0x54, 0x72, 0x6b, ...u32(body.length), ...body);
+  }
+  return new Uint8Array(bytes);
+}
+
+console.log('\n-- MIDI parser edge cases and loop switch-off');
+{
+  const order = (song) => song.events.map((e) => `${e.type === 'noteOn' ? 'on' : 'off'}${e.note}@${e.time}`).join(' ');
+  // (a) C4 struck again where it ends, the new note-on written before the old note-off
+  const a = parseMidi(smf([[[0, 0x90, 60, 100], [480, 0x90, 60, 100], [0, 0x80, 60, 0], [480, 0x80, 60, 0]]]));
+  check(order(a) === 'on60@0 off60@0.5 on60@0.5 off60@1', `a repeated note whose note-on is written first still sounds twice (${order(a)})`);
+  // (b) a zero-length note keeps on then off
+  const b = parseMidi(smf([[[0, 0x90, 60, 100], [0, 0x80, 60, 0], [480, 0x90, 62, 100], [480, 0x80, 62, 0]]]));
+  check(order(b) === 'on60@0 off60@0 on62@0.5 off62@1', `a zero-length note stays on then off (${order(b)})`);
+  // (c) format 1, the hand-off across tracks: track 1 strikes C4 at 480, track 2 ends C4 at 480
+  const c = parseMidi(smf([[[480, 0x90, 60, 100], [480, 0x80, 60, 0]], [[0, 0x90, 60, 100], [480, 0x80, 60, 0]]]));
+  check(c.format === 1 && order(c) === 'on60@0 off60@0.5 on60@0.5 off60@1', `format 1: the note-off on another track comes before the new note-on (${order(c)})`);
+  let err = '';
+  try { parseMidi(smf([[[0, 0x90, 60, 100], [480, 0x80, 60, 0]]], 0)); } catch (e) { err = e.message; }
+  check(/time division/.test(err), `a header with 0 ticks per quarter note is rejected ("${err}")`);
+
+  // unticking Loop in the last lookahead of a pass, or in the gap, ends after that pass
+  const song = parseMidi(base64ToBytes(SONGS[0].b64));
+  for (const before of [2, 0.1, -0.2]) {  // seconds before the end of pass 1 (negative: in the gap)
+    let t = 10, timerFn = null, ended = null;
+    const posted = [];
+    const pl = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+    pl.onEnd = () => { ended = t; };
+    pl.start(song, { loop: true, startDelay: 0.1 });
+    const end = 10.1 + song.duration;
+    let off = null;
+    while (timerFn && t < end + 3 * pl.passLength()) {
+      t += 0.025;
+      if (off === null && t >= end - before) { pl.setLoop(false); off = t; }
+      timerFn();
+    }
+    const ons = posted.filter((m) => m.type === 'noteOn').length;
+    const due = Math.max(end, off);  // the song's end, or at once in the gap
+    check(ons === song.noteCount && ended !== null && ended - due < 0.05 && !pl.playing,
+      `Loop off ${before > 0 ? `${before} s before the end` : `${-before} s into the gap`}: one pass of ${song.noteCount} notes (posted ${ons}), stops ${ended !== null ? (ended - due).toFixed(3) : 'never'} s after ${before > 0 ? "the song's end" : 'the switch'}`);
+  }
+}
+
 // ---------------------------------------------------------------- 4b. note highway
 console.log('\n-- note highway (approach and recede mappings, song window, loop passes, live-note log, key lanes)');
 {
@@ -512,6 +564,50 @@ console.log('\n-- worklet.js under stubbed AudioWorkletGlobalScope');
   }
   const more = node.port.sent.slice(before).filter((m) => m.type === 'snapshot').length;
   check(more >= 9 && more <= 11, `with the main thread returning buffers, ${more} snapshots in 160 ms of audio (~60/s)`);
+
+  // Live (untimed) taps sent before the engine renders land on one frame. A minimum
+  // gate keeps them audible: the release waits until 30 ms after the note started.
+  const tap = async (msgs, { later = [] } = {}) => {
+    globalThis.currentFrame = 0;  // the clock does not move while the device opens
+    const pr = new Processor({ processorOptions: { wasmBytes: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) } });
+    const to = (m) => pr.port.onmessage({ data: m });
+    to({ type: 'params', values: packed });
+    to({ type: 'eRef', value: eRef });
+    for (const m of msgs) to(m);  // before ready: queued at frame 0
+    for (let i = 0; i < 100 && !pr.ready; ++i) await new Promise((r) => setTimeout(r, 10));
+    const out = new Float32Array(120 * 128);
+    const heldAfter = [];
+    for (let q = 0; q < 120; ++q) {
+      globalThis.currentFrame = q * 128;
+      for (const [atQ, m] of later) if (atQ === q) to(m);
+      const L = new Float32Array(128);
+      pr.process([], [[L, new Float32Array(128)]]);
+      out.set(L, q * 128);
+      heldAfter.push(pr.held.length);
+    }
+    const peak = (a, b) => { let v = 0; for (let i = Math.round(a * SR); i < Math.round(b * SR); ++i) v = Math.max(v, Math.abs(out[i])); return v; };
+    return { pr, peak, heldAfter };
+  };
+  {
+    const { pr, peak } = await tap([{ type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' }, { type: 'noteOff', note: 57, source: 'keys' }]);
+    check(peak(0, 0.32) > 0.1 && pr.held.length === 0 && pr.gated === null && pr.queue.length === 0,
+      `a tap sent before the engine is ready sounds (peak ${peak(0, 0.32).toFixed(3)}) and is released after the gate`);
+  }
+  {
+    // pressed, released and pressed again before the first render, released 200 ms later:
+    // the second press owns the release, so the note is not cut at 30 ms
+    const { pr, peak, heldAfter } = await tap([
+      { type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' }, { type: 'noteOff', note: 57, source: 'keys' },
+      { type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' },
+    ], { later: [[75, { type: 'noteOff', note: 57, source: 'keys' }]] });
+    check(heldAfter[20] === 1 && heldAfter[74] === 1 && heldAfter[75] === 0 && peak(0.1, 0.19) > 0.1 && pr.queue.length === 0,
+      `a key struck again within the gate keeps sounding until its own release (peak 100..190 ms ${peak(0.1, 0.19).toFixed(3)})`);
+  }
+  {
+    // a live release after the gate is applied on its own frame, not deferred
+    const { pr, heldAfter } = await tap([], { later: [[0, { type: 'noteOn', note: 57, velocity: 0.8, source: 'keys' }], [40, { type: 'noteOff', note: 57, source: 'keys' }]] });
+    check(heldAfter[39] === 1 && heldAfter[40] === 0 && pr.gated === null, 'a live release later than the gate applies in its own quantum');
+  }
 }
 
 // ---------------------------------------------------------------- 6. analysis debounce
@@ -559,7 +655,36 @@ console.log('\n-- analysis scheduler (debounce, publish 0 while pending)');
   await advance(150);
   resolveRun({ eRef: 3.5 }); await null; await null;
   check(runs.length === 3 && published.at(-1) === 3.5, 'the newest inputs are analysed and published');
+  // away and back inside the debounce: the analysed result comes back without a new run
+  sched.update({ ...DEFAULTS, depth: 8 });
+  check(published.at(-1) === 0, 'a change publishes 0');
+  await advance(50);
+  sched.update({ ...DEFAULTS, depth: 7 });
+  await advance(300);
+  check(runs.length === 3 && published.at(-1) === 3.5 && !sched.isPending, `back to the analysed inputs within the debounce republishes their eRef (${published.slice(-2).join(' -> ')}, ${runs.length} runs)`);
   resolveRun = null;
+}
+
+// ---------------------------------------------------------------- 6b. plot scale
+console.log('\n-- plot scale (non-finite snapshots)');
+{
+  const { PlotView } = await import('../plot.js');
+  const pv = new PlotView({ getContext: () => ({}) });
+  const eng = qs.createEngine(512); eng.prepare(SR, 128);
+  eng.setParams(packParams(DEFAULTS)); eng.noteOn(220, 0.8);
+  const l = new Float32Array(128), r = new Float32Array(128);
+  for (let i = 0; i < 20; ++i) eng.process(l, r, 128);
+  const good = eng.snapshot();
+  const bad = good.slice(); bad.fill(NaN, SNAP_HEADER, SNAP_HEADER + 3 * 512);
+  pv.setSnapshot(good);
+  pv.setSnapshot(bad);
+  pv.setSnapshot(good);
+  check(Number.isFinite(pv.ampScale) && pv.ampScale > 0 && Number.isFinite(pv.probScale) && pv.probScale > 0,
+    `a NaN snapshot does not latch the plot's scales (amp ${pv.ampScale}, prob ${pv.probScale})`);
+  const latched = new PlotView({ getContext: () => ({}) });
+  latched.ampScale = NaN; latched.probScale = NaN;
+  latched.setSnapshot(good);
+  check(Number.isFinite(latched.ampScale) && latched.ampScale > 0 && Number.isFinite(latched.probScale), 'a non-finite scale recovers on the next clean snapshot');
 }
 
 // ---------------------------------------------------------------- 7. speed
@@ -622,20 +747,6 @@ console.log('\n-- substeps (solver steps per sample) vs note, Probe presets; CPU
     }
     console.log(`${name.padEnd(12)} ${cells.join('  ')}`);
   }
-}
-
-// ---------------------------------------------------------------- 7c. waterfall row
-{
-  const { normaliseRow, TEX_WIDTH } = await import('../waterfall.js');
-  const eng = qs.createEngine(512); eng.prepare(SR, 128);
-  eng.setParams(packParams(applyPreset(DEFAULTS, 1))); eng.noteOn(220, 0.8);
-  const l = new Float32Array(128), r = new Float32Array(128);
-  for (let i = 0; i < 40; ++i) eng.process(l, r, 128);
-  const row = new Float32Array(4 * TEX_WIDTH);
-  const n = normaliseRow(eng.snapshot(), row);
-  let maxAbs = 0, maxB = 0, maxA = 0;
-  for (let i = 0; i < n; ++i) { maxAbs = Math.max(maxAbs, Math.hypot(row[4 * i], row[4 * i + 1])); maxB = Math.max(maxB, row[4 * i + 2]); maxA = Math.max(maxA, row[4 * i + 3]); }
-  check(n === 512 && maxAbs <= 1.0001 && maxAbs > 0.99 && maxB === 1 && maxA <= 1 && maxA > 0, `waterfall row: n ${n}, peak |(R,G)| ${maxAbs.toFixed(4)}, peak B ${maxB}, peak A ${maxA.toFixed(3)}`);
 }
 
 // ---------------------------------------------------------------- 7e. background scenery

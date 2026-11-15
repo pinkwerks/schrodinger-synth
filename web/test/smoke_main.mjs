@@ -1,12 +1,15 @@
 // Runs main.js under Node with a stub DOM, to catch load-time and wiring errors
-// without a browser. Not a rendering test: canvases are stubs and WebGL2 is
-// reported as unavailable. It checks that:
+// without a browser. Not a rendering test: canvases are stubs. It checks that:
 //   - main.js and every module it imports load and boot;
 //   - qs.wasm is fetched and the analysis worker protocol publishes an eRef;
 //   - Start audio builds the worklet node and sends params + eRef;
 //   - a computer-keyboard key sends noteOn / noteOff with a velocity;
 //   - a preset button changes params and re-runs analysis (0 published first);
-//   - a snapshot from the real engine goes through the frame loop and is recycled.
+//   - a snapshot from the real engine goes through the frame loop and is recycled;
+//   - keys resume a context the browser suspended but not one the user paused;
+//   - an unplugged MIDI input releases its notes; the song controls give focus back;
+//   - the song mode (Once / Loop song / Play all) defaults to Play all, is remembered,
+//     and decides what happens at a song's end.
 //
 //   node web/test/smoke_main.mjs      (run by node_test.mjs)
 import { readFileSync } from 'node:fs';
@@ -33,12 +36,13 @@ function fakeElement(id = '') {
         (m[type] ??= []).push(fn);
         listeners.set(proxy, m);
       };
-      if (prop === 'getContext') return (kind) => (kind === 'webgl2' ? null : id === 'highway' ? highwayContext() : fakeElement());
+      if (prop === 'getContext') return () => (id === 'highway' ? highwayContext() : fakeElement());
       if (prop === 'appendChild' || prop === 'append' || prop === 'add') return (...xs) => { store.children.push(...xs); return xs[0]; };
       if (prop === 'getBoundingClientRect') return () => (id === 'piano' ? PIANO_RECT : { left: 0, top: 0, width: 10, height: 100 });
       if (prop === 'clientWidth') return 800;
       if (prop === 'clientHeight') return id === 'highway' ? 900 : 200;  // the highway covers an 800 x 900 viewport
       if (prop === 'contains') return () => true;
+      if (prop === 'blur') return () => { store.blurs = (store.blurs || 0) + 1; };
       const f = fakeElement();
       store[prop] = f;
       return f;
@@ -123,7 +127,7 @@ let audioCtx = null;
 let nodePort = null;
 globalThis.AudioContext = class {
   constructor() { this.state = 'suspended'; this.sampleRate = 48000; this.currentTime = 0; this.baseLatency = 0.005; this.destination = {}; audioCtx = this; }
-  async resume() { this.state = 'running'; }
+  async resume() { this.resumes = (this.resumes || 0) + 1; if (!this.holdResume) this.state = 'running'; }
   async suspend() { this.state = 'suspended'; }
   get audioWorklet() { return { addModule: async (url) => { this.module = String(url); } }; }
 };
@@ -140,6 +144,23 @@ globalThis.GainNode = class { constructor(ctx, o) { this.gain = { value: o.gain,
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
+// per-browser storage
+const stored = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: { getItem: (k) => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => { stored.set(k, String(v)); } },
+});
+// Web MIDI: two inputs
+const midiInputs = new Map([['a', { id: 'a', name: 'Pad A' }], ['b', { id: 'b', name: 'Pad B' }]]);
+let midiAccess = null;
+navigator.requestMIDIAccess = async () => (midiAccess = { inputs: midiInputs, onstatechange: null });
+
+// the page's NoteHighway, caught when main.js gives it its scenery (same module instance)
+const { NoteHighway } = await import(pathToFileURL(join(web, 'highway.js')).href);
+let pageHighway = null;
+const setBackground = NoteHighway.prototype.setBackground;
+NoteHighway.prototype.setBackground = function (bg) { pageHighway = this; return setBackground.call(this, bg); };
+
 await import(pathToFileURL(join(web, 'main.js')).href);
 for (let i = 0; i < 100 && !workerMessages.includes('analyse'); ++i) await tick();
 await tick(); await tick();
@@ -150,6 +171,9 @@ check(workerMessages[0] === 'init' && workerMessages.includes('analyse'), `analy
 check(!/error|fail/i.test(document.getElementById('status').textContent), `status: "${document.getElementById('status').textContent}"`);
 check(document.getElementById('groups').children.length === 6, 'six control groups built (LFO 1 and LFO 2 rows)');
 check(document.getElementById('presets').children.length === 4, 'four preset buttons');
+const $ = (id) => document.getElementById(id);
+check($('modeAll').checked === true && $('modeOnce').checked === false && $('modeLoop').checked === false && !stored.has('songMode'),
+  'song mode defaults to Play all');
 
 await fire(document.getElementById('audio'), 'click');
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
@@ -186,7 +210,7 @@ eng.process(l, r, 128);
 const snaps = [eng.snapshot(), eng.snapshot()].map((s) => { const b = new Float32Array(16 + 4 * 1024); b.set(s); return b; });
 for (const s of snaps) nodePort.onmessage({ data: { type: 'snapshot', buffer: s, count: 16 + 4 * 512 } });
 const nBefore = nodeMessages.length;
-const hw = document.getElementById('highway').noteHighway;
+const hw = pageHighway;
 const scenery = hw && hw.background;
 const sceneryVersion = scenery ? scenery.version : -1;
 hwImages.length = 0;
@@ -300,6 +324,110 @@ check(!!scenery && scenery.version > sceneryVersion && hwImages[0] === scenery.c
     `engine: notes posted before Key + keep their pitch, later ones are +1, the sounding note's note-off keeps its pitch (${ons.map((m) => m.note).join(',')}; off ${firstOff && firstOff.note})`);
   await fire(document.getElementById('play'), 'click');  // Stop
   await fire(document.getElementById('transposeReset'), 'click');
+}
+
+// ---- focus: the song controls hand the keys back after use
+await fire($('song'), 'change');
+await fire($('songFile'), 'change');
+await fire($('modeAll'), 'click');
+check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 1, 'choosing a song, loading a file or clicking a song mode blurs the control');
+
+// ---- audio resume: keys resume a context the browser suspended, never a deliberate pause
+{
+  const press = (code = 'KeyA') => {
+    for (const fn of winListeners.keydown || []) fn({ code, repeat: false, target: {}, preventDefault() {} });
+    for (const fn of winListeners.keyup || []) fn({ code, target: {}, preventDefault() {} });
+  };
+  check(audioCtx.state === 'running', 'audio is running');
+  await fire($('audio'), 'click');  // Pause audio
+  const r0 = audioCtx.resumes;
+  press(); await tick();
+  check(audioCtx.state === 'suspended' && audioCtx.resumes === r0, 'after Pause audio a key does not resume audio');
+  await fire($('audio'), 'click');  // Resume audio
+  check(audioCtx.state === 'running', 'the audio button resumes it');
+  // a touch tap's pointerdown has no user activation: the browser keeps the context suspended
+  audioCtx.state = 'suspended';
+  audioCtx.holdResume = true;
+  const r1 = audioCtx.resumes;
+  press(); await tick();
+  check(audioCtx.resumes === r1 + 1, 'a key tries to resume a context the browser left suspended');
+  audioCtx.holdResume = false;
+  await fire($('piano'), 'pointerup'); await tick();
+  check(audioCtx.state === 'running', 'the tap\'s pointerup on the piano resumes it');
+}
+
+// ---- Web MIDI: unplugging an input releases only its notes
+{
+  check(!!midiAccess && typeof midiInputs.get('a').onmidimessage === 'function' && /Pad A, Pad B/.test($('midi').textContent), `MIDI inputs attached ("${$('midi').textContent}")`);
+  const from = (id, data) => midiInputs.get(id).onmidimessage({ data, target: midiInputs.get(id) });
+  const at = nodeMessages.length;
+  from('a', [0x90, 64, 100]);
+  from('b', [0x90, 67, 100]);
+  for (const fn of winListeners.keydown || []) fn({ code: 'KeyA', repeat: false, target: {}, preventDefault() {} });
+  const unplug = nodeMessages.length;
+  const pad = midiInputs.get('a');
+  midiInputs.delete('a');
+  midiAccess.onstatechange({ port: { id: 'a', type: 'input', state: 'disconnected' } });
+  const released = nodeMessages.slice(unplug).map((x) => x.m).map((m) => `${m.type}:${m.note ?? ''}`).join(',');
+  check(released === 'noteOff:64' && $('midi').textContent === 'MIDI: Pad B', `unplugging Pad A releases its note only (${released}; "${$('midi').textContent}")`);
+  from('b', [0x80, 67, 0]);
+  for (const fn of winListeners.keyup || []) fn({ code: 'KeyA', target: {}, preventDefault() {} });
+  midiInputs.set('a', pad);
+  check(nodeMessages.slice(at).filter((x) => x.m.type === 'noteOn').length === 3, 'three notes were played');
+}
+
+// ---- song mode: what happens at the end of a song
+{
+  const { parseMidi, base64ToBytes } = await import('../midi.js');
+  const { SONGS } = await import('../songs.js');
+  const song = parseMidi(base64ToBytes(SONGS[0].b64));
+  const songOns = (since) => nodeMessages.slice(since).map((x) => x.m).filter((m) => m.type === 'noteOn' && m.source === 'song');
+  const wait = async (n = 10) => { for (let i = 0; i < n; ++i) await tick(); };
+  const choose = async (id) => { $(id).checked = true; await fire($(id), 'change'); };
+  let now = 200;
+  const playFirst = async () => {
+    $('song').value = '0';
+    audioCtx.currentTime = now;
+    await fire($('play'), 'click');
+    return now + 0.1;  // the player's start delay
+  };
+
+  await choose('modeOnce');
+  check(stored.get('songMode') === 'once' && $('modeOnce').checked && !$('modeAll').checked, 'choosing Once is remembered');
+  let t0 = await playFirst();
+  audioCtx.currentTime = t0 + song.duration + 0.05;
+  let since = nodeMessages.length;
+  await wait();
+  check($('play').textContent === 'Play' && $('song').value === '0' && songOns(since).every((m) => m.time <= t0 + song.duration),
+    `Once: the song stops at its end ("${$('play').textContent}", song ${$('song').value})`);
+
+  // Loop song chosen while the song plays: the pass playing now loops
+  now = 400;
+  t0 = await playFirst();
+  await wait(2);
+  await choose('modeLoop');
+  since = nodeMessages.length;
+  const pass = song.duration + 0.5;  // with the loop gap
+  audioCtx.currentTime = t0 + pass + 0.05;
+  await wait();
+  const again = songOns(since).filter((m) => m.time >= t0 + pass - 1e-9);
+  check(stored.get('songMode') === 'loop' && $('play').textContent === 'Stop' && $('song').value === '0' && again.length > 0,
+    `Loop song, chosen during Once playback: the song plays again (${again.length} pass-2 notes so far)`);
+  await fire($('play'), 'click');  // Stop
+
+  now = 600;
+  await choose('modeAll');
+  t0 = await playFirst();
+  const end = t0 + song.duration;
+  audioCtx.currentTime = end + 0.05;
+  await wait();
+  since = nodeMessages.length;
+  audioCtx.currentTime = end + 0.05 + 1.5 + 2;  // past the gap, into the next song
+  await wait();
+  const next = songOns(since);
+  check(stored.get('songMode') === 'all' && $('song').value === '1' && $('play').textContent === 'Stop' && next.length > 0 && next.every((m) => m.time >= end + 1.5),
+    `Play all: the next song starts after the gap (song ${$('song').value}, ${next.length} notes from ${next.length ? (next[0].time - end).toFixed(2) : '-'} s after the end)`);
+  await fire($('play'), 'click');  // Stop
 }
 
 console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);
