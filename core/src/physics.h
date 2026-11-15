@@ -20,6 +20,13 @@ inline int driveStepOf(const Params& p) {
     return s == 0 ? 1 : s;
 }
 
+// A drive pair the engine latches (Engine::setDrive) and analyse() reports as driveValid:
+// finite, two distinct levels, and a dipole above 1e-6 of the grid's length (a step that
+// symmetry forbids leaves about 1e-15).
+inline bool drivePairUsable(real eFrom, real eTo, real dipole, real gridLength) {
+    return std::isfinite(eFrom) && std::isfinite(eTo) && std::isfinite(dipole) && eFrom != eTo && dipole > 1e-6 * gridLength;
+}
+
 inline real gridExtent(const Params& p) {
     switch (p.potential) {
         case Potential::Harmonic: return 40.0;

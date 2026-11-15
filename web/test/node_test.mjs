@@ -133,7 +133,8 @@ for (const { name, p } of presetParams) {
   check(dw.every((v, i) => Math.abs(v - dn[i]) <= 1e-9 * Math.max(1, Math.abs(dn[i]))),
     `${name}: analyse() drive pair matches native to 1e-9 (${dw.map((v) => v.toPrecision(8)).join(', ')})`);
   // the drive reaches the engine: while the note is held it runs at the analysed gap
-  const wantGap = p.driveAmount > 0 && dw[2] > 1e-5 ? Math.abs(dw[1] - dw[0]) : 0;
+  check(ana.driveValid === (natA.driveValid === 1), `${name}: analyse() driveValid matches native (${ana.driveValid})`);
+  const wantGap = p.driveAmount > 0 && ana.driveValid ? Math.abs(dw[1] - dw[0]) : 0;
   check(Math.abs(w.driveGap - wantGap) <= 1e-6 * Math.max(1, wantGap) && Math.abs(nativeGap - wantGap) <= 1e-6 * Math.max(1, wantGap),
     `${name}: drive gap in use mid-note ${w.driveGap.toFixed(6)} (wasm), ${nativeGap.toFixed(6)} (native), want ${wantGap.toFixed(6)}`);
   if (p.output === 3 || p.output === 4) {

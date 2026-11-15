@@ -99,13 +99,15 @@ export class QsWasm {
   // energy and population (Float64Array(levels), copies) are the most populated
   // eigenlevels of the initial packet, by population: the partials the Probe read-out plays.
   // drive is [driveFrom, driveTo, driveDipole] for setDrive: the main level, the level
-  // driveStep away, and |<to|x|from>| (all 0 when that level is off the spectrum).
+  // driveStep away, and |<to|x|from>| (all 0 when that level is off the spectrum); driveValid,
+  // whether the engine will drive that pair (qs::Analysis::driveValid).
   analyse(params, gridPoints = 512) {
     const eRef = this.x.qs_analyse(this.writeParams(params), gridPoints, this.analysisPtr);
     const a = this.f64(this.analysisPtr, this.x.qs_analysis_count());
     const n = Math.max(0, Math.min(64, a[5] | 0));
     return { eRef, valid: a[0] === 1, eRefRaw: a[1], eMean: a[2], eSpread: a[3], eClassical: a[4], levels: a[5],
-      energy: a.slice(6, 6 + n), population: a.slice(70, 70 + n), drive: [a[134], a[135], a[136]] };
+      energy: a.slice(6, 6 + n), population: a.slice(70, 70 + n), drive: [a[134], a[135], a[136]],
+      driveValid: a[137] === 1 };
   }
 
   createEngine(gridPoints = 512) {

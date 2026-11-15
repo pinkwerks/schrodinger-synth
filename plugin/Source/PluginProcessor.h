@@ -82,16 +82,13 @@ private:
     class AnalysisThread;
 
     // One analysis result for the engine: setReferenceEnergy(eRef) and setDrive(from, to,
-    // dipole). All 0 = not known (pending, or the analysis failed).
+    // dipole). All 0 = not known (pending, or the analysis failed); the pair is 0 also when
+    // the engine would not drive it (qs::Analysis::driveValid).
     struct AnalysisOut {
         double eRef = 0.0, driveFrom = 0.0, driveTo = 0.0, driveDipole = 0.0;
     };
-    // A pair the drive can use. The engine's own test (qs::Engine::setDrive) scales its
-    // threshold with the grid; this one only has to fall between a forbidden step's dipole
-    // (about 1e-15) and an allowed one's (0.01 and up).
-    static bool drivePairUsable(const AnalysisOut& r) noexcept {
-        return r.driveDipole > 1.0e-5 && std::not_equal_to<double>{}(r.driveFrom, r.driveTo);
-    }
+    // A pair the drive can use: only the engine's own test (driveValid) lets one through.
+    static bool drivePairUsable(const AnalysisOut& r) noexcept { return r.driveDipole > 0.0; }
 
     void renderRange(float* left, float* right, int from, int to) noexcept;
     void handleMidi(const juce::MidiMessage& m) noexcept;

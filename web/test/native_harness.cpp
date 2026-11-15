@@ -16,7 +16,7 @@
 //       qs_voice_process runs right after each qs_process on the same buffers.
 //   native_harness analyse p0 .. pN
 //       Prints "eRef <published> valid <0|1> raw <eRef> eMean <> eSpread <> eClassical <> levels <>
-//       driveFrom <> driveTo <> driveDipole <>".
+//       driveFrom <> driveTo <> driveDipole <> driveValid <0|1>".
 //   native_harness bench <grid> <steps> p0 .. pN
 //       noteOn at 110 Hz, then times <steps> solver steps. Prints "us_per_step <v>".
 #include <chrono>
@@ -63,8 +63,9 @@ int main(int argc, char** argv) {
         std::vector<double> a(static_cast<size_t>(qs_analysis_count()));  // the whole analysis buffer
         const double e = qs_analyse(p.data(), 512, a.data());
         std::printf("eRef %.17g valid %d raw %.17g eMean %.17g eSpread %.17g eClassical %.17g levels %d "
-                    "driveFrom %.17g driveTo %.17g driveDipole %.17g\n", e,
-                    static_cast<int>(a[0]), a[1], a[2], a[3], a[4], static_cast<int>(a[5]), a[134], a[135], a[136]);
+                    "driveFrom %.17g driveTo %.17g driveDipole %.17g driveValid %d\n", e,
+                    static_cast<int>(a[0]), a[1], a[2], a[3], a[4], static_cast<int>(a[5]), a[134], a[135], a[136],
+                    static_cast<int>(a[137]));
         return 0;
     }
     const bool voice = !std::strcmp(argv[1], "voice");

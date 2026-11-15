@@ -35,6 +35,7 @@
 //    6 .. 69   the n most populated levels' energies (by population; 0 past n)
 //   70 .. 133  their populations
 //  134 driveFrom  135 driveTo  136 driveDipole   the drive's level pair (qs::Analysis)
+//  137 driveValid (0/1)   the engine will drive that pair (its own test, Analysis::driveValid)
 //
 // The drive's pair reaches an engine through qs_set_drive(h, from, to, dipole), with the
 // values qs_analyse wrote (0, 0, 0 = not known), next to qs_set_reference_energy.
@@ -76,7 +77,7 @@ namespace {
 constexpr int kParamCount = 36;
 constexpr int kSnapHeader = 24;
 constexpr int kAnalysisLevels = 64;  // qs::Analysis::energy / population
-constexpr int kAnalysisCount = 6 + 2 * kAnalysisLevels + 3;
+constexpr int kAnalysisCount = 6 + 2 * kAnalysisLevels + 4;
 
 struct Handle {
     qs::Engine engine;
@@ -260,6 +261,7 @@ QS_API double qs_analyse(const double* params, int gridPoints, double* out) {
         out[6 + 2 * kAnalysisLevels] = a.driveFrom;
         out[7 + 2 * kAnalysisLevels] = a.driveTo;
         out[8 + 2 * kAnalysisLevels] = a.driveDipole;
+        out[9 + 2 * kAnalysisLevels] = a.driveValid ? 1.0 : 0.0;
     }
     return (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) ? a.eRef : 0.0;
 }

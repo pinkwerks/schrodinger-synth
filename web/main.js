@@ -70,13 +70,14 @@ const analysis = new AnalysisScheduler({
   }),
   publish: (value, result) => {
     eRef = value;
-    // one set with eRef; zeros while an analysis is pending (result null) or when it failed
-    const d = result && result.valid && Array.isArray(result.drive) ? result.drive.map(Number) : null;
+    // one set with eRef; zeros while an analysis is pending (result null), when it failed, or
+    // when the engine would not drive the pair (the analysis's driveValid, its own test)
+    const d = result && result.valid && result.driveValid && Array.isArray(result.drive) ? result.drive.map(Number) : null;
     drive = d && d.length === 3 && d.every(Number.isFinite) ? d : [0, 0, 0];
     post({ type: 'eRef', value, drive });
     // "Drive to" is dimmed while the analysis finds no level the drive can reach (off the
     // spectrum, or forbidden by symmetry); a pending analysis leaves it as it was
-    if (result && !result.error) controls.get('driveStep')?.wrap.classList.toggle('inactive', !(drive[2] > 1e-5 && drive[0] !== drive[1]));
+    if (result && !result.error) controls.get('driveStep')?.wrap.classList.toggle('inactive', !(drive[2] > 0));
     // the scene's lanes glow at the partials the physics plays: the analysed levels
     highway.setLevels?.(value > 0 && result && result.energy ? { eRef: value, energy: result.energy, population: result.population } : null);
     // the plot's readout line shows the eRef in use; only a failure is reported here

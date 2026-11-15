@@ -58,7 +58,9 @@ enum class Output : int {
     // wavenumber. Probe: a local plane-wave split from psi and its central difference at the
     // probe, with the wavenumber sqrt(2 m |E - V|) the packet has there; exact for one plane
     // wave, a component of wavenumber k' leaks about |k' - k| / 2k into the other ear, and a
-    // standing wave or an evanescent tail sounds in both.
+    // standing wave or an evanescent tail sounds in both. Near a turning point (V = E) that
+    // wavenumber is floored at the Airy scale (2 m |V'|)^(1/3) and at the packet's momentum
+    // spread 1 / (2 sigma), so L + R stays near Mono's level there.
     Direction = 4,
 };
 
@@ -146,14 +148,21 @@ struct Params {
     real driveAmount = 0.0;  // 0..1: a dipole drive A sin(omega t) x tuned to the gap between the
                              // packet's main level and the level driveStep away (setDrive), so the
                              // population swings between the two (Rabi oscillation) at
-                             // Omega = driveAmount x 0.25 x eRef, A capped at Tilt's full field
+                             // Omega = driveAmount x 0.25 x eRef, A capped at Tilt's full field.
+                             // The field is held between control ticks (16 or more per drive
+                             // cycle) and applied as a phase kick exp(-i A sin tau x) before each
+                             // sample's solver steps (each hop's in Scan), so it never rebuilds
+                             // the solver's coefficients
     int driveStep = 1;       // +-1..3: the drive's target level, counted from the main level
     int probeFollow = 0;     // Probe: 1 = the read point is the packet's smoothed mean position
-                             // <x> (two one-poles of 8 ms) plus probePos; not in Position output
-    real probeWidth = 0.0;   // 0..6 (x): Probe reads a window instead of a point, a triangle of
-                             // half-width dx + w/2 carrying the packet's local wavelength there, so
-                             // a plane wave of that wavelength keeps its level; 0 = a point
-                             // (linear interpolation between the two nearest grid points)
+                             // <x> plus probePos; not in Position output. <x> is averaged over
+                             // each control interval (so the packet's swing at the note frequency
+                             // cannot alias), then smoothed by two one-poles of 8 ms
+    real probeWidth = 0.0;   // 0..6 (x units): Probe reads a window instead of a point, a triangle
+                             // of half-width dx + w/2 carrying the packet's local wavelength (from
+                             // V averaged over the window), so a plane wave of that wavelength keeps
+                             // its level; 0 = a point (linear interpolation between the two nearest
+                             // grid points). With Follow packet the window moves every sample.
 };
 
 // Result of analyse(): the spectrum the probe will play, from the static
@@ -173,6 +182,9 @@ struct Analysis {
     // with |<to|x|from>| in x units. All 0 when that level is off the spectrum; the dipole
     // is about 0 when parity forbids the step (a symmetric potential and an even step).
     real driveFrom = 0, driveTo = 0, driveDipole = 0;
+    // The engine will drive this pair (setDrive's own test, with this grid's length): a host
+    // that dims the drive's controls reads this rather than a threshold of its own.
+    bool driveValid = false;
 };
 
 // Most solver steps one voice takes per audio sample (Probe) or per hop (Scan): its CPU
@@ -232,7 +244,7 @@ public:
     // RT. The drive's levels from Analysis (driveFrom, driveTo, driveDipole); (0, 0, 0) = not
     // known yet. Latched at noteOn like the reference energy: a held note keeps its pair (moving
     // the potential under it detunes the drive: the swing gets faster and shallower), and a note
-    // that started without a valid pair (dipole > 1e-6 x grid length, eFrom != eTo) adopts the
+    // that started without a valid pair (the test behind Analysis::driveValid) adopts the
     // first valid one. The drive runs at the gap the solver evolves the pair at, so a capped or
     // re-gauged note stays on resonance.
     void setDrive(real eFrom, real eTo, real dipole);
@@ -255,6 +267,9 @@ public:
     real norm() const;
     real energy() const;    // <H> in the physical gauge
     int substeps() const;
+    // Crank-Nicolson factorisations since construction: one per change of dt or V (the drive
+    // does not cause any; it acts as a kick between steps).
+    std::uint64_t coefficientRebuilds() const;
     // The steps per sample the note wants, without PolyEngine's cap (1..kMaxSubsteps); 0 when
     // idle or in Scan, whose steps run once per 64-sample hop and cost little.
     int substepNeed() const;

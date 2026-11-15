@@ -90,13 +90,13 @@ private:
     }
 
     // eRef 0 tells the engine to use its classical estimate; a pair of zeros, that no
-    // drive pair is known.
+    // pair the engine would drive is known.
     static AnalysisOut analyse(const qs::Params& p) {
         AnalysisOut out;
         try {
             const qs::Analysis a = qs::Engine::analyse(p, kGridPoints);
             if (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) out.eRef = a.eRef;
-            if (a.valid && std::isfinite(a.driveFrom) && std::isfinite(a.driveTo) && std::isfinite(a.driveDipole)) {
+            if (a.valid && a.driveValid) {
                 out.driveFrom = a.driveFrom;
                 out.driveTo = a.driveTo;
                 out.driveDipole = a.driveDipole;

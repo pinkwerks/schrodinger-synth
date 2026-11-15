@@ -261,14 +261,24 @@ struct Engine::Impl {
     real drivePhase0 = 0, driveT0 = 0;
     real driveA = 0;                   // field amplitude this control tick
     bool driving = false;              // the drive is on this control tick
-    bool coefDrive = false;            // the CN coefficients include driveD x
-    real driveD = 0;
+    // The field D is held between updates and applied as a kick exp(-i D tau x_j) before each
+    // sample's solver steps (per hop in Scan), so the solver's coefficients stay H0's: one
+    // complex multiply per grid point per sample, where a field inside H would refactorise
+    // the tridiagonal at every update (about 1.4 solver steps).
+    std::vector<real> kickC, kickS;    // cos and -sin of D tau x_j for the field in use
+    bool kickOn = false;               // the drive kicks the state (driving, D != 0)
+    std::uint64_t coefRebuilds = 0;    // test hook (Engine::coefficientRebuilds)
 
     // Probe read-out beyond the point read (Follow packet, Probe width, Position, Direction),
     // set up per control tick by readSetup().
     real follow1 = 0, follow2 = 0;     // two cascaded one-poles on <x>; follow2 offsets the probe
     bool following = false;            // follow2 is in probeEff (Follow on, or gliding back to 0)
-    bool rampOn = false;               // following with a point read: the index ramps per sample
+    // Follow on: <x> summed at every sample of the control interval, so a control tick sees its
+    // average (a box filter whose nulls fall on the notes that would alias to near 0 Hz).
+    bool followMeasure = false;
+    real followSum = 0;
+    int followCount = 0;
+    bool rampOn = false;               // following (not Position): the read point ramps per sample
     bool rampWas = false;              // rampOn at the previous control tick
     real rampPos = 0, rampStep = 0, rampTarget = 0;  // fractional grid index, step per sample
     bool winOn = false;                // Probe width > 0
@@ -279,6 +289,7 @@ struct Engine::Impl {
     std::vector<real> winW[2];         // window weights (already divided by their norm) per ear
     int winLo[2] = {0, 0}, winHi[2] = {-1, -1};
     real dirScale = 0;                 // Direction: 1 / (2 dx k_num)
+    real mEffRead = 1;                 // the mass (knob and LFO) the window's wavenumber uses
 
     // Scan Position: equal-power pan weights across the band
     std::vector<real> panL, panR;
@@ -316,6 +327,8 @@ struct Engine::Impl {
         fft.init(kTable);
         for (auto* a : {&tabPrevR, &tabPrevI, &tabCurR, &tabCurI, &fr, &fi}) a->assign(kTable, 0.0);
         for (auto& w : winW) w.assign(n, 0.0);
+        kickC.assign(n, 1.0);
+        kickS.assign(n, 0.0);
         panL.resize(kTable);
         panR.resize(kTable);
         for (int k = 0; k < kTable; ++k) {
@@ -563,21 +576,11 @@ struct Engine::Impl {
     }
 
     void rebuildCoefficients() {
-        if (coefDrive) rebuildCoefficientsOf<true>();
-        else rebuildCoefficientsOf<false>();
-    }
-
-    // Drive: H also has the drive's field driveD x (moments(), energy() and the snapshot's
-    // V leave it out: they describe H0).
-    template <bool Drive>
-    void rebuildCoefficientsOf() {
         const real alpha = 0.5 * dt;
         const real bI = alpha * offE;  // b = i * bI
         real prevCr = 0.0, prevCi = 0.0;
         for (int j = 0; j < n; ++j) {
-            real dj;
-            if (Drive) dj = invMdx2 + v[j] - eShift + driveD * x[j];
-            else dj = invMdx2 + v[j] - eShift;
+            const real dj = invMdx2 + v[j] - eShift;
             ad[j] = alpha * dj;
             gam[j] = alpha * absorb[j];  // H gets -i Gamma: a_j = (1 + alpha Gamma) + i alpha d_j
             // m_j = a_j - b c'_{j-1};  a_j = 1 + i ad_j;  b c' = (-bI ci, bI cr)
@@ -593,6 +596,7 @@ struct Engine::Impl {
             prevCi = cpi[j];
         }
         coefDt = dt;
+        ++coefRebuilds;
     }
 
     void ensureCoefficients() {
@@ -664,8 +668,7 @@ struct Engine::Impl {
     }
 
     bool drivePairValid(real eFrom, real eTo, real dipole) const {
-        return std::isfinite(eFrom) && std::isfinite(eTo) && std::isfinite(dipole) && eFrom != eTo &&
-               dipole > 1e-6 * (xMax - xMin);
+        return drivePairUsable(eFrom, eTo, dipole, xMax - xMin);
     }
 
     // Takes the last setDrive() pair; the phase starts at 0 now. The caller sets driveOmega
@@ -687,11 +690,7 @@ struct Engine::Impl {
         driving = driveLatched && driveEff > 0.0 && driveOmega > 0.0;
         if (!driving) {
             driveA = 0.0;
-            if (coefDrive) {  // the drive turned off: back to H0's coefficients
-                coefDrive = false;
-                driveD = 0.0;
-                coefDt = -1.0;
-            }
+            kickOn = false;
             return;
         }
         const real omega = driveEff * kDriveRabi * eRefUsed;
@@ -699,11 +698,44 @@ struct Engine::Impl {
         driveA = std::min(omega / driveDipole, cap);
     }
 
-    // The field at sim time tMid, held until the next update.
+    // The field at sim time tMid, held until the next update: its kick over one sample (one
+    // hop in Scan), exp(-i D tau x_j), by a phasor recurrence over j in four interleaved
+    // chains (a quarter of the grid each) so the multiplies overlap.
     void setDriveField(real tMid) {
-        driveD = driveA * std::sin(drivePhase0 + driveOmega * (tMid - driveT0));
-        coefDrive = true;
-        coefDt = -1.0;
+        const real d = driveA * std::sin(drivePhase0 + driveOmega * (tMid - driveT0));
+        kickOn = d != 0.0;
+        if (!kickOn) return;
+        const real a = d * tau;
+        const int q = n / 4;
+        const real sc = std::cos(a * dx), ss = -std::sin(a * dx);
+        real c[4], z[4];
+        for (int g = 0; g < 4; ++g) {
+            c[g] = std::cos(a * x[g * q]);
+            z[g] = -std::sin(a * x[g * q]);
+        }
+        for (int k = 0; k < q; ++k) {
+            for (int g = 0; g < 4; ++g) {
+                kickC[g * q + k] = c[g];
+                kickS[g * q + k] = z[g];
+                const real c2 = c[g] * sc - z[g] * ss;
+                z[g] = c[g] * ss + z[g] * sc;
+                c[g] = c2;
+            }
+        }
+        for (int j = 4 * q; j < n; ++j) {
+            kickC[j] = std::cos(a * x[j]);
+            kickS[j] = -std::sin(a * x[j]);
+        }
+    }
+
+    void applyKick() {
+        const real* kc = kickC.data();
+        const real* ks = kickS.data();
+        for (int j = 0; j < n; ++j) {
+            const real r = QR[j] * kc[j] - QI[j] * ks[j];
+            QI[j] = QR[j] * ks[j] + QI[j] * kc[j];
+            QR[j] = r;
+        }
     }
 
     void initScanRegion() {
@@ -876,10 +908,15 @@ struct Engine::Impl {
 
     // Per control tick (Probe): the two one-poles move toward <x> while Follow packet is on
     // (not in Position output), and back toward 0 once it is off, so switching it either way
-    // on a held note glides instead of jumping; their output offsets the probe.
+    // on a held note glides instead of jumping; their output offsets the probe. <x> is the
+    // average over the samples since the last tick: the packet's own swing at the note
+    // frequency would otherwise alias, near multiples of sr / interval, to a slow wander.
     void updateFollow() {
         const bool on = p.probeFollow != 0 && p.output != Output::Position;
-        const real target = on ? meanPosition() : 0.0;
+        const real target = on ? (followCount > 0 ? followSum / followCount : meanPosition()) : 0.0;
+        followSum = 0.0;
+        followCount = 0;
+        followMeasure = on;
         const real alpha = 1.0 - std::exp(-controlInterval / (kFollowSeconds * sr));
         follow1 += alpha * (target - follow1);
         follow2 += alpha * (follow1 - follow2);
@@ -933,8 +970,8 @@ struct Engine::Impl {
 
     // The probe read state for the current control tick. A point read at probeEff unless
     // Follow, a window, Position or Direction is in use (readSetup). Idempotent between
-    // control ticks, so beginBlock() can re-run it: the ramp of a followed point read,
-    // which has history, moves only in tickProbe().
+    // control ticks, so beginBlock() can re-run it: the ramp of a followed read (point or
+    // window), which has history, moves only in tickProbe() and preSample().
     void runProbeIndex() {
         const bool probe = p.mapping == Mapping::Probe;
         if (!(probe && (following || widthEff > 0.0 || p.output == Output::Position || p.output == Output::Direction))) {
@@ -947,7 +984,7 @@ struct Engine::Impl {
         readSetup();
     }
 
-    // After a control tick: the read state, and the followed point's ramp toward the new
+    // After a control tick: the read state, and the followed read's ramp toward the new
     // read point over the coming interval (linear in the fractional index).
     void tickProbe() {
         runProbeIndex();
@@ -982,7 +1019,7 @@ struct Engine::Impl {
         earsOn = probe && p.output == Output::Position;
         dirOn = probe && p.output == Output::Direction;
         winOn = probe && widthEff > 0.0;
-        rampOn = probe && following && !winOn && !earsOn;  // Position's ears stay put while Follow glides back
+        rampOn = probe && following && !earsOn;  // Position's ears stay put while Follow glides back
         if (earsOn) {  // fixed about x = 0: Follow does not move them
             const real d = std::max(std::abs(p.probePos + mod.probe), dx);
             earX[0] = d;
@@ -993,10 +1030,18 @@ struct Engine::Impl {
         pointIndex((earX[0] - xMin) / dx, run.i0, run.f);
         if (earsOn) pointIndex((earX[1] - xMin) / dx, i0b, fb);
         const real mEff = p.mass * mod.massF;
+        mEffRead = mEff;
         if (dirOn) {
-            // the packet's local wavenumber at the probe, at least one wavelength per grid
-            const real vp = potentialAtIndex((earX[0] - xMin) / dx);
-            const real k = std::max(std::sqrt(2.0 * mEff * std::abs(eShift - vp)), kPi / (xMax - xMin));
+            // The packet's local wavenumber at the probe, floored where a local plane wave has
+            // no meaning: within an Airy length (2 m |V'|)^(-1/3) of a turning point (V = E,
+            // where sqrt(2 m |E - V|) goes to 0 and S'/k would swell the level by up to n / 2 pi),
+            // below the packet's momentum spread 1 / (2 sigma), or below one wavelength per grid.
+            const real u = (earX[0] - xMin) / dx;
+            const real vp = potentialAtIndex(u);
+            const int jc = std::clamp(static_cast<int>(std::lround(u)), 1, n - 2);
+            const real slope = std::abs(v[jc + 1] - v[jc - 1]) / (2.0 * dx);
+            const real kFloor = std::max({std::cbrt(2.0 * mEff * slope), 0.5 / widthApplied, kPi / (xMax - xMin)});
+            const real k = std::max(std::sqrt(2.0 * mEff * std::abs(eShift - vp)), kFloor);
             dirScale = 0.5 / std::sin(std::min(k * dx, 0.5 * kPi));  // 1 / (2 dx k_num), k_num = sin(k dx) / dx
         }
         if (winOn) {
@@ -1015,7 +1060,13 @@ struct Engine::Impl {
         const real half = 1.0 + 0.5 * widthEff / dx;  // in grid steps
         const int lo = std::max(0, static_cast<int>(std::ceil(u - half)));
         const int hi = std::min(n - 1, static_cast<int>(std::floor(u + half)));
-        const real vp = potentialAtIndex(u);
+        real vsum = 0.0, tsum = 0.0;  // V averaged over the window, so k moves smoothly with it
+        for (int j = lo; j <= hi; ++j) {
+            const real tri = std::max(0.0, 1.0 - std::abs(j - u) / half);
+            vsum += tri * v[j];
+            tsum += tri;
+        }
+        const real vp = tsum > 0.0 ? vsum / tsum : potentialAtIndex(u);
         const real k = std::sqrt(2.0 * mEff * std::max(eShift - vp, 0.0)) * std::min(1.0, widthEff / (2.0 * dx));
         const real th = k * dx;
         real c = std::cos(th * (lo - u)), s = std::sin(th * (lo - u));
@@ -1078,10 +1129,11 @@ struct Engine::Impl {
         --controlCounter;
         run.outL = run.outR = 0.0;
         if (run.probe) {
-            if (rampOn) {
+            if (rampOn) {  // the followed point or window moves every sample, not once per tick
                 const real pos = rampPos;
                 rampPos += rampStep;
-                pointIndex(pos, run.i0, run.f);
+                if (winOn) buildWindow(0, xMin + pos * dx, mEffRead);
+                else pointIndex(pos, run.i0, run.f);
             }
             const int i0 = run.i0;
             const real f = run.f;
@@ -1139,13 +1191,21 @@ struct Engine::Impl {
                     break;
                 }
             }
+            if (followMeasure) {
+                followSum += meanPosition();
+                ++followCount;
+            }
+            if (kickOn) applyKick();  // the drive over this sample, before its solver steps
             return substeps;
         }
         run.hop = hopCounter <= 0;
         if (!run.hop) return 0;
         std::swap(tabPrevR, tabCurR);
         std::swap(tabPrevI, tabCurI);
-        if (driving) setDriveField(t + 0.5 * tau);  // Scan: the field once per hop
+        if (driving) {  // Scan: the field once per hop
+            setDriveField(t + 0.5 * tau);
+            if (kickOn) applyKick();
+        }
         return substeps;
     }
 
@@ -1310,6 +1370,7 @@ void Engine::setParams(const Params& p) {
                       p.barriers != m.p.barriers;
     const bool pitch = p.mapping != m.p.mapping || p.scanSpeed != m.p.scanSpeed;
     if (previewInputsDiffer(p, m.p)) m.previewOn = true;
+    if (p.mapping != m.p.mapping) m.kickOn = false;  // its table is for the other mapping's tau
     m.p = p;
     if (live) m.potentialDirty = true;
     if (pitch && m.stage != Impl::Stage::Idle) {
@@ -1367,8 +1428,7 @@ void Engine::noteOn(real freqHz, float velocity) {
     m.eRefUsed = m.eRefLatched ? m.eRefExternal : m.eClassical;
     m.driveLatched = false;
     m.driving = false;
-    m.coefDrive = false;
-    m.driveD = 0.0;
+    m.kickOn = false;
     m.driveA = 0.0;
     m.driveOmega = 0.0;
     if (m.drivePairValid(m.driveExtFrom, m.driveExtTo, m.driveExtDipole)) m.latchDrive();  // omega: updatePitch
@@ -1389,6 +1449,9 @@ void Engine::noteOn(real freqHz, float velocity) {
     // Follow packet starts on the packet, with no glide
     m.following = m.p.probeFollow != 0 && m.p.mapping == Mapping::Probe && m.p.output != Output::Position;
     m.follow1 = m.follow2 = m.following ? m.meanPosition() : 0.0;
+    m.followMeasure = false;  // the first control tick measures the state directly
+    m.followSum = 0.0;
+    m.followCount = 0;
     if (m.following) m.probeEff += m.follow2;
     m.rampWas = false;
     m.runProbeIndex();
@@ -1480,6 +1543,7 @@ real Engine::energy() const {
 }
 
 int Engine::substeps() const { return impl_->substeps; }
+std::uint64_t Engine::coefficientRebuilds() const { return impl_->coefRebuilds; }
 real Engine::dt() const { return impl_->dt; }
 real Engine::simTime() const { return impl_->t; }
 int Engine::gridSize() const { return impl_->n; }
@@ -1703,6 +1767,7 @@ Analysis Engine::analyse(const Params& p, int gridPoints) {
             out.driveFrom = lam[k0];
             out.driveTo = lam[k1];
             out.driveDipole = std::abs(d);
+            out.driveValid = drivePairUsable(out.driveFrom, out.driveTo, out.driveDipole, xs[n - 1] - xs[0]);
         }
     }
     out.valid = true;

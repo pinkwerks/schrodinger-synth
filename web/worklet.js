@@ -8,8 +8,9 @@
 //   { type: 'params', values: Float64Array(36) }   C field order (src/qs_wasm.cpp)
 //   { type: 'eRef', value, drive? }                 0 = engine's classical estimate; drive is
 //                                                   the analysis's [driveFrom, driveTo,
-//                                                   driveDipole], one set with value
-//                                                   (absent or [0, 0, 0] = not known)
+//                                                   driveDipole] when it is driveValid,
+//                                                   one set with value (absent or
+//                                                   [0, 0, 0] = none the engine drives)
 //   { type: 'noteOn', note, velocity, time?, source? }   velocity 0..1
 //   { type: 'noteOff', note, time?, source? }
 //   { type: 'allNotesOff', time?, source? }
@@ -135,10 +136,10 @@ const BAL_FLOOR = 1e-8;   // a quantum quieter than this mean square (-80 dB) le
 const KNEE_MIN = 0.5;     // the soft knee never starts lower
 
 // A pair the engine will drive (qs::Engine::setDrive), for mirroring its latch on the second
-// engine. The engine's threshold scales with its grid (1e-6 x its length, 6.5 to 40 x units);
-// this one lies between a forbidden step's dipole (about 1e-15) and an allowed one's (0.01 up).
+// engine. The main thread sends only pairs the analysis marked driveValid (the engine's own
+// test), and zeros otherwise.
 function drivePairValid(d) {
-  return d[2] > 1e-5 && d[0] !== d[1];
+  return d[2] > 0 && d[0] !== d[1];
 }
 
 function midiToHz(note) {
