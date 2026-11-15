@@ -57,6 +57,23 @@ inline const juce::StringArray& outputChoices() {
     static const juce::StringArray c{"Re / Im", "Prob", "Mono"};
     return c;
 }
+// The parameters' defaults: the engine's defaults with the Barrier box preset on top
+// (the same values as PluginProcessor::applyPreset's "Barrier box"). The engine keeps
+// its own defaults, which its tests and the numpy reference are anchored to.
+inline qs::Params uiDefaults() {
+    qs::Params d;
+    d.potential = qs::Potential::BarrierBox;
+    d.mapping = qs::Mapping::Scan;
+    d.output = qs::Output::ReIm;
+    d.depth = 2.2;
+    d.width = 0.6;
+    d.packetPos = -8.0;
+    d.momentum = 2.0;
+    d.packetWidth = 1.5;
+    d.scanSpeed = 4.0;
+    return d;
+}
+
 inline const juce::StringArray& lfoTargetChoices() {
     // Order matches qs::LfoTarget (core/include/qs/engine.h).
     static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt", "Mass", "Box width", "Anharmonic", "Field",
@@ -99,7 +116,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     using juce::NormalisableRange;
     using juce::ParameterID;
 
-    const qs::Params d;  // engine defaults are the parameter defaults
+    const qs::Params d = uiDefaults();  // the Barrier box, not the engine's own defaults
     auto f = [](const char* pid, const char* name, NormalisableRange<float> range, double def,
                 const char* label = "") {
         return std::make_unique<AudioParameterFloat>(

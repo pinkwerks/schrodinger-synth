@@ -118,6 +118,7 @@ private:
     std::unique_ptr<LfoRow> lfo1_, lfo2_;
     juce::OwnedArray<juce::TextButton> presetButtons_;
     juce::MidiKeyboardComponent keyboard_;
+    juce::TooltipWindow tooltips_{this, 500};  // shows each control's hover help (Help.h)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SchrodingerAudioProcessorEditor)
 };

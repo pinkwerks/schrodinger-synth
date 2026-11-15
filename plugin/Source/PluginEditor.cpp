@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Help.h"
 
 #include <algorithm>
 #include <cmath>
@@ -192,6 +193,11 @@ ParamKnob::ParamKnob(juce::AudioProcessorValueTreeState& s, const juce::String& 
     slider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, kKnobWidth - 8, 16);
     addAndMakeVisible(slider_);
+    {
+        const auto help = qsp::helpFor(paramID);
+        label_.setTooltip(help);
+        slider_.setTooltip(help);
+    }
 }
 
 void ParamKnob::resized() {
@@ -210,6 +216,11 @@ ParamChoice::ParamChoice(juce::AudioProcessorValueTreeState& s, const juce::Stri
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(param))
         box_.addItemList(choice->choices, 1);
     addAndMakeVisible(box_);
+    {
+        const auto help = qsp::helpFor(paramID);
+        label_.setTooltip(help);
+        box_.setTooltip(help);
+    }
     attachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(s, paramID, box_);
 }
 
@@ -231,7 +242,7 @@ LfoRow::LfoRow(juce::AudioProcessorValueTreeState& s, const juce::String& title,
     title_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
     title_.setJustificationType(juce::Justification::centred);
     sync_.setButtonText("Sync");
-    sync_.setTooltip("Run this LFO at a ratio of the note frequency instead of a rate in Hz");
+    sync_.setTooltip(qsp::helpFor(syncID));
     sync_.onStateChange = [this] { updateDimming(); };
     for (juce::Component* c : {static_cast<juce::Component*>(&title_), static_cast<juce::Component*>(&target_),
                                static_cast<juce::Component*>(&amount_), static_cast<juce::Component*>(&sync_),
@@ -288,12 +299,15 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     const auto& names = SchrodingerAudioProcessor::presetNames();
     for (int i = 0; i < names.size(); ++i) {
         auto* b = presetButtons_.add(new juce::TextButton(names[i]));
+        b->setTooltip("Load the " + names[i] + " potential with a packet set up for it. "
+                      "LFOs, gain and the envelope stay as they are.");
         b->onClick = [this, i] { processor_.applyPreset(i); };
         addAndMakeVisible(b);
     }
     {
         auto* b = presetButtons_.add(new juce::TextButton(juce::String::fromUTF8("\xf0\x9f\x8e\xb2 Random")));
-        b->setTooltip("Random but playable settings for every parameter");
+        b->setTooltip("Roll random but playable settings for every parameter: leak, LFO depth, gain and the "
+                      "envelope stay in ranges that never go silent or take seconds to start");
         b->onClick = [this] { processor_.randomize(); };
         addAndMakeVisible(b);
     }
