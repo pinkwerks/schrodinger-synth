@@ -357,6 +357,49 @@ export function notesCrane(sn, count, stride, lo, hi) {
   if (!(sw > 1e-9) || !(hi > lo)) return null;
   return Math.min(1, Math.max(0, (sp / sw - lo) / (hi - lo)));
 }
+// The pitch range the crane spans over a song: the sounding notes' mean pitch (notesCrane's,
+// each note weighted by its velocity), sampled every step seconds through the song, from its
+// CRANE_PERCENTILE-th percentile to its (100 - CRANE_PERCENTILE)-th, so where the song spends
+// its low moments puts the eye on the ground and its high ones at Top note height, and a
+// moment's outlier (one part sounding alone) does not set the range. At least MIN_CRANE_SPAN
+// semitones wide, about its middle; null with no notes. n: songNotes(song).
+export const MIN_CRANE_SPAN = 4;
+export const CRANE_PERCENTILE = 2;
+export function songCraneRange(n, step = 0.05) {
+  if (!n || !(n.count > 0)) return null;
+  const means = [];
+  let first = 0;
+  const end = Math.max(n.duration || 0, n.end[n.count - 1] || 0);
+  for (let t = 0; t <= end; t += step) {
+    while (first < n.count && n.start[first] + n.maxLen < t) first++;   // none before first is still sounding
+    let sw = 0, sp = 0;
+    for (let i = first; i < n.count && n.start[i] <= t; ++i) {
+      if (n.end[i] <= t) continue;
+      const w = Math.max(1e-3, n.vel[i]);
+      sw += w; sp += w * n.note[i];
+    }
+    if (sw > 0) means.push(sp / sw);
+  }
+  if (!means.length) return null;
+  means.sort((a, b) => a - b);
+  const at = (q) => means[Math.min(means.length - 1, Math.max(0, Math.round((q / 100) * (means.length - 1))))];
+  let lo = at(CRANE_PERCENTILE), hi = at(100 - CRANE_PERCENTILE);
+  if (hi - lo < MIN_CRANE_SPAN) { const c = 0.5 * (lo + hi); lo = c - 0.5 * MIN_CRANE_SPAN; hi = c + 0.5 * MIN_CRANE_SPAN; }
+  return [lo, hi];
+}
+// The crane following the notes, eased: smoothstep of the pitch's place in its range, so the
+// middle of the range moves the eye most (1.5 times as fast as evenly) and its ends least.
+export function easeCrane(c) {
+  c = Math.min(1, Math.max(0, c));
+  return c * c * (3 - 2 * c);
+}
+// The eye's height with the crane following the notes: Low eye height (in the seat, on the
+// ground) at crane 0, Top note height at 1, evenly in metres between.
+export function notesEye(c, low, top) {
+  c = Math.min(1, Math.max(0, c));
+  return low + (Math.max(low, top) - low) * c;
+}
+
 // One step of a critically damped follow of target (two poles at -omega, omega = 2 / tau: it
 // glides most of the way in about tau seconds, with no overshoot and no step), exact for any
 // dt with the target held. state: [value, rate], updated in place.

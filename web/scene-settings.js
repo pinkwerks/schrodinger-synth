@@ -47,6 +47,7 @@ export const ADVANCED = {
   lowEyeM: [1.2, 0.5, 1.8],       // the eye's height over the sleigh's runners (in its seat), so over the snow through the crane's lower half, metres (under a seated eye's height the sleigh fades)
   fovDeg: [55, 30, 90],           // the camera's field of view, top to bottom, degrees
   laneWidthCm: [8, 3, 20],        // each key's lane across the road (the note tracks), centimetres
+  topNoteM: [8, 1, 35],          // the eye's height for the song's highest notes with the crane following them, metres (8: among the trees)
   highAboveM: [5, 0, 30],         // ... with it at the top: this far above the tallest trees (looking down)
   horizon: [0.3, 0.15, 0.5],      // where the horizon crosses with the view level, as a fraction of the window from the top
   lookUpDeg: [12, 0, 40],         // degrees the view tilts up with the crane at its bottom (Camera sway 1; the window may cap it: tiltCap)
@@ -72,7 +73,7 @@ export const ADVANCED = {
 export const SWITCHES = ['tempo', 'trees', 'snow', 'trails', 'craneNotes', 'aurora', 'sleigh'];
 const INT = new Set(['ribbonsPerNote']);   // whole-number sliders
 const LOG = new Set(['auroraPeriod', 'wanderSpeed', 'speedKmh', 'treeMax', 'treeMinM', 'fogM', 'speedMinKmh', 'speedMaxKmh']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { fovDeg: '°', laneWidthCm: ' cm', runnerSpacingM: ' m', ribbonBaseM: ' m', ribbonSwingM: ' m', speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', leanMaxDeg: '°', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°', lookUpDeg: '°', lookDownDeg: '°', auroraDirDeg: '°', auroraWidthDeg: '°', auroraPeriod: ' s' };
+const UNITS = { fovDeg: '°', laneWidthCm: ' cm', runnerSpacingM: ' m', ribbonBaseM: ' m', ribbonSwingM: ' m', speedKmh: ' km/h', treeMax: ' m', treeMinM: ' m', leanMaxDeg: '°', speedMinKmh: ' km/h', speedMaxKmh: ' km/h', psiM: ' m', fogM: ' m', lowEyeM: ' m', ribbonMinCm: ' cm', ribbonMaxCm: ' cm', highAboveM: ' m', topNoteM: ' m', mountainM: ' m', treeDistM: ' m', treeFadeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°', lookUpDeg: '°', lookDownDeg: '°', auroraDirDeg: '°', auroraWidthDeg: '°', auroraPeriod: ' s' };
 
 export function defaultSettings() {
   const s = {};
@@ -170,7 +171,7 @@ export function saveSettings(storage, s) {
 export const LINK_NAMES = {
   speedKmh: 'sSpeed', tempo: 'sTempo', sway: 'sSway', handheld: 'sHand', bendRoll: 'sBend', treeMax: 'sTree', treeMinM: 'sTreeMin', leanMaxDeg: 'sLean', snowMin: 'sSnowMin', snowMax: 'sSnowMax', speedMinKmh: 'sSpeedMin', speedMaxKmh: 'sSpeedMax',
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', snow: 'sSnow',
-  highAboveM: 'sHigh', psiM: 'sPsi', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
+  highAboveM: 'sHigh', topNoteM: 'sTopNote', psiM: 'sPsi', bandFlat: 'sBand', mountains: 'sMtn', detail: 'sDrift',
   fogM: 'sFog', lowEyeM: 'sEye', horizon: 'sHorizon', fovDeg: 'sFov', laneWidthCm: 'sLane', lookUpDeg: 'sUpDeg', craneNotes: 'sCraneNotes', sleigh: 'sSleigh', ribbonsPerNote: 'sRibbons', aurora: 'sAurora', auroraGain: 'sAuroraGain', auroraHeight: 'sAuroraHeight', auroraDirDeg: 'sAuroraDir', auroraWidthDeg: 'sAuroraWidth', auroraDrift: 'sAuroraDrift', auroraPeriod: 'sAuroraPeriod', craneTau: 'sCraneTau', lookDownDeg: 'sDownDeg',
   swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeFadeM: 'sTreeFade', treeVariety: 'sVariety', treeDensity: 'sDensity', mountainM: 'sMount', sheen: 'sSheen', trails: 'sTrails', wanderSpeed: 'sWander', runnerSpacingM: 'sRunners', ribbonBaseM: 'sRibbonBase', ribbonSwingM: 'sRibbonSwing', ribbonMinCm: 'sRibbonMin', ribbonMaxCm: 'sRibbonMax', treeDistM: 'sTreeDist',
 };
@@ -278,7 +279,8 @@ const HELP = {
   lowEyeM: 'The eye\'s height in the sleigh\'s seat, where the crane leaves it over its lower half (low notes, or the pointer low); lower than a seated eye and the sleigh fades away',
   fovDeg: 'How much the camera takes in, top to bottom: wider sees more of the sleigh and the sky at once, narrower brings the distance closer',
   laneWidthCm: 'How wide each key\'s lane is on the road, for the note tracks: the lanes run in the keys\' order, lowest left, centred on the sleigh\'s track',
-  highAboveM: 'How far above the tallest trees the eye rises, looking down over the forest, with the pointer at the top',
+  topNoteM: 'How high the eye rises for the song\'s highest notes, with Crane follows the notes on: its lowest notes keep it in the seat on the ground, and the middle of its range moves it most',
+  highAboveM: 'How far above the tallest trees the eye rises, looking down over the forest, with the pointer at the top (Crane follows the notes off)',
   horizon: 'Where the horizon crosses the window with the view level, from its top: lower shows more sky, higher more of the road and the sleigh',
   lookUpDeg: 'How far the view tilts up with the eye low (the pointer at the bottom), showing the trees and the sky above you; the horizon stays above the window\'s bottom, so the window may cap it (the mark on the slider)',
   ribbonsPerNote: 'How many of each note\'s strongest energy levels feed the ribbons (and its note tracks), chosen as it starts (faint ones, under a twentieth of its strongest, never)',
@@ -289,7 +291,7 @@ const HELP = {
   auroraDrift: 'How far the northern lights\' rays drift back and forth along their curtains',
   auroraPeriod: 'How long the rays\' drift takes there and back, in seconds',
   auroraWidthDeg: 'How wide an arc of the sky the northern lights\' curtains spread across',
-  craneNotes: 'The eye rises with the music: low notes bring it down, looking up; high notes lift it, looking down. Untick: the pointer\'s height moves it instead',
+  craneNotes: 'The eye rises with the music: the song\'s lowest notes put it in the seat on the ground, looking up; its highest lift it to Top note height, looking down. Untick: the pointer\'s height moves it instead',
   craneTau: 'How slowly the eye glides to where the notes take it: longer is calmer',
   lookDownDeg: 'How far the view tilts down with the eye high (the pointer at the top), over the forest; the horizon never leaves the window',
   swayTau: 'How slowly the view follows the pointer, in seconds',
@@ -303,7 +305,7 @@ const HELP = {
   trees: 'The sound plants pines where the particle is likely, as tall as it is loud, and leaves them behind',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
-const LABEL = { sleigh: 'Show sleigh', ribbonsPerNote: 'Ribbons per note', aurora: 'Northern lights', auroraGain: 'Aurora brightness', auroraHeight: 'Aurora height', auroraDirDeg: 'Aurora direction', auroraWidthDeg: 'Aurora width', auroraDrift: 'Aurora drift', auroraPeriod: 'Aurora drift period', craneNotes: 'Crane follows the notes', craneTau: 'Crane smoothing (s)', ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', trails: 'Light trails', wanderSpeed: 'Ribbon wave speed', runnerSpacingM: 'Runner spacing', ribbonBaseM: 'Ribbon height', ribbonSwingM: 'Ribbon swing', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', bandFlat: 'Band flattening', 
+const LABEL = { sleigh: 'Show sleigh', ribbonsPerNote: 'Ribbons per note', aurora: 'Northern lights', auroraGain: 'Aurora brightness', auroraHeight: 'Aurora height', auroraDirDeg: 'Aurora direction', auroraWidthDeg: 'Aurora width', auroraDrift: 'Aurora drift', auroraPeriod: 'Aurora drift period', craneNotes: 'Crane follows the notes', craneTau: 'Crane smoothing (s)', ribbonMinCm: 'Ribbon thickness min', ribbonMaxCm: 'Ribbon thickness max', trails: 'Light trails', wanderSpeed: 'Ribbon wave speed', runnerSpacingM: 'Runner spacing', ribbonBaseM: 'Ribbon height', ribbonSwingM: 'Ribbon swing', sheen: 'Snow sheen', mountainM: 'Mountain height', treeDistM: 'Tree distance', treeFadeM: 'Fade trees near the camera', treeDensity: 'Tree density', treeVariety: 'Tree variety', treeMinM: 'Shortest trees', leanMaxDeg: 'Tree lean max', snowMin: 'Snow min', snowMax: 'Snow max', speedMinKmh: 'Speed min (tempo)', speedMaxKmh: 'Speed max (tempo)', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', topNoteM: 'Top note height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', bandFlat: 'Band flattening', 
   mountains: 'Near hills', detail: 'Drifts', fogM: 'Fog visibility', lowEyeM: 'Low eye height', horizon: 'Horizon height', fovDeg: 'Field of view', laneWidthCm: 'Lane width', lookUpDeg: 'Low tilt', lookDownDeg: 'High tilt',
   swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Note tracks on the road', trees: 'Trees', snow: 'Falling snow' };
 
@@ -341,7 +343,7 @@ const CSS = `
 // first two open at first, then each remembers being open or closed (SECTIONS_KEY).
 export const SECTIONS = [
   { name: 'Travel', help: 'How fast the sleigh carries you through the night, and whether a song\'s tempo sets it', keys: ['speedKmh', 'tempo', 'speedMinKmh', 'speedMaxKmh'] },
-  { name: 'Camera', help: 'Where the eye goes: in the sleigh\'s seat and looking up for low notes, lifted high and looking down for high ones (with Crane follows the notes off, the pointer\'s height instead); a pitch bend rolls it', keys: ['craneNotes', 'craneTau', 'lowEyeM', 'lookUpDeg', 'highAboveM', 'lookDownDeg', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon', 'fovDeg'] },
+  { name: 'Camera', help: 'Where the eye goes: in the sleigh\'s seat and looking up for the song\'s lowest notes, lifted among the trees and looking down for its highest (with Crane follows the notes off, the pointer\'s height instead); a pitch bend rolls it', keys: ['craneNotes', 'craneTau', 'lowEyeM', 'lookUpDeg', 'topNoteM', 'highAboveM', 'lookDownDeg', 'bendRoll', 'handheld', 'handheldSpeed', 'swayTau', 'sway', 'horizon', 'fovDeg'] },
   { name: 'Ribbons (notes)', help: 'The two light ribbons the sleigh\'s runners leave behind us: the sound\'s phasor, real part left, imaginary part right', keys: ['trails', 'sleigh', 'ribbonsPerNote', 'runnerSpacingM', 'ribbonBaseM', 'ribbonSwingM', 'ribbonMinCm', 'ribbonMaxCm', 'wanderSpeed', 'spectrum', 'laneWidthCm'] },
   { name: 'Forest', help: 'The pines the sound plants where the packet is, and the background forest', keys: ['trees', 'treeMax', 'treeMinM', 'treeDensity', 'bgTrees', 'treeVariety', 'leanMaxDeg', 'treeDistM', 'treesBehindM', 'treeFadeM'] },
   { name: 'Land', help: 'The snow\'s shape: the wavefunction\'s history as hills, the road\'s band, drifts and mountains', keys: ['terrain', 'psiM', 'terrainM', 'bandFlat', 'detail', 'mountains', 'mountainM'] },

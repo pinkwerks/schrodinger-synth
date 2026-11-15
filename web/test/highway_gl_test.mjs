@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, paintTracks, TRACK_SLOTS, TRACKS, scanWeights, wanderStart, wanderStep, runnerHeights, runnerLevel, runnerBase, RUNNER_CLEAR, RUNNER_Z, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, treeClear, TREE_GAP, TREE_NEAR, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, LEAN_MAX, nearestZ, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, treeShow, TREE_FADE_FROM, paintAt, PAINT_Z0, strongestPartials, RIBBON_FLOOR, landFinalZ, bandRow, SEAT_FOOT, LAND_FINAL, HILL_W, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, auroraColour, auroraWeight, notesCrane, songCraneRange, easeCrane, notesEye, MIN_CRANE_SPAN, CRANE_PERCENTILE, craneFollow, rollLimit, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, levelPartials, paintTracks, TRACK_SLOTS, TRACKS, scanWeights, wanderStart, wanderStep, runnerHeights, runnerLevel, runnerBase, RUNNER_CLEAR, RUNNER_Z, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, flakeFall, snowDown, SNOW_FALL, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -1095,6 +1095,23 @@ console.log('\n-- the crane follows the notes');
   const a = [0.2, 0.1], b = [0.2, 0.1];
   craneFollow(a, 0.8, 1.5, 0.5); for (let i = 0; i < 30; ++i) craneFollow(b, 0.8, 1.5, 0.5 / 30);
   check(near(a[0], b[0], 1e-9) && near(a[1], b[1], 1e-9), 'exact for any frame length: one long step is thirty short ones');
+  // the song's own range: its sounding notes' mean pitch at its lowest and highest
+  {
+    const n = { count: 4, start: Float64Array.from([0, 0, 1, 2]), end: Float64Array.from([1, 1, 2, 3]), note: Uint8Array.from([48, 60, 67, 50]), vel: Float32Array.from([1, 1, 1, 1]), maxLen: 1, duration: 3 };
+    const r = songCraneRange(n);
+    check(r && near(r[0], 50, 1e-9) && near(r[1], 67, 1e-9), `songCraneRange: a chord counts as its mean (C3 + C4 is 54), so the range is the lowest and highest moments, 50..67 (${r && r.map((x) => x.toFixed(1)).join('..')})`);
+    const one = songCraneRange({ ...n, count: 1 });
+    check(one && near(one[1] - one[0], MIN_CRANE_SPAN, 1e-9) && near(0.5 * (one[0] + one[1]), 48, 1e-9), 'a song of one pitch gets the least span, about its middle');
+    // a brief outlier (a bass note alone for 0.1 s of 20) does not set the range
+    const o = { count: 3, start: Float64Array.from([0, 10, 10.1]), end: Float64Array.from([10, 10.1, 20]), note: Uint8Array.from([60, 30, 72]), vel: Float32Array.from([1, 1, 1]), maxLen: 9.9, duration: 20 };
+    const ro = songCraneRange(o);
+    check(ro && near(ro[0], 60, 1e-9) && near(ro[1], 72, 1e-9), `an outlier moment in the song's lowest ${CRANE_PERCENTILE}% (a low note alone for 0.1 s of 20) leaves the range at 60..72 (${ro && ro.map((x) => x.toFixed(1)).join('..')})`);
+    check(songCraneRange({ count: 0 }) === null && songCraneRange(null) === null, 'no notes: no range');
+    check(easeCrane(0) === 0 && easeCrane(1) === 1 && near(easeCrane(0.5), 0.5) && near((easeCrane(0.51) - easeCrane(0.49)) / 0.02, 1.5, 1e-3) && easeCrane(0.05) < 0.05,
+      'easeCrane: smoothstep, so the middle of the range moves the eye 1.5 times as fast as evenly and the ends slowly');
+    check(near(notesEye(0, 1.2, 8), 1.2) && near(notesEye(1, 1.2, 8), 8) && near(notesEye(0.5, 1.2, 8), 4.6) && near(notesEye(1, 1.2, 0.5), 1.2),
+      'notesEye: the seat at the bottom, Top note height at the top, evenly in metres between (never below the seat)');
+  }
   // through the highway: notes, then silence, then the pointer
   const L = keyLayout(36, 96);
   const me = Object.create(NoteHighway.prototype);
@@ -1106,15 +1123,26 @@ console.log('\n-- the crane follows the notes');
   });
   const run = (sec) => { const out = []; for (let i = 0; i < sec * 60; ++i) { me.updateTilt(1 / 60, false); out.push(me.glView.crane); } return out; };
   me.soundNotes.set([84, 1, 0.8, 0, 0]); me.soundCount = 1;   // C6: high on the keyboard
-  const up = run(6);
-  check(near(up[up.length - 1], (84 - 36) / 60, 1e-3) && up.every((c, i) => i === 0 || Math.abs(c - up[i - 1]) < 0.02), `with the pointer at the top it still goes where the note is (${up[up.length - 1].toFixed(3)} for C6), smoothly`);
+  const ease = (x) => x * x * (3 - 2 * x);
+  const up = run(8);
+  check(near(up[up.length - 1], ease((84 - 36) / 60), 1e-3) && up.every((c, i) => i === 0 || Math.abs(c - up[i - 1]) < 0.02), `with the pointer at the top it still goes where the note is (${up[up.length - 1].toFixed(3)} for C6), smoothly`);
   me.soundCount = 0;
   const held = run(3);
-  check(held.every((c) => near(c, (84 - 36) / 60, 1e-3)), 'through silence it holds there (no drift to the middle)');
+  check(held.every((c) => near(c, ease((84 - 36) / 60), 1e-3)), 'through silence it holds there (no drift to the middle)');
   me.soundNotes.set([48, 1, 1, 0, 0, 72, 1, 1, 0, 0]); me.soundCount = 2;
   const chord = run(9);
-  check(near(chord[chord.length - 1], 0.4, 1e-3), 'a chord: its mean pitch (C3 and C5 together: 0.4 of the way up C2..C7)');
-  check(me.glView.eye < 1.8 * 3 && me.glView.eye > 0.4, `and the eye goes with it (${me.glView.eye.toFixed(2)} m)`);
+  check(near(chord[chord.length - 1], ease(0.4), 1e-3), 'a chord: its mean pitch (C3 and C5 together: 0.4 of the way up C2..C7, eased: 0.352)');
+  check(near(me.glView.eye, notesEye(ease(0.4), me.settings.lowEyeM, me.settings.topNoteM), 1e-2), `and the eye goes with it, from the seat toward Top note height (${me.glView.eye.toFixed(2)} m)`);
+  // a song playing: its own range, not the keyboard's
+  const song = { count: 2, start: Float64Array.from([0, 1]), end: Float64Array.from([1, 2]), note: Uint8Array.from([60, 72]), vel: Float32Array.from([1, 1]), maxLen: 1, duration: 2 };
+  me.ghost = { notes: song }; me.ghostLive = true;
+  me.soundNotes.set([72, 1, 1, 0, 0]); me.soundCount = 1;
+  const top = run(9);
+  check(near(top[top.length - 1], 1, 1e-3) && near(me.glView.eye, me.settings.topNoteM, 1e-2), `a song: its highest note takes the crane to its top, the eye to Top note height (${me.glView.eye.toFixed(2)} m)`);
+  me.soundNotes.set([60, 1, 1, 0, 0]);
+  const bottom = run(9);
+  check(near(bottom[bottom.length - 1], 0, 1e-3) && near(me.glView.eye, me.settings.lowEyeM, 1e-2), `and its lowest to the seat on the ground (${me.glView.eye.toFixed(2)} m)`);
+  me.ghostLive = false;
   // Mouse: the pointer's height again
   me.settings.craneNotes = false; me.pointerY = 800;   // the bottom
   const mouse = run(4);

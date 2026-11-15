@@ -44,8 +44,10 @@
 //   speed); with Note tracks on the road (off by default), note pitch -> which lane a note's
 //   tracks run in (the lanes in the world, Lane width a key, lowest key left), and its energy levels (its ribbons' partials) -> its stripes' brightness
 //   within the lane, a stripe each; the sounding notes' pitch (their mean, weighted by envelope
-//   and velocity, over the keyboard; held through silence; glided to over Crane smoothing) ->
-//   the crane (the seat for its lower half, then up to High eye height; Low..High tilt), as the user asked, in place of the pointer's
+//   and velocity, over the playing song's own range, else the keyboard; eased by smoothstep so
+//   the middle of the range moves most; held through silence; glided to over Crane smoothing)
+//   -> the crane (the eye from the seat on the ground at the range's bottom to Top note height,
+//   among the trees, at its top; Low..High tilt), as the user asked, in place of the pointer's
 //   height (Crane follows the notes off: the pointer's height again; on, the pointer moves
 //   nothing); pitch bend -> the roll (with the handheld drift).
 //   Random, not a signal: the trees' models, and which way each tree faces.
@@ -68,7 +70,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, wanderStart, wanderStep, runnerHeights, runnerLevel, RUNNER_Z, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, wanderStart, wanderStep, runnerHeights, runnerLevel, RUNNER_Z, tiltPoint, DRIFT_W, levelPartials, paintTracks, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, pitchFloor, pitchCeil, cranePose, cranePitch, strongestPartials, landFinalZ, AURORA_N, auroraTarget, auroraFollow, auroraSpectrum, auroraSpecFollow, auroraDrift, AURORA_PERIODS, notesCrane, songCraneRange, easeCrane, notesEye, craneFollow, rollLimit, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
 
@@ -1303,6 +1305,17 @@ export class NoteHighway {
     return true;
   }
 
+  // The pitch range the crane follows the notes over: the playing song's (songCraneRange,
+  // worked out once a song), else the keyboard's.
+  craneRange() {
+    const g = this.ghost;
+    if (this.ghostLive && g && g.notes) {
+      if (g.craneFor !== g.notes) { g.craneFor = g.notes; g.crane = songCraneRange(g.notes); }
+      if (g.crane) return g.crane;
+    }
+    return [this.layout.lo, this.layout.hi];
+  }
+
   // The camera's crane and tilt, smoothed: the eye's height and pitch from the notes (or the
   // pointer's height), roll with a pitch bend, turning about the eye (gl-scene.js tilt()),
   // with a handheld drift on top; level under reduced motion. Returns whether the pointer's sway is still settling.
@@ -1319,8 +1332,12 @@ export class NoteHighway {
     // pitch over the keyboard, held through silence, glided to (craneFollow, Crane smoothing)
     const byNotes = !still && set.craneNotes && this.layout;
     if (byNotes) {
-      const c = notesCrane(this.soundNotes, this.soundCount, SOUND_STRIDE, this.layout.lo, this.layout.hi);
-      if (c !== null) this.craneHold = c;
+      // over the song's own range while one plays (songCraneRange: its lowest moment on the
+      // ground, its highest at Top note height), else over the keyboard; eased so the middle
+      // of the range moves the eye most (easeCrane)
+      const r = this.craneRange();
+      const c = notesCrane(this.soundNotes, this.soundCount, SOUND_STRIDE, r[0], r[1]);
+      if (c !== null) this.craneHold = easeCrane(c);
       crane = this.craneHold;
     }
     const lookUp = set.lookUpDeg * DEG, lookDown = set.lookDownDeg * DEG;
@@ -1333,7 +1350,10 @@ export class NoteHighway {
     // (its lower half keeps the eye in the seat, Low eye height, and only tilts it)
     const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
     const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, lookUp * set.sway, lookDown * set.sway, this.pose);
-    v.eye = pose[0];
+    // following the notes: from the seat at the range's bottom to Top note height at its top,
+    // among the trees rather than above them; the pointer: the seat over its lower half, then
+    // up to High eye height (cranePose)
+    v.eye = byNotes ? notesEye(v.crane, set.lowEyeM, set.topNoteM) : pose[0];
     // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
     const hand = still ? 0 : set.handheld;
     const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * set.handheldSpeed;
