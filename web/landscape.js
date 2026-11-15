@@ -84,6 +84,7 @@ export class RidgeRing {
     this.flow = new Float32Array(points);   // probability flow velocity of the newest snapshot (flowAt, m 1)
     // the newest snapshot's packet (packetStats): <x> and sigma_x in grid points, <p> (hbar 1)
     this.meanK = 0; this.sigmaK = 0; this.meanP = 0; this.packetOk = false;
+    this.norm = NaN; this.snapTime = NaN;   // the newest snapshot's norm and engine time (the snowfall's drain)
     this.stats = new Float64Array(4);
     this.n = -1;
     this.xMin = NaN;
@@ -147,6 +148,8 @@ export class RidgeRing {
       this.vTop[k] = t > 1 ? 1 : t > 0 ? t : 0;   // NaN fails both tests: 0
       this.flow[k] = flowAt(snap, re, im, n, best, (xMax - xMin) / (n - 1));
     }
+    this.norm = snap[SNAP.norm];
+    this.snapTime = snap[SNAP.time];
     const st = this.stats;
     this.packetOk = packetStats(snap, re, im, pr, n, xMin, xMax, st);
     // grid point k covers the k-th of P equal stretches of xMin..xMax

@@ -13,15 +13,21 @@
 //     on-screen piano and Web MIDI.
 //   - Snow falls over the road (the scene settings' Falling snow, off for reduced motion).
 //
-// In the WebGL scene each signal drives exactly one thing:
-//   note pitch -> its lane; velocity -> how deep its mark in the snow is; envelope and
-//   held time -> the mark's shape and length; key colour -> the mark's tint; song or live
-//   -> its gift (a present or a candy cane, of fixed size); |psi|^2 -> the land's height;
-//   V -> the ground's surface (snow, ice, rock); phase -> the land's colour; the packet's
-//   <x> and sigma_x -> where trees are planted (and their mirrored twins); probability
-//   flow -> how trees lean; <p> -> which way gifts face; output loudness -> tree height;
-//   output spectrum -> the lanes' glow; song tempo -> travel speed; pointer and pitch
-//   bend -> the camera.
+// In the WebGL scene each signal drives exactly one thing, through one range from a MIN to
+// a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
+// speeds):
+//   note pitch -> its lane; velocity -> its mark's depth (Mark depth min..max); envelope and
+//   held time -> the mark's shape and length; key colour -> the mark's tint; |psi|^2 -> the
+//   land's height (0..|psi|² height); V -> the ground's surface (snow, ice, rock); phase ->
+//   the land's colour; the packet's <x> and sigma_x -> where trees are planted (and their
+//   mirrored twins); probability flow -> how trees lean (0..Tree lean max); |<p>| -> how hard
+//   presents are thrown (Throw speed min..max); output loudness -> tree height (Shortest..
+//   Tallest trees); probability leaking away -> how hard it snows (Snow min..max); song
+//   tempo -> travel speed (Speed min..max over 60..180 beats a minute; live playing: Travel
+//   speed); output spectrum -> the lanes' glow (off by default); the pointer's height -> the
+//   crane (Low..High eye height and tilt); the pointer's side and pitch bend -> the roll.
+//   Random, not a signal: the presents' models, papers and sizes (Present size min..max),
+//   the trees' models.
 // Note timing uses only the AudioContext's currentTime, the clock the player
 // schedules on.
 //
@@ -40,8 +46,9 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, giftYaw, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, GIFT_G, GIFT_LAUNCH_Z, GIFT_SINK, presentContact, hash01, DEF_U0, DEF_U1, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, giftYaw, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_LAUNCH_Z, GIFT_SINK, presentContact, hash01, DEF_U0, DEF_U1, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
+import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings } from './scene-settings.js';
 
 export const TRAVEL = 3.5;     // seconds of road: how far ahead song notes show, how long live notes take to leave
@@ -381,6 +388,9 @@ export class NoteHighway {
     this.treeX = new Float64Array(3);
     this.treeK = new Int32Array(3);
     this.giftSeq = 0;
+    this.drain = new DrainMeter();
+    this.pRef = 1;
+    this.drainSeen = -1;
     this.flyEpoch = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;   // the flight clock's zero
     this.bgNext = 0;               // distance at which the next background tree is planted
     this.bgSeq = 0;
@@ -415,7 +425,7 @@ export class NoteHighway {
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
       defZ0: 0.6, defZ1: 1 + approachDepth(this.travel * MARK_TRAVEL * 1.04, 0, this.travel),
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
-      camRise: 0, crane: 0, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
+      camRise: 0, crane: 0.5, storm: 0, snowCount: 150, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, sheen: 1, eyeW: [0, 0, 0], treeDist: 100, mountAngle: 0.16, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
     };
     // the pointer, for the camera's tilt (CSS px; NaN until it moves)
     this.pointerX = NaN; this.pointerY = NaN;
@@ -864,7 +874,10 @@ export class NoteHighway {
     const i = note - this.layout.lo;
     const gold = i < 0 || note > this.layout.hi || this.layout.black[i] === 1 ? 1 : 0;
     // the depth of the snow it pushes up: its velocity alone (the envelope gives the shape)
-    const h = 0.55 + 0.45 * (vel >= 0 && vel <= 1 ? vel : LIVE_VELOCITY);
+    // its depth from Mark depth min to max (inRange of the velocity, in log), as a share of
+    // the max (the marks' full height, uRoad.w)
+    const set = this.settings, hMax = Math.max(1e-6, set.markMaxCm);
+    const h = inRange(vel >= 0 && vel <= 1 ? vel : LIVE_VELOCITY, Math.min(set.markMinCm, hMax), hMax, set.markMinCm > 0) / hMax;
     if (ended && this.glView.giftsOn) {
       // the note just ended: it throws a present (presents on); with motion reduced, or Gifts
       // fly in off, the present just appears on its mark's peak instead
@@ -880,7 +893,7 @@ export class NoteHighway {
   updateSpectrum(now) {
     const an = this.analyser, v = this.glView, d = this.dist;
     v.specOn = false;
-    if (!an || now === null) return false;
+    if (!an || now === null || !(this.settings.spectrum > 0)) return false;   // off (the default): no FFT, no rows
     const span = specAdvance(this.specIdx, d, ROWS_PER_Z, SPEC_ROWS, this.specSpan);
     if (span[0] <= span[1]) {
       an.getByteFrequencyData(this.bins);
@@ -907,7 +920,8 @@ export class NoteHighway {
     const set = this.settings;
     const song = player && player.playing && player.song ? player.song : null;
     const qpm = song && set.tempo ? tempoAt(song.tempos, player.position()) : null;
-    this.speedNow = roadSpeed(set.speedKmh / (BASE_SPEED * EYE_M * 3.6), qpm);
+    const kmh = (k) => k / (3.6 * EYE_M);   // km/h to world Z a second
+    this.speedNow = roadSpeed(kmh(set.speedKmh), qpm, kmh(set.speedMinKmh), kmh(set.speedMaxKmh));
     // step by the audio clock when it moved (the notes' clock: after a hidden tab or scene
     // the ground has travelled as far as they have), by the frame's time when it did not
     const audioStep = now !== null && this.lastAudio !== null && now > this.lastAudio ? now - this.lastAudio : 0;
@@ -920,6 +934,15 @@ export class NoteHighway {
       this.distLog.record(now, this.dist);
       this.horizonT = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - MARK_DEPTH)));
     }
+  }
+
+  // How hard it snows: the newest snapshot's norm read for its drain (DrainMeter), and the
+  // count of falling flakes eased over about a second so those above it fade out.
+  snowfall(ring, dt) {
+    const v = this.glView;
+    if (ring && ring.count !== this.drainSeen) { this.drainSeen = ring.count; this.drain.sample(ring.norm, ring.snapTime); }
+    v.storm = this.drain.step(dt);
+    v.snowCount += (snowCount(v.storm, this.settings.snowMin, Math.max(this.settings.snowMin, this.settings.snowMax)) - v.snowCount) * (1 - Math.exp(-Math.max(0, dt) / 0.5));
   }
 
   // The camera rides the land: it rises with the ground under the keys' band (the newest
@@ -947,26 +970,32 @@ export class NoteHighway {
   // throw it rests at world X, Z (on its note's mark).
   throwPresent(X, Z, gold) {
     const v = this.glView, sc = this.scene, set = this.settings, n = ++this.giftSeq;
-    const travel0 = sc.groundTravel(v), yaw = this.packetYaw(), ce = 1 / v.look[5];
+    const travel0 = sc.groundTravel(v), seed = hash01(n * 7 + 6), ce = 1 / v.look[5];
+    // which present, and how big: a random model, its largest side 10 cm to 1 m (presentSizeM)
+    // times Present size; paper, pattern and ribbon from its seed in the shader
+    const m = Math.min(PRESENT_MODELS.length - 1, Math.floor(hash01(n * 7 + 8) * PRESENT_MODELS.length)), model = PRESENT_MODELS[m];
+    const size = presentSizeM(hash01(n * 7 + 9), set.presentMinM, Math.max(set.presentMinM, set.presentMaxM)) / EYE_M;   // true lengths
     if (v.still || !set.giftsFly) {
-      sc.placeGift(PRESENT, [X * ce, 1, Z * ce - travel0], [0, 0, 0], PRESENT_SIZE, gold, v.flyNow, 0, 0.37, yaw);
+      sc.placeGift(m, [X * ce, 1, Z * ce - travel0], [0, 0, 0], size, gold, v.flyNow, 0, model.pivot - 0.03, seed);
       return;
     }
     // tossed off the sleigh from its note's side (a low note's from the left, a high one's
     // from the right), leaning out that way with some spread, rising first to an apex 0.5 to
     // 2 m above where it left the hand, then falling
     const h = (j) => hash01(n * 7 + j);
-    const u = (X - v.roadX0) / v.roadW, halfW = (0.5 * v.cw) / v.f;   // the view's half width at the near edge at the standard eye (fixed world)
-    const heading = presentHeading(u, h(3)), sp = 2.5 + 1.5 * h(5);
+    const u = (X - v.roadX0) / v.roadW;
+    // as hard as the packet moves: |<p>| over the largest lately (its own typical momentum)
+    const ring = this.background && this.background.ring, p = ring && ring.packetOk ? ring.meanP : 0;
+    const heading = presentHeading(u, h(3)), sp = throwSpeed(p, this.pRef, h(5), set.throwMinMs / EYE_M, Math.max(set.throwMinMs, set.throwMaxMs) / EYE_M);
     const apex = (0.5 + 1.5 * h(4)) / EYE_M;
-    const L = [presentLaunchX(u, halfW), 1.3 + 0.35 * h(2), GIFT_LAUNCH_Z - travel0];
+    const at = presentLaunch(u, ce), L = [at[0], at[1], at[2] - travel0];   // from the eye, wherever the crane has it
     const V = [sp * Math.sin(heading), Math.sqrt(2 * GIFT_G * apex), sp * Math.cos(heading)];
-    // its lowest reach as it tumbles, of the smallest size the shader draws it at (so it may
-    // settle a touch into the snow rather than float)
-    const S = PRESENT_SIZE * v.presentScale * 0.85, r = 0.6 * S;   // true lengths
+    // its lowest reach as it tumbles: its model's reach from its middle, of the smallest size
+    // the shader draws it at (so it may settle a touch into the snow rather than float)
+    const S = size * v.presentScale * 0.85, r = 0.85 * model.radius * S;   // true lengths
     const ctx = this.mirrorAt(travel0);
     const tc = presentContact(L, V, r, (x, w) => this.groundMirror(x, w, ctx));
-    sc.placeGift(PRESENT, L, V, PRESENT_SIZE, gold, v.flyNow, tc, 0.6 - GIFT_SINK, yaw);
+    sc.placeGift(m, L, V, size, gold, v.flyNow, tc, 0.85 * model.radius - GIFT_SINK * 0.5, seed);
   }
 
   // What the ground mirror needs from now: the travel and the state that shapes the snow.
@@ -1010,11 +1039,6 @@ export class NoteHighway {
     return h;   // true lengths, as the present's flight
   }
 
-  // A gift's turn now: from the newest snapshot's mean momentum <p> (giftYaw).
-  packetYaw() {
-    const ring = this.background && this.background.ring;
-    return ring && ring.packetOk ? giftYaw(ring.meanP) : 0;
-  }
 
   // The output level now, 0..1 (levelOf), smoothed: from the analyser's waveform, or
   // without one from the loudest note sounding.
@@ -1072,7 +1096,7 @@ export class NoteHighway {
       const n = packetSites(ring.meanK, ring.sigmaK, P, v.gridX0, v.gridPerX, bandL, bandR, lvl > 0.5 ? 2 : 1, this.rand, this.treeX, this.treeK, SIGNAL_WIDEN);
       for (let j = 0; j < n; ++j) {
         const k = this.treeK[j], X = this.treeX[j];
-        const vr = this.rand(10 + j), lean = treeLean(ring.flow[k], ring.height[base + k]);
+        const vr = this.rand(10 + j), lean = treeLean(ring.flow[k], ring.height[base + k], (set.leanMaxDeg * Math.PI) / 180);
         this.tryPlant(X, w, lvl, vr, lean);
         this.tryPlant(mirrorX(X, c), w, lvl, vr, -lean);   // its twin across the road, leaning the mirrored way
       }
@@ -1082,7 +1106,7 @@ export class NoteHighway {
   // Plants a tree unless it would stand too close to one of the last trees planted
   // (treeClear); its height is from its level as the shader makes it.
   tryPlant(X, w, level, variation, lean, background = false) {
-    const v = this.glView, h = (v.treeMin + (v.treeMax - v.treeMin) * level) * (0.85 + 0.3 * variation);
+    const v = this.glView, h = treeHeight(level, variation, v.treeMin, v.treeMax);
     if (!treeClear(X, w, h, this.nearTrees, TREE_NEAR)) return false;
     const j = this.nearHead;
     this.nearTrees[3 * j] = X; this.nearTrees[3 * j + 1] = w; this.nearTrees[3 * j + 2] = h;
@@ -1096,11 +1120,11 @@ export class NoteHighway {
   // level under reduced motion. Returns whether the pointer's sway is still settling.
   updateTilt(dt, still) {
     const v = this.glView, set = this.settings;
-    let crane = 0, tr = 0;
+    let crane = 0.5, tr = 0;
     if (!still && Number.isFinite(this.pointerX) && this.cw > 0 && this.ch > 0) {
       const x = Math.max(-1, Math.min(1, (2 * this.pointerX) / this.cw - 1));
       const y = Math.max(-1, Math.min(1, (2 * this.pointerY) / this.ch - 1));
-      crane = -y;                                   // the pointer high: the crane high
+      crane = 0.5 - 0.5 * y;                        // 0 with the pointer at the bottom, 1 at the top
       tr = -set.rollAmt * set.sway * x;
     }
     if (!still) tr -= set.rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
@@ -1108,9 +1132,9 @@ export class NoteHighway {
     v.crane += (crane - v.crane) * k;
     v.swayRoll += (tr - v.swayRoll) * k;
     // the crane: the eye's height and the pitch it asks for, both from the pointer's height
-    const pose = cranePose(v.crane, set.eyeM, Math.min(set.lowEyeM, set.eyeM), Math.max(set.eyeM, set.treeMax + set.highAboveM),
-      set.lookUp * set.sway, set.lookDown * set.sway, this.pose);
-    v.eye = still ? set.eyeM : pose[0];
+    const high = Math.max(set.lowEyeM * 1.01, set.treeMax + set.highAboveM);
+    const pose = cranePose(still ? 0.5 : v.crane, set.lowEyeM, high, set.lookUp * set.sway, set.lookDown * set.sway, this.pose);
+    v.eye = pose[0];
     // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
     const hand = still ? 0 : set.handheld;
     const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * set.handheldSpeed;
@@ -1123,7 +1147,7 @@ export class NoteHighway {
     // the canvas's bottom corners: pitchRange), leaving room for the handheld drift on top
     const r = this.pitchRange(), drift = hand * HANDHELD_AMP[0];
     const lo = Math.min(r[0] + drift, r[1]), hi = Math.max(r[1] - drift, lo);
-    v.swayPitch = still ? cranePitch(0, lo, hi, 0, 0) : cranePitch(v.crane, lo, hi, set.lookUp * set.sway, set.lookDown * set.sway);
+    v.swayPitch = cranePitch(still ? 0.5 : v.crane, lo, hi, set.lookUp * set.sway, set.lookDown * set.sway);
     v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
     return Math.abs(crane - v.crane) > 1e-4 || Math.abs(tr - v.swayRoll) > 1e-5;
   }
@@ -1175,6 +1199,9 @@ export class NoteHighway {
     const ring = this.background && this.background.ring;
     const ridges = ring ? sc.uploadRidges(ring, this.dist) : false;
     this.rideLand(ring, dt, still);
+    this.snowfall(ring, dt);
+    // a typical momentum for the throws: the largest |<p>| lately, easing down over 20 s
+    if (ring && ring.packetOk) this.pRef = Math.max(Math.abs(ring.meanP), 1 + (this.pRef - 1) * Math.exp(-dt / 20));
     const spectrum = this.updateSpectrum(now);
     this.plantTrees(t, ring, still);
     const tilting = this.updateTilt(dt, still);
@@ -1189,11 +1216,16 @@ export class NoteHighway {
     v.snow = this.snowOn();
     v.psiH = (set.psiM / EYE_M) * set.terrain;
     v.vH = 0;   // V is the ground's surface, not its height
-    v.treeMin = TREE_MIN_M / EYE_M;
-    v.treeMax = Math.max(TREE_MIN_M, set.treeMax) / EYE_M;
-    v.presentScale = set.presentM / EYE_M / PRESENT_SIZE;
+    v.treeMin = set.treeMinM / EYE_M;
+    v.treeMax = Math.max(set.treeMinM, set.treeMax) / EYE_M;
+    v.presentScale = 1;   // (sizes come from Present size min and max)
     v.treeVariety = set.treeVariety;
-    v.moundH = set.markCm / 100 / EYE_M;
+    v.sheen = set.sheen;
+    // the eye in the world's view frame: the pitch about the near edge undone (for the sheen)
+    { const ca = Math.cos(v.pitch), sa = Math.sin(v.pitch), py = 1, pz = -1; v.eyeW[0] = 0; v.eyeW[1] = py * ca + pz * sa - 1; v.eyeW[2] = -py * sa + pz * ca + 1; }
+    v.treeDist = set.treeDistM / EYE_M;
+    v.mountAngle = Math.atan(set.mountainM / 2500);   // the range's peaks, seen from 2.5 km
+    v.moundH = set.markMaxCm / 100 / EYE_M;
     const lk = v.look;
     lk[0] = set.bandFlat; lk[1] = set.vSurface;
     lk[2] = set.mountains; lk[3] = set.detail; lk[4] = EYE_M / set.fogM; lk[5] = EYE_M / v.eye; lk[6] = set.terrainM / EYE_M;
