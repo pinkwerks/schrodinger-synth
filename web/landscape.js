@@ -20,6 +20,8 @@
 // by s about the vanishing point. At the near edge the grid spans SPAN viewport widths, so
 // the far ridges flank the road as mountain ranges on both sides.
 // History is cleared when the grid (n, xMin, xMax) changes.
+// With the WebGL highway (gl-scene.js) the ring is the only output: setRenderer('gl')
+// stops the 2D picture and its colour strip, and the GL scene reads this.ring as a texture.
 //
 // The ring, the depth mapping and the colour are pure and exported for
 // test/node_test.mjs; nothing here touches the DOM at module load.
@@ -79,6 +81,10 @@ export class RidgeRing {
     this.height = new Float32Array(rows * points);
     this.phase = new Float32Array(rows * points);
     this.vTop = new Float32Array(points);   // V / vDisplayMax of the newest snapshot, 0..1
+    this.flow = new Float32Array(points);   // probability flow velocity of the newest snapshot (flowAt, m 1)
+    // the newest snapshot's packet (packetStats): <x> and sigma_x in grid points, <p> (hbar 1)
+    this.meanK = 0; this.sigmaK = 0; this.meanP = 0; this.packetOk = false;
+    this.stats = new Float64Array(4);
     this.n = -1;
     this.xMin = NaN;
     this.xMax = NaN;
@@ -139,9 +145,57 @@ export class RidgeRing {
       this.phase[base + k] = Number.isFinite(a) ? a : 0;
       const t = vm / vMax;
       this.vTop[k] = t > 1 ? 1 : t > 0 ? t : 0;   // NaN fails both tests: 0
+      this.flow[k] = flowAt(snap, re, im, n, best, (xMax - xMin) / (n - 1));
     }
+    const st = this.stats;
+    this.packetOk = packetStats(snap, re, im, pr, n, xMin, xMax, st);
+    // grid point k covers the k-th of P equal stretches of xMin..xMax
+    this.meanK = ((st[0] - xMin) / (xMax - xMin)) * P - 0.5;
+    this.sigmaK = (st[1] / (xMax - xMin)) * P;
+    this.meanP = st[2];
     return this.head;
   }
+}
+
+// The packet's mean position <x> = sum x |psi|^2 dx, its spread sigma_x (the square root
+// of the variance) and its mean momentum <p> = sum Im(conj(psi) dpsi/dx) dx (hbar 1), each
+// over the probability (so an unnormalised psi gives the same). out: [<x>, sigma_x, <p>].
+// Returns false (and zeros) when there is no probability.
+export function packetStats(snap, re, im, pr, n, xMin, xMax, out) {
+  out[0] = out[1] = out[2] = 0;
+  if (n < 3 || !(xMax > xMin)) return false;
+  const dx = (xMax - xMin) / (n - 1);
+  let norm = 0, mx = 0, mxx = 0, mp = 0;
+  for (let i = 0; i < n; ++i) {
+    const p = snap[pr + i];
+    if (!(p > 0)) continue;
+    const x = xMin + i * dx;
+    norm += p; mx += x * p; mxx += x * x * p;
+    if (i > 0 && i < n - 1) {
+      const a = snap[re + i], b = snap[im + i];
+      const dre = (snap[re + i + 1] - snap[re + i - 1]) / (2 * dx), dim = (snap[im + i + 1] - snap[im + i - 1]) / (2 * dx);
+      const j = a * dim - b * dre;
+      if (Number.isFinite(j)) mp += j;
+    }
+  }
+  if (!(norm > 1e-30) || !Number.isFinite(norm)) return false;
+  out[0] = mx / norm;
+  out[1] = Math.sqrt(Math.max(0, mxx / norm - out[0] * out[0]));
+  out[2] = mp / norm;
+  return true;
+}
+
+// The probability flow velocity at grid sample i, v = j / |psi|^2 with
+// j = Im(conj(psi) dpsi/dx) (hbar 1, m 1), by central differences over dx. 0 where there
+// is no probability or at the grid's ends.
+export function flowAt(snap, re, im, n, i, dx) {
+  if (i <= 0 || i >= n - 1 || !(dx > 0)) return 0;
+  const a = snap[re + i], b = snap[im + i];
+  const rho = a * a + b * b;
+  if (!(rho > 1e-12)) return 0;
+  const dre = (snap[re + i + 1] - snap[re + i - 1]) / (2 * dx), dim = (snap[im + i + 1] - snap[im + i - 1]) / (2 * dx);
+  const v = (a * dim - b * dre) / rho;
+  return Number.isFinite(v) ? v : 0;
 }
 
 // ---------------------------------------------------------------- colour (pure)
@@ -185,7 +239,7 @@ const STRIP_H = 3;   // each colour row is written three times and the middle on
 const FRONT_ALPHA = 0.8;      // the newest ridge's line; the farthest fades to FAR_ALPHA
 const FAR_ALPHA = 0.12;
 const FACE_ALPHA = 0.22;      // the newest ridge's phase-coloured face
-const HEIGHT_FRAC = 0.26;     // a ridge at the near edge: peak height over the horizon-to-near distance
+export const HEIGHT_FRAC = 0.26;  // a ridge at the near edge: peak height over the horizon-to-near distance
 
 const rgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 const mixRgb = (a, b, t) => [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * t));
@@ -239,6 +293,27 @@ export class Landscape {
     this.pattern = null;
     this.stripVersion = 0;
     this.patternVersion = -1;
+    this.glMode = false;     // setRenderer('gl'): keep the ring only, draw nothing
+    this.stripStale = false; // rows were pushed without their colours
+  }
+
+  // '2d' draws the picture (the default); 'gl' keeps the history only, for gl-scene.js.
+  setRenderer(mode) {
+    const gl = mode === 'gl';
+    if (gl === this.glMode) return;
+    this.glMode = gl;
+    if (!gl) {
+      if (this.stripStale) this.rebuildStrip();
+      this.cw = 0;  // measure and draw again
+      this.dirty = true;
+    }
+  }
+
+  // The colour strip again from the ring, oldest row first.
+  rebuildStrip() {
+    this.stripStale = false;
+    if (!this.rowImage || !this.strip) return;
+    for (let age = this.ring.filled - 1; age >= 0; --age) this.shadeRow(this.ring.slot(age));
   }
 
   // One snapshot into the history (every snapshot, in order). Synchronous: the caller
@@ -250,7 +325,14 @@ export class Landscape {
     this.lastTime = t;
     const slot = this.ring.push(snap);
     this.dirty = true;
-    if (slot < 0 || !this.rowImage || !this.strip) return;
+    if (slot < 0) return;
+    if (this.glMode) { this.stripStale = true; return; }
+    this.shadeRow(slot);
+  }
+
+  // The ring row in `slot` as a row of the colour strip.
+  shadeRow(slot) {
+    if (!this.rowImage || !this.strip) return;
     const d = this.rowImage.data, P = POINTS, base = slot * P;
     for (let k = 0; k < P; ++k) {
       const o = 4 * k;
@@ -309,6 +391,7 @@ export class Landscape {
   // Draws when something changed (a snapshot, a resize, a scroll that moved the piano),
   // at most MAX_FPS times a second. Returns whether it drew.
   draw() {
+    if (this.glMode) return false;
     this.measure();
     if (!this.dirty) return false;
     const t0 = performance.now();

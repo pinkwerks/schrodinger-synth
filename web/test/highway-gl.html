@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Highway GL harness</title>
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    /* the page's layout in outline: glass panels over the background, the piano at the bottom */
+    .filler { height: 220px; }
+    #stats { position: fixed; right: 12px; top: 64px; z-index: 60; font: 12px/1.4 ui-monospace, monospace; white-space: pre;
+             background: rgba(0, 0, 0, 0.55); color: #dfe; padding: 6px 8px; border-radius: 5px; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <!-- the real NoteHighway and Landscape on a fake page, fed synthetic snapshots, a fake
+       analyser and a song on a clock of its own. No audio: nothing here makes sound.
+       ?fallback=1  the 2D path           ?at=SECONDS  a frozen clock, that far into the song
+       ?pot=name    the potential: harmonic, square, double, barrier (default)
+       ?song=N      SONGS[N]              ?live=0      no live notes
+       ?gloff=a,b   leave parts of the WebGL scene out (gl-scene.js SWITCHES)
+       window.hwStats() returns timing; window.hwReset() clears it.
+       window.hwFlicker(n) resolves to the mean absolute change per pixel and channel (0..255)
+       between consecutive frames in the far field (the top third between horizon and keys),
+       over n frames. -->
+  <canvas id="highway" aria-hidden="true"></canvas>
+  <header>
+    <h1><span class="holly">&#10052;</span> Highway GL harness <span class="sub">no audio</span></h1>
+    <span id="mode" class="muted"></span>
+  </header>
+  <div id="stats"></div>
+  <main>
+    <section class="view"><div class="readout-row"><span class="mono">glass panel over the scene</span></div><div class="filler"></div></section>
+    <section class="row"><span class="section-title">Another panel</span></section>
+    <div style="height: 120px"></div>
+    <section class="keys">
+      <div class="keys-bar"><span class="muted">fake piano: click keys to play live notes (silent)</span></div>
+      <div id="piano"></div>
+    </section>
+  </main>
+  <script type="module">
+    import { NoteHighway, songNotes } from '../highway.js';
+    import { Landscape } from '../landscape.js';
+    import { PianoKeyboard } from '../keyboard.js';
+    import { SNAP, SNAP_HEADER, SNAP_FLOATS } from '../qs-api.js';
+    import { SONGS } from '../songs.js';
+    import { parseMidi, base64ToBytes } from '../midi.js';
+    import { SongPlayer } from '../player.js';
+    import { midiFreq } from '../gl-scene.js';
+
+    const q = new URLSearchParams(location.search);
+    const fallback = q.get('fallback') === '1';
+    const frozenAt = q.has('at') ? +q.get('at') : null;
+    const live = q.get('live') !== '0';
+
+    // the clock: seconds since load, or frozen
+    const t0 = performance.now();
+    let frozen = null;
+    const now = () => (frozen !== null ? frozen : (performance.now() - t0) / 1000);
+
+    const held = new Set();
+    const piano = new PianoKeyboard(document.getElementById('piano'), {
+      lo: 36, hi: 96,
+      noteOn: (n) => { held.add(n); piano.setLit(n, true); highway.liveOn(n, now()); },
+      noteOff: (n) => { held.delete(n); piano.setLit(n, false); highway.liveOff(n, now()); },
+    });
+    const landscape = new Landscape(document.getElementById('highway'), document.getElementById('piano'));
+    const highway = new NoteHighway(document.getElementById('highway'), piano, { renderer: fallback ? '2d' : 'auto' });
+    highway.setBackground(landscape);
+    document.getElementById('mode').textContent = highway.scene ? 'WebGL2' : '2D';
+
+    // a song on the clock, posting nowhere but the highway
+    const song = parseMidi(base64ToBytes(SONGS[+(q.get('song') || 1) % SONGS.length].b64));
+    const sn = songNotes(song);
+    const player = new SongPlayer({
+      now,
+      post: (m) => { if (m.type === 'noteOn') highway.songOn(m.note, m.time); else if (m.type === 'cancel') highway.songCancel(); },
+    });
+    player.start(song, { loop: true, startDelay: 0.1 });
+    if (frozenAt !== null) frozen = 0.1 + frozenAt;
+
+    // a fake analyser: a few harmonics of every note sounding now
+    const BIN_HZ = 48000 / 8192;
+    function sounding(t, out) {
+      out.clear();
+      const passLen = player.passLength();
+      const k = Math.floor((t - player.t0) / passLen), base = player.t0 + k * passLen;
+      for (let i = 0; i < sn.count; ++i) if (base + sn.start[i] <= t && t < base + sn.end[i]) out.add(sn.note[i]);
+      for (const n of held) out.add(n);
+      return out;
+    }
+    const nowSounding = new Set();
+    highway.setAnalyser({
+      fftSize: 8192, frequencyBinCount: 4096, context: { sampleRate: 48000 },
+      // a waveform as loud as the notes sounding: a few partials each, the song's velocities
+      getFloatTimeDomainData(arr) {
+        const t = now(), ns = sounding(t, nowSounding);
+        arr.fill(0);
+        let a = 0;
+        for (const n of ns) a += 0.09;
+        const amp = Math.min(0.5, a) * (0.6 + 0.4 * Math.sin(t * 1.3) ** 2);   // a loud and a quiet phrase
+        for (let i = 0; i < arr.length; ++i) arr[i] = amp * Math.sin(i * 0.05) * Math.SQRT2;
+      },
+      getByteFrequencyData(arr) {
+        arr.fill(0);
+        for (let i = 0; i < arr.length; ++i) arr[i] = 20 + 25 * Math.random();  // a noise floor below the shown range
+        for (const n of sounding(now(), nowSounding)) {
+          for (let h = 1; h <= 6; ++h) {
+            const b = Math.round((midiFreq(n) * h) / BIN_HZ);
+            const lv = 245 - 20 * (h - 1);
+            for (let d = -2; d <= 2; ++d) if (b + d >= 0 && b + d < arr.length) arr[b + d] = Math.max(arr[b + d], lv - 35 * Math.abs(d));
+          }
+        }
+      },
+    });
+
+    // synthetic snapshots: a Gaussian packet bouncing in a potential like the presets'
+    // (?pot=harmonic, square, double, barrier: the default)
+    const pot = q.get('pot') || 'barrier';
+    const potential = (x) =>
+      pot === 'harmonic' ? x * x
+      : pot === 'square' ? (Math.abs(x) > 0.6 ? 1 : 0)
+      : pot === 'double' ? Math.min(1, 6 * (x * x - 0.25) ** 2)
+      : Math.abs(x) > 0.92 ? 1 : Math.abs(x) < 0.035 ? 0.55 : 0;
+    const N = 512, snap = new Float32Array(SNAP_FLOATS);
+    function makeSnap(t) {
+      snap[SNAP.n] = N; snap[SNAP.xMin] = -1; snap[SNAP.xMax] = 1; snap[SNAP.vDisplayMax] = 1; snap[SNAP.time] = t;
+      const period = 2.6, ph = ((t / period) % 1 + 1) % 1;
+      const c = -0.82 + 1.64 * (ph < 0.5 ? 2 * ph : 2 - 2 * ph);   // bounces wall to wall
+      const kx = ph < 0.5 ? 60 : -60, w = 0.07;
+      const re = SNAP_HEADER, im = re + N, pr = im + N, v = pr + N;
+      for (let i = 0; i < N; ++i) {
+        const x = -1 + (2 * i) / (N - 1);
+        const p = Math.exp(-(((x - c) / w) ** 2)) + 0.35 * Math.exp(-(((x + c) / (1.4 * w)) ** 2));
+        const a = kx * x - 9 * t;
+        snap[re + i] = Math.sqrt(p) * Math.cos(a);
+        snap[im + i] = Math.sqrt(p) * Math.sin(a);
+        snap[pr + i] = p;
+        snap[v + i] = potential(x);
+      }
+      return snap;
+    }
+    // the history up to the start (or to the frozen time): a full ring
+    {
+      const tEnd = now();
+      for (let k = 319; k >= 0; --k) landscape.push(makeSnap(tEnd - k / 60));
+    }
+    let lastSnapT = now();
+
+    // live notes now and then: a two-note chord held for 0.8 s every 3 s
+    let nextLive = 1.0, liveUp = -1, liveNotes = [];
+    function liveTick(t) {
+      if (!live) return;
+      if (liveUp < 0 && t >= nextLive) {
+        const root = 48 + Math.floor(Math.random() * 24);
+        liveNotes = [root, root + 7];
+        for (const n of liveNotes) { held.add(n); piano.setLit(n, true); highway.liveOn(n, t); }
+        liveUp = t + 0.8;
+      } else if (liveUp >= 0 && t >= liveUp) {
+        for (const n of liveNotes) { held.delete(n); piano.setLit(n, false); highway.liveOff(n, t); }
+        liveUp = -1;
+        nextLive = t + 2.2;
+      }
+    }
+    if (frozenAt !== null && live) {
+      // a released chord on its way up the road, and one held now
+      const t = now();
+      for (const n of [52, 59]) { highway.liveOn(n, t - 1.6); highway.liveOff(n, t - 0.9); }
+      for (const n of [67, 74]) { held.add(n); piano.setLit(n, true); highway.liveOn(n, t - 0.5); }
+    }
+
+    // timing
+    let cpu = [], frames = 0;
+    window.hwReset = () => { cpu = []; frames = 0; if (highway.scene) Object.assign(highway.scene.stats, { gpuSamples: 0, gpuSum: 0, gpuMax: 0 }); };
+    window.hwStats = () => {
+      const s = highway.scene && highway.scene.stats;
+      const sorted = [...cpu].sort((a, b) => a - b);
+      return {
+        mode: highway.scene ? 'gl' : '2d',
+        frames,
+        canvas: `${highway.glCanvas ? highway.glCanvas.width : highway.canvas.width} x ${highway.glCanvas ? highway.glCanvas.height : highway.canvas.height}`,
+        cpuMsMedian: sorted.length ? sorted[sorted.length >> 1] : NaN,
+        cpuMsP95: sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : NaN,
+        gpuMsMean: s && s.gpuSamples ? s.gpuSum / s.gpuSamples : NaN,
+        gpuMsMax: s ? s.gpuMax : NaN,
+        gpuSamples: s ? s.gpuSamples : 0,
+        timer: !!(s && highway.scene.timer),
+        notes: highway.peaksDrawn,
+      };
+    };
+    window.highway = highway;
+    window.landscape = landscape;
+
+    // far-field flicker: pixels read back right after each draw (the drawing buffer is intact
+    // until the frame is composited)
+    let flick = null;
+    // a: 0..1 from the horizon to the keys, the band read: hwFlicker(n, 0, 1/3) is the far field.
+    // jerk: the mean |I(t+1) - 2 I(t) + I(t-1)|, which smooth motion keeps small and swimming,
+    // popping and bobbing raise
+    window.hwFlicker = (n = 30, a0 = 0, a1 = 1 / 3) => new Promise((resolve) => { flick = { n, a0, a1, prev: null, prev2: null, sum: 0, jerk: 0, jn: 0, max: 0, count: 0, resolve }; });
+    window.hwJerk = (n = 120, a0 = 0, a1 = 1 / 3) => window.hwFlicker(n, a0, a1).then(() => lastJerk);
+    let lastJerk = null;
+    window.hwFreeze = false;   // true: no more snapshots (the history idles), the ground still travels
+    function flickerFrame() {
+      const gl = highway.gl;
+      if (!flick || !highway.scene || !gl) return;
+      const c = highway.glCanvas, k = c.width / highway.cw;
+      const span = highway.ny - highway.hy;
+      const y0 = Math.round((highway.hy + span * flick.a0) * k), y1 = Math.round((highway.hy + span * flick.a1) * k);
+      const w = c.width, h = y1 - y0;
+      const buf = new Uint8Array(w * h * 4);
+      gl.readPixels(0, c.height - y1, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      if (flick.prev) {
+        let d = 0;
+        for (let i = 0; i < buf.length; i += 4) d += Math.abs(buf[i] - flick.prev[i]) + Math.abs(buf[i + 1] - flick.prev[i + 1]) + Math.abs(buf[i + 2] - flick.prev[i + 2]);
+        flick.sum += d / (3 * w * h);
+        flick.count++;
+        if (flick.prev2) {
+          let j = 0;
+          for (let i = 0; i < buf.length; i += 4) for (let ch = 0; ch < 3; ++ch) j += Math.abs(buf[i + ch] - 2 * flick.prev[i + ch] + flick.prev2[i + ch]);
+          j /= 3 * w * h;
+          flick.jerk += j; flick.jn++;
+          if (j > flick.max) flick.max = j;
+        }
+      }
+      flick.prev2 = flick.prev;
+      flick.prev = buf;
+      if (flick.count >= flick.n) {
+        const f = flick; flick = null;
+        lastJerk = { change: f.sum / f.count, jerk: f.jerk / Math.max(1, f.jn), jerkMax: f.max };
+        f.resolve(f.sum / f.count);
+      }
+    }
+
+    const statsEl = document.getElementById('stats');
+    let statsAt = 0;
+    function frame() {
+      const t = now();
+      if (frozen === null) {
+        // snapshots at 60 per second of clock
+        while (lastSnapT + 1 / 60 <= t) { lastSnapT += 1 / 60; if (!window.hwFreeze) landscape.push(makeSnap(lastSnapT)); }
+        liveTick(t);
+      }
+      landscape.draw();
+      const a = performance.now();
+      const drawsBefore = highway.glStats ? highway.glStats.draws : 0;
+      highway.draw(t, player);
+      cpu.push(performance.now() - a);
+      if (highway.glStats && highway.glStats.draws > drawsBefore) flickerFrame();
+      if (cpu.length > 600) cpu.shift();
+      frames++;
+      if (a - statsAt > 500) {
+        statsAt = a;
+        const s = window.hwStats();
+        statsEl.textContent = `${s.mode} ${s.canvas}\ncpu ${s.cpuMsMedian.toFixed(2)} ms (p95 ${s.cpuMsP95.toFixed(2)})\ngpu ${Number.isNaN(s.gpuMsMean) ? 'n/a' : s.gpuMsMean.toFixed(2) + ' ms'} (max ${Number.isNaN(s.gpuMsMax) ? 'n/a' : s.gpuMsMax.toFixed(2)})\nnotes ${s.notes}`;
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

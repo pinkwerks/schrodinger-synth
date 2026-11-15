@@ -1,0 +1,369 @@
+// Scene settings: how the WebGL background moves and what it leaves behind. A "Scene
+// settings" button after the header's Scene button opens a small panel; each setting is
+// remembered per browser and applies at once. The highway (highway.js) reads them every
+// frame from the object mountSceneSettings() returns.
+//
+// The defaults, the clamping and the storage format are pure and exported for
+// test/highway_gl_test.mjs; nothing here touches the DOM at module load.
+
+export const SETTINGS_KEY = 'qs.scene';
+
+// name: [default, min, max] for the sliders; booleans default on. Lengths are in metres
+// and speeds in km/h, as the panel shows them; the scene converts (highway.js, EYE_M).
+export const RANGES = {
+  speedKmh: [9.7, 2.4, 29],  // how fast everything travels away (a log slider; 9.7 km/h the usual)
+  sway: [1, 0, 2],       // the camera's sway after the pointer, times the default
+  handheld: [1, 0, 2],   // the camera's slow handheld drift, times the default
+  bendRoll: [1, 0, 2],   // roll with the pitch bend, leaning into it, times the default
+  treeMax: [15, 2, 25],  // the tallest pines, metres (the quietest planted are 2 m)
+  presentM: [0.4, 0.1, 1.5],  // a present's width, metres
+  bgTrees: [1, 0, 2],    // the background forest's density, times the default
+  terrain: [1, 0, 2],    // the wavefunction terrain's height, times the default
+  spectrum: [1, 0, 2],   // the spectrum on the road, times its brightness
+};
+// the Advanced section: the constants that shape the look, each clamped to a range that
+// keeps the scene whole (the ground covers the screen, the lanes meet the keys)
+export const ADVANCED = {
+  psiM: [0.5, 0, 0.9],            // |psi|^2 terrain height at its peak, metres
+  vSurface: [1, 0, 1],            // how far the potential V turns the snow to ice and rock up its walls
+  bandFlat: [0.6, 0, 1],          // how far the land smooths to its own level under the notes' band (1: fully)
+  markCm: [15, 0, 50],            // the notes' marks at their full height, centimetres
+  mountains: [1, 0, 2],           // the far mountains, times the usual
+  detail: [1, 0, 3],              // drifts and sastrugi, times the usual
+  fogM: [40, 12, 360],            // how far you see into the night fog, metres (a log slider)
+  eyeM: [1.8, 0.6, 4],            // the camera's height above the snow, metres
+  lowEyeM: [0.4, 0.2, 1.8],       // ... at the look-up extreme, crouching so the trees and sky tower
+  horizon: [0.22, 0.12, 0.35],    // the horizon's height, as a fraction of the window from the top (room to look down below the header)
+  lookUp: [0.36, 0, 0.5],         // radians the view tilts up at the window's edge (Camera sway 1)
+  lookDown: [0.14, 0, 0.3],       // radians it tilts down at the other edge (the horizon always stays in view)
+  rollAmt: [0.14, 0, 0.25],       // radians it rolls at the left or right edge
+  swayTau: [0.45, 0.05, 2],       // seconds the sway takes to follow the pointer
+  handheldSpeed: [1, 0.25, 3],    // how fast the handheld drift wanders, times the usual
+  moonHeight: [9, 2, 60],         // degrees above the horizon: the moon, and the light on the snow
+  moonSide: [-35, -80, 80],       // degrees to the side (negative: left)
+  terrainM: [81, 15, 90],         // how far out the wavefunction's history reaches, metres (the ring holds 92)
+  treeVariety: [1, 0, 2],         // how much the pines differ: width, taper, a few degrees off upright
+  treesBehindM: [7, 2, 15],       // metres behind the viewer trees are planted, to come into view from the edges
+};
+export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'invertY'];
+const LOG = new Set(['speedKmh', 'treeMax', 'presentM', 'fogM']);   // sliders that move in ratios: the input is log2 of the value
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', presentM: ' m', psiM: ' m', markCm: ' cm', fogM: ' m', eyeM: ' m', lowEyeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
+
+export function defaultSettings() {
+  const s = {};
+  for (const [k, [d]] of Object.entries(RANGES)) s[k] = d;
+  for (const [k, [d]] of Object.entries(ADVANCED)) s[k] = d;
+  for (const k of SWITCHES) s[k] = true;
+  return s;
+}
+
+// Settings from anything (a parsed object, possibly old or tampered with): known keys
+// only, numbers clamped to their range, booleans as booleans, the default for the rest.
+export function clampSettings(x) {
+  const s = defaultSettings();
+  if (!x || typeof x !== 'object') return s;
+  for (const [k, [, lo, hi]] of [...Object.entries(RANGES), ...Object.entries(ADVANCED)]) {
+    const v = Number(x[k]);
+    if (x[k] !== undefined && x[k] !== null && x[k] !== '' && Number.isFinite(v)) s[k] = Math.min(hi, Math.max(lo, v));
+  }
+  for (const k of SWITCHES) if (typeof x[k] === 'boolean') s[k] = x[k];
+  return s;
+}
+
+// From a Storage (localStorage), or the defaults when it is missing, empty, unreadable or
+// not JSON.
+export const SETTINGS_VERSION = 3;   // 3: lengths in metres and km/h, under new names (older numbers are dropped)
+export function loadSettings(storage) {
+  try {
+    const raw = storage ? storage.getItem(SETTINGS_KEY) : null;
+    const x = raw ? JSON.parse(raw) : null;
+    // version 1 kept the horizon at 0.03, behind the header, leaving no room to look down
+    if (x && typeof x === 'object' && x.v !== SETTINGS_VERSION && x.horizon === 0.03) delete x.horizon;
+    return clampSettings(x);
+  } catch {
+    return defaultSettings();
+  }
+}
+
+// Into a Storage; false if it could not be written (private mode, quota).
+export function saveSettings(storage, s) {
+  try {
+    if (!storage) return false;
+    storage.setItem(SETTINGS_KEY, JSON.stringify({ ...clampSettings(s), v: SETTINGS_VERSION }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- the link
+// The page's link carries the scene settings that differ from the defaults, each under 's'
+// and a capitalised short name (never one of params.js's link keys: those start lower
+// case, as do v, tk and to); Wireframe never. main.js owns the URL: it asks encodeScene for
+// the pairs, decodeScene to read a link, applyScene to use what it read, and onSceneChange
+// to hear when to refresh the link.
+export const LINK_NAMES = {
+  speedKmh: 'sSpeed', tempo: 'sTempo', sway: 'sSway', handheld: 'sHand', bendRoll: 'sBend', treeMax: 'sTree', presentM: 'sGift',
+  bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
+  invertY: 'sInvY', psiM: 'sPsi', vSurface: 'sV', bandFlat: 'sBand', markCm: 'sMark', mountains: 'sMtn', detail: 'sDrift',
+  fogM: 'sFog', eyeM: 'sEye', lowEyeM: 'sLow', horizon: 'sHor', lookUp: 'sUp', lookDown: 'sDown', rollAmt: 'sRoll',
+  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety',
+};
+const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
+
+// [key, value] pairs for the settings that differ from the defaults.
+export function encodeScene(settings) {
+  const d = defaultSettings(), s = clampSettings(settings), out = [];
+  for (const [k, name] of Object.entries(LINK_NAMES)) {
+    if (s[k] === d[k]) continue;
+    out.push([name, typeof s[k] === 'boolean' ? (s[k] ? '1' : '0') : short(s[k])]);
+  }
+  return out;
+}
+
+// The scene settings a link fragment carries (clamped), or null when it carries none.
+export function decodeScene(fragment) {
+  const q = new URLSearchParams(String(fragment || '').replace(/^#/, ''));
+  const byName = new Map(Object.entries(LINK_NAMES).map(([k, n]) => [n, k]));
+  const out = {};
+  let any = false;
+  for (const [name, raw] of q) {
+    const k = byName.get(name);
+    if (!k) continue;
+    if (SWITCHES.includes(k)) { if (raw === '1' || raw === '0') { out[k] = raw === '1'; any = true; } continue; }
+    const v = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(v)) continue;
+    const [, lo, hi] = RANGES[k] || ADVANCED[k];
+    out[k] = Math.min(hi, Math.max(lo, v));
+    any = true;
+  }
+  return any ? out : null;
+}
+
+let live = null;                       // the mounted panel's settings, storage and redraw
+const listeners = new Set();
+let notifyTimer = null;
+function notify() {
+  if (notifyTimer !== null) clearTimeout(notifyTimer);
+  notifyTimer = setTimeout(() => { notifyTimer = null; for (const cb of listeners) { try { cb(); } catch { /* a listener's own error */ } } }, 300);
+}
+
+// Uses (and saves) the settings in partial, a link's (decodeScene); the rest stay.
+export function applyScene(partial) {
+  if (!partial || !live) return false;
+  const wire = live.settings.wire;
+  Object.assign(live.settings, clampSettings({ ...live.settings, ...partial }), { wire });
+  saveSettings(live.storage, live.settings);
+  live.onChange(live.settings);
+  live.show();
+  return true;
+}
+
+// cb() is called (debounced) whenever the viewer changes a scene setting.
+export function onSceneChange(cb) { listeners.add(cb); return () => listeners.delete(cb); }
+
+const HELP = {
+  invertY: 'Moving the pointer down tilts the view down, raising the horizon (off: it tilts the view up)',
+  moonHeight: 'How high the moon hangs: low, it rakes the snow and lights the slopes facing it',
+  moonSide: 'Where the moon hangs, left (negative) or right: the snow is lit from there',
+  treeVariety: 'How much each pine differs from the next: its width, its taper, and a few degrees off upright',
+  treesBehindM: 'How far behind you the trees are planted, so they are standing long before they come into view',
+  terrainM: 'How far out the wavefunction\'s history reaches before it settles into the snowfield',
+  presentM: 'How wide the presents the notes leave are',
+  treeMax: 'How tall the tallest pines grow: a loud passage plants them, a quiet one 2 m saplings',
+  bgTrees: 'How thick the background forest is: pines no signal planted, scattered either side',
+  bendRoll: 'How far the view leans into a pitch bend, like into a turn: 0 keeps it level',
+  psiM: 'How high |psi|² raises the snow where it peaks',
+  vSurface: 'Where the potential rises, the snow gives way to dark ice and then bare rock: 0 keeps it all snow',
+  bandFlat: 'How smooth the land runs in front of the keys, following its own level, so the notes\' marks stand out: 1 smooths it fully',
+  markCm: 'How high a note pushes the snow up',
+  mountains: 'How tall the far mountains on the horizon stand',
+  detail: 'How deep the wind-cut drifts in the snow are',
+  fogM: 'How far you see into the night fog',
+  eyeM: 'How high we ride above the snow: higher, and the land lies flatter',
+  lowEyeM: 'How low the view crouches when you look all the way up, so the trees and the sky tower over you',
+  horizon: 'Where the horizon sits, from the window\'s top: lower widens the view down to the keys',
+  lookUp: 'How far the view tilts up after the pointer, showing more sky',
+  lookDown: 'How far the view tilts down after the pointer; the horizon never leaves the window',
+  rollAmt: 'How far the view rolls after the pointer',
+  swayTau: 'How slowly the view follows the pointer, in seconds',
+  handheldSpeed: 'How quickly the handheld drift wanders',
+  speedKmh: 'How fast the road, the terrain and everything left on it travel away (9.7 km/h, a horse\'s trot, is the usual pace)',
+  tempo: 'While a song plays, travel at its tempo, so a beat covers the same stretch of road in a slow carol as in a fast one',
+  sway: 'How far the view leans after the pointer: 0 holds it still, 1 is the usual sway, 2 twice that',
+  handheld: 'How much the view drifts, as if the camera were held: 0 holds it steady',
+  terrain: 'How high the wavefunction\'s mountains rise: 0 flattens the snow, 2 doubles them',
+  spectrum: 'How brightly the sound\'s spectrum glows down the keys\' lanes: 0 turns it off',
+  trees: 'The sound plants pines where the particle is likely, as tall as it is loud, and leaves them behind',
+  gifts: 'Each note leaves a present on top of its mark in the snow',
+  giftsFly: 'Presents are thrown in from behind you, tumbling, and land on their marks (otherwise they just appear there)',
+  snow: 'Snow falling in the scene, hanging in the air as we pass',
+};
+const LABEL = { treeVariety: 'Tree variety', presentM: 'Present size', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', invertY: 'Invert mouse Y', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', markCm: 'Mark height',
+  mountains: 'Far mountains', detail: 'Drifts', fogM: 'Fog visibility', eyeM: 'Eye height', lowEyeM: 'Low camera when looking up', horizon: 'Horizon height', lookUp: 'Look up', lookDown: 'Look down',
+  rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Spectrum on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
+
+const CSS = `
+#sceneSettings { position: relative; }
+#sceneSettingsPanel {
+  position: fixed; z-index: 60; min-width: 0; width: max-content; max-width: calc(100vw - 16px); overflow-y: auto; box-sizing: border-box;
+  background: rgba(16, 37, 27, 0.92); border: 1px solid var(--glass-border, #3a6b49); border-radius: 6px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; color: var(--text, #f4efe2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+#sceneSettingsPanel[hidden] { display: none; }
+#sceneSettingsPanel label { display: flex; align-items: center; justify-content: space-between; gap: 10px; white-space: nowrap; }
+#sceneSettingsPanel input[type="range"] { width: 120px; }
+#sceneSettingsPanel .val { font-family: ui-monospace, monospace; font-size: 12px; width: 4.6em; text-align: right; color: var(--muted, #a7b8a4); }
+#sceneSettingsPanel .row { display: flex; gap: 6px; align-items: center; }
+#sceneSettingsPanel button { align-self: flex-end; }
+#sceneSettingsPanel details { display: flex; flex-direction: column; gap: 6px; }
+#sceneSettingsPanel details > label { margin-top: 6px; }
+#sceneSettingsPanel summary { cursor: pointer; color: var(--gold, #f2c35b); }
+`;
+
+// The button and its panel, after #sceneToggle (or at the end of the header). Returns the
+// live settings object (updated in place), or the stored settings without a panel when
+// there is no page to put it in.
+export function mountSceneSettings(onChange = () => {}) {
+  const storage = (() => { try { return window.localStorage; } catch { return null; } })();
+  const settings = loadSettings(storage);
+  live = { settings, storage, onChange, show: () => {} };
+  settings.wire = typeof location !== 'undefined' && /[?&]glwire=1(&|$)/.test(location.search || '');
+  if (typeof document === 'undefined' || typeof HTMLElement === 'undefined' || typeof document.addEventListener !== 'function') return settings;
+  const anchor = document.getElementById('sceneToggle');
+  const header = document.querySelector('header');
+  if (!anchor && !header) return settings;
+
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  document.head.appendChild(style);
+
+  const wrap = document.createElement('span');
+  wrap.id = 'sceneSettings';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = '⚙ Scene settings';
+  button.title = 'How the scenery moves and what it leaves behind';
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-controls', 'sceneSettingsPanel');
+  const panel = document.createElement('div');
+  panel.id = 'sceneSettingsPanel';
+  panel.hidden = true;
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Scene settings');
+  wrap.append(button, panel);
+  if (anchor) anchor.after(wrap); else header.appendChild(wrap);
+
+  const inputs = {};
+  const changed = (el) => {
+    saveSettings(storage, settings);
+    onChange(settings);
+    notify();
+    if (el) el.blur();  // keep computer-keyboard playing working after a change
+  };
+  const slider = (k, lo, hi, parent) => {
+    const label = document.createElement('label');
+    label.title = HELP[k];
+    const name = document.createElement('span');
+    name.textContent = LABEL[k];
+    const row = document.createElement('span');
+    row.className = 'row';
+    const input = document.createElement('input');
+    const log = LOG.has(k);
+    input.type = 'range';
+    input.min = String(log ? Math.log2(lo) : lo); input.max = String(log ? Math.log2(hi) : hi); input.step = log ? '0.01' : String((hi - lo) / 200);
+    const val = document.createElement('span');
+    val.className = 'val';
+    input.addEventListener('input', () => {
+      settings[k] = log ? Math.min(hi, Math.max(lo, 2 ** +input.value)) : +input.value;
+      val.textContent = shown(k);
+      onChange(settings);
+      notify();
+    });
+    input.addEventListener('change', () => changed(input));
+    row.append(input, val);
+    label.append(name, row);
+    parent.appendChild(label);
+    inputs[k] = { input, val };
+  };
+  for (const [k, [, lo, hi]] of Object.entries(RANGES)) slider(k, lo, hi, panel);
+  for (const k of SWITCHES) {
+    const label = document.createElement('label');
+    label.title = HELP[k];
+    const name = document.createElement('span');
+    name.textContent = LABEL[k];
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.addEventListener('change', () => { settings[k] = input.checked; changed(input); });
+    label.append(name, input);
+    panel.appendChild(label);
+    inputs[k] = { input };
+  }
+  {
+    // the constants that shape the look, folded away
+    const adv = document.createElement('details');
+    const sum = document.createElement('summary');
+    sum.textContent = 'Advanced';
+    sum.title = 'The numbers that shape the land, the fog and the camera';
+    adv.appendChild(sum);
+    for (const [k, [, lo, hi]] of Object.entries(ADVANCED)) slider(k, lo, hi, adv);
+    panel.appendChild(adv);
+  }
+  {
+    // the mesh's edges over the ground, for looking at how it is built: not remembered
+    const label = document.createElement('label');
+    label.title = 'Draws the edges of the snow\'s mesh over it, to see how the ground is built (not remembered)';
+    const name = document.createElement('span');
+    name.textContent = 'Wireframe';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = !!settings.wire;
+    input.addEventListener('change', () => { settings.wire = input.checked; onChange(settings); input.blur(); });
+    label.append(name, input);
+    panel.appendChild(label);
+  }
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.textContent = '↺ Reset';
+  reset.title = 'Back to the usual scene';
+  reset.addEventListener('click', () => { const wire = settings.wire; Object.assign(settings, defaultSettings(), { wire }); show(); changed(reset); });
+  panel.appendChild(reset);
+
+  function shown(k) {
+    const x = settings[k], u = UNITS[k];
+    if (u) return `${x >= 10 ? x.toFixed(0) : x.toFixed(x >= 1 ? 1 : 2)}${u}`;
+    return x.toFixed(Math.abs(x) < 0.1 && x !== 0 ? 3 : 2);
+  }
+  function show() {
+    for (const [k, { input, val }] of Object.entries(inputs)) {
+      if (input.type === 'checkbox') input.checked = settings[k];
+      else { input.value = String(LOG.has(k) ? Math.log2(settings[k]) : settings[k]); val.textContent = shown(k); }
+    }
+  }
+  // fixed to the viewport under the button, kept on screen: the header wraps on narrow windows
+  function place() {
+    if (panel.hidden) return;
+    const b = button.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight;
+    panel.style.width = '';
+    const w = Math.min(panel.offsetWidth, vw - 16);
+    panel.style.width = `${w}px`;
+    const top = Math.max(8, Math.min(b.bottom + 6, vh - 120));
+    panel.style.top = `${top}px`;
+    panel.style.left = `${Math.min(Math.max(b.right - w, 8), vw - w - 8)}px`;
+    panel.style.maxHeight = `${Math.max(80, vh - top - 8)}px`;
+  }
+  function open(on) {
+    panel.hidden = !on;
+    button.setAttribute('aria-expanded', on ? 'true' : 'false');
+    place();
+  }
+  window.addEventListener('resize', place);
+  window.addEventListener('scroll', place, { passive: true });
+  show();
+  live.show = show;
+  button.addEventListener('click', () => { open(panel.hidden); button.blur(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) open(false); });
+  document.addEventListener('pointerdown', (e) => { if (!panel.hidden && !wrap.contains(e.target)) open(false); });
+  return settings;
+}

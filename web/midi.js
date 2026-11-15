@@ -77,16 +77,22 @@ export function parseMidi(bytes) {
   }
 
   // tick -> seconds through the tempo map
+  // (tempos: the map in seconds, { time, qpm } from 0 on, for the note highway's speed)
   let usPerQ = 500000, seconds = 0, lastTick = 0;
-  const events = [];
+  const events = [], tempos = [{ time: 0, qpm: 120 }];
   for (const e of raw) {
     seconds += ((e.tick - lastTick) * usPerQ) / (1e6 * tpq);
     lastTick = e.tick;
-    if (e.kind === 2) { usPerQ = e.tempo; continue; }
+    if (e.kind === 2) {
+      usPerQ = e.tempo;
+      const last = tempos[tempos.length - 1], qpm = 6e7 / Math.max(1, e.tempo);
+      if (last.time === seconds) last.qpm = qpm; else tempos.push({ time: seconds, qpm });
+      continue;
+    }
     events.push({ time: seconds, type: e.kind === 1 ? 'noteOn' : 'noteOff', note: e.note, velocity: e.vel / 127 });
   }
   const noteCount = events.filter((e) => e.type === 'noteOn').length;
-  return { format, tracks: ntrk, tpq, events, duration: seconds, noteCount };
+  return { format, tracks: ntrk, tpq, events, tempos, duration: seconds, noteCount };
 }
 
 export function base64ToBytes(b64) {

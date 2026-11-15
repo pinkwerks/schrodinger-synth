@@ -27,6 +27,7 @@ export const HELP = {
   decay: "Envelope: time to fall from full level to the sustain level.",
   sustain: "Envelope: the level held while the key is down.",
   release: "Envelope: time to fade out after the key is released. The physics never decays on its own, unless Leak is on.",
+  voices: "How many notes can sound at once, each its own simulation. Mono: one note, and a key pressed while another is held moves the sounding note to its pitch without restarting it (last note wins). 2 to 8: chords; past that, the note released longest ago, or else the oldest held one, is taken over. Many high notes at once share a CPU budget, and the highest may go flat.",
 };
 
 export function helpFor(key) {

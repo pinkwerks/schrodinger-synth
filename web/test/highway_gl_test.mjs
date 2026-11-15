@@ -1,0 +1,577 @@
+// The WebGL background's pure mappings (gl-scene.js, highway.js noteRect): its camera
+// against the 2D road and scenery, note footprints and timing, the lane lookup, the
+// spectrum's pitch reduction and ring, the ridge ring's rows and the wake's decay.
+// No browser and no GL: the shaders run these same formulas.
+//
+//   node web/test/highway_gl_test.mjs
+import {
+  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, deformCoord, midiFreq,
+  noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_U0, DEF_U1,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_FOG, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, toView, handheld, HANDHELD_AMP,
+} from '../gl-scene.js';
+import {
+  NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthScale, depthX, depthY, noteRect, songNotes,
+} from '../highway.js';
+import { ridgeDepth, ridgeScale, groundX, groundY, SNAP_RATE, FLOW, RING, flowAt, packetStats, RidgeRing } from '../landscape.js';
+import { SNAP, SNAP_HEADER, SNAP_FLOATS } from '../qs-api.js';
+import { keyLayout } from '../keyboard.js';
+import { defaultSettings, clampSettings, loadSettings, saveSettings, SETTINGS_KEY, ADVANCED, encodeScene, decodeScene, LINK_NAMES } from '../scene-settings.js';
+import { DEFAULTS as PARAM_DEFAULTS } from '../params.js';
+
+let failures = 0, passes = 0;
+const check = (c, what) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${what}`); if (c) passes++; else failures++; };
+const approachDepth = (dt) => depthAt(dt, 0);  // depth dt seconds from the keys
+const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps * Math.max(1, Math.abs(a), Math.abs(b));
+
+// a viewport and a piano as the page has them
+const CW = 1853, CH = 1025, HY = CH * 0.03, VX = CW / 2, PX = 16, PW = 1820, NY = 836;
+const F = NY - HY;
+const L = keyLayout(36, 96);
+const P = new Float64Array(2);
+
+console.log('-- camera: the GL projection is the 2D road and scenery perspective');
+{
+  let worst = 0;
+  for (const dt of [0, 0.01, 0.5, 1.7, 3.5, 5]) {
+    const s = depthScale(dt);
+    for (const xNear of [0, PX, VX, PX + PW, CW]) {
+      projectPoint(worldX(xNear, VX, F), -1, 1 + approachDepth(dt), VX, HY, F, P);
+      worst = Math.max(worst, Math.abs(P[0] - depthX(xNear, s, VX)), Math.abs(P[1] - depthY(s, HY, NY)));
+    }
+  }
+  check(worst < 1e-9, `ground points dt s from the keys land where the 2D road puts them (worst ${worst.toExponential(2)} px)`);
+  // heights: h px above the ground at the near edge is h / f world units
+  let hw = 0;
+  for (const dt of [0, 1, 3]) {
+    const s = depthScale(dt), h = 37;
+    projectPoint(0, -1 + h / F, 1 + approachDepth(dt), VX, HY, F, P);
+    hw = Math.max(hw, Math.abs(P[1] - (depthY(s, HY, NY) - h * s)));
+  }
+  check(hw < 1e-9, `a height of h px at the near edge shrinks as the 2D peaks do (worst ${hw.toExponential(2)} px)`);
+  // the scenery's ridges: age a snapshots at Z = 1 + ridgeDepth(a), the same perspective
+  let rw = 0;
+  for (const a of [0, 1, 37, RING - 1]) {
+    const s = ridgeScale(a);
+    projectPoint(worldX(300, VX, F), -1, 1 + ridgeDepth(a), VX, HY, F, P);
+    rw = Math.max(rw, Math.abs(P[0] - groundX(300, s, VX)), Math.abs(P[1] - groundY(s, HY, NY)));
+  }
+  check(rw < 1e-9, `Landscape's ridges project where its 2D picture draws them (worst ${rw.toExponential(2)} px)`);
+  check(near(approachDepth(1), FLOW), `notes and ridges move at one speed: ${approachDepth(1)} and ${FLOW} depth per second`);
+  check(projectPoint(123, -1, 1e9, VX, HY, F, P) && near(P[0], VX, 1e-6) && near(P[1], HY, 1e-6), 'lanes (constant X) meet at the vanishing point on the horizon');
+}
+
+console.log('\n-- mesh rows: uniform in 1 / Z, so evenly spaced on screen');
+{
+  const rows = 180, zMin = 0.6, zFar = 200;
+  check(near(meshRowZ(0, rows, zMin, zFar), zMin) && near(meshRowZ(rows - 1, rows, zMin, zFar), zFar), 'the first row is at zMin, the last at zFar');
+  const ys = [];
+  for (let r = 0; r < rows; ++r) ys.push(projectPoint(0, -1, meshRowZ(r, rows, zMin, zFar), VX, HY, F, new Float64Array(2))[1]);
+  const steps = ys.slice(1).map((y, i) => ys[i] - y);
+  check(steps.every((d) => near(d, steps[0], 1e-6)), `every row ${steps[0].toFixed(3)} px above the last`);
+}
+
+console.log('\n-- note footprints: lanes and timing as the 2D peaks');
+{
+  const R = new Float64Array(4);
+  noteRect(L, 60, 0, 1, TRAVEL, R);
+  const i = 60 - 36, w = L.width[i];
+  check(near(R[0], L.left[i] + 0.1 * w) && near(R[1], L.left[i] + 0.9 * w), 'a white key\'s note spans its lane inset by a tenth either side, as drawPeak');
+  noteRect(L, 61, 0, 1, TRAVEL, R);
+  check(near(R[0], L.left[25] + 0.06 * L.width[25]) && near(R[1], L.left[25] + 0.94 * L.width[25]), 'a black key\'s note is inset by 6 %');
+  check(R[2] === 1 && near(R[3], 1 + approachDepth(1)), 'sounding: its near end at Z 1 (the piano\'s top), its far end 1 s up the road');
+  // on screen: the footprint's near-left corner is the 2D peak's
+  let worst = 0;
+  for (const [dtNear, dtFar] of [[0, 0.4], [0.7, 1.9], [2.5, 3.4]]) {
+    noteRect(L, 72, dtNear, dtFar, TRAVEL, R);
+    const sN = depthScale(dtNear), sF = depthScale(dtFar), xn = PX + R[0] * PW;
+    projectPoint(worldX(xn, VX, F), -1, R[2], VX, HY, F, P);
+    worst = Math.max(worst, Math.abs(P[0] - depthX(xn, sN, VX)), Math.abs(P[1] - depthY(sN, HY, NY)));
+    projectPoint(worldX(xn, VX, F), -1, R[3], VX, HY, F, P);
+    worst = Math.max(worst, Math.abs(P[0] - depthX(xn, sF, VX)), Math.abs(P[1] - depthY(sF, HY, NY)));
+  }
+  check(worst < 1e-9, `its corners project onto the 2D peak's (worst ${worst.toExponential(2)} px)`);
+  noteRect(L, 64, 1, 1.01, TRAVEL, R);
+  check(near(R[3] - R[2], approachDepth(0.06)), 'a very short note is drawn 0.06 s long, as the 2D peak');
+  noteRect(L, 30, 0, 1, TRAVEL, R);
+  const lowOut = R[1] < 0 && R[0] > DEF_U0;
+  noteRect(L, 100, 0, 1, TRAVEL, R);
+  check(lowOut && R[0] > 1 && R[1] < DEF_U1, 'notes beyond the keys sit just outside the road, inside the deformation texture');
+  // a note sounding from 10 to 10.5 s: it grows from its key, then recedes at 1.5 depth per second
+  const S = new Float64Array(2);
+  let ok = true;
+  for (const now of [10, 10.25, 10.5, 11, 13]) {
+    const sounding = recedeSpan(10, 10.5, now, S);
+    noteRect(L, 67, S[0], S[1], TRAVEL, R);
+    ok &&= sounding === now < 10.5 && near(R[2], now < 10.5 ? 1 : 1 + 1.5 * (now - 10.5)) && near(R[3], 1 + 1.5 * Math.max(now - 10, 0.06));
+  }
+  check(ok, 'a note grows from its key while it sounds and then recedes up the road at 1.5 depth per second, its length its duration');
+  // the deformation texture covers the whole road's time
+  const D = new Float64Array(2);
+  const z0 = 0.6, z1 = 1 + approachDepth(TRAVEL * 1.04);
+  deformCoord(0, 1, z0, z1, D);
+  const a = D[1];
+  deformCoord(1, 1 + approachDepth(TRAVEL), z0, z1, D);
+  check(D[1] < 1 && a > 0 && near(deformCoord(DEF_U0, z0, z0, z1, D)[0], 0) && near(deformCoord(DEF_U1, z1, z0, z1, D)[1], 1),
+    'the deformation texture spans the keys to the far end of the road');
+}
+
+console.log('\n-- the notes on the road, as both renderers see them: everything recedes');
+// a stand-in for the highway's state: eachNote and songPeaks are what the 2D and GL frames share
+function standIn(horizon = TRAVEL) {
+  return {
+    log: new NoteLog(), travel: TRAVEL, win: new Int32Array(2), span: new Float64Array(2), recede: new Float64Array(2),
+    semis: 0, prevSemis: 0, shiftFrom: -Infinity, endedFrom: Infinity, lastNow: 0, ghostLive: false,
+    ghost: NoteHighway.songSlot(), ghostPrev: NoteHighway.songSlot(), horizon: () => horizon,
+    songPeaks: NoteHighway.prototype.songPeaks, advance: NoteHighway.prototype.advance,
+  };
+}
+{
+  const song = { duration: 8, events: [] };
+  for (let k = 0; k < 16; ++k) {
+    song.events.push({ type: 'noteOn', time: 0.5 * k, note: 60 + (k % 5), velocity: 0.5 + 0.03 * k });
+    song.events.push({ type: 'noteOff', time: 0.5 * k + 0.4, note: 60 + (k % 5) });
+  }
+  const me = standIn();
+  const player = { playing: true, song, t0: 100, loop: false, pass: 0, passLength: () => 8.5 };
+  me.log.on(48, 101, LIVE);
+  me.log.off(48, 101.5, LIVE);
+  const seenAt = (now) => {
+    const seen = [];
+    NoteHighway.prototype.advance.call(me, now, player);
+    NoteHighway.prototype.eachNote.call(me, now, (pitch, dtNear, dtFar, sounding, vel, ended) => { seen.push({ pitch, dtNear, dtFar, sounding, vel, ended }); return true; });
+    return seen;
+  };
+  const before = seenAt(99.9);
+  check(before.length === 0, 'before the song starts none of its notes is on the road');
+  const now = 104.2;
+  const seen = seenAt(now);
+  const sn = songNotes(song);
+  let shown = 0;
+  for (let i = 0; i < sn.count; ++i) if (100 + sn.start[i] <= now && now - (100 + sn.end[i]) < TRAVEL) shown++;
+  const liveOne = seen.find((x) => x.pitch === 48);
+  check(seen.length === shown + 1, `every song note that has sounded and is still on the road (${shown}) and the live note are visited, none still to come`);
+  check(seen.every((x) => x.dtNear >= 0 && x.dtFar >= x.dtNear && x.dtNear < TRAVEL), 'every note is between the keys and the far end, receding');
+  check(liveOne && near(liveOne.dtNear, 2.7) && near(liveOne.dtFar, 3.2) && !liveOne.sounding && liveOne.vel === 0.8,
+    'a released live note: near end 2.7 s up the road, far end 3.2 s, at the live velocity');
+  const sounding = seen.filter((x) => x.sounding);
+  check(sounding.length === 1 && sounding[0].pitch === 63 && near(sounding[0].dtNear, 0) && near(sounding[0].dtFar, 0.2) && near(sounding[0].vel, 0.5 + 0.03 * 8, 1e-6),
+    'the song note sounding at 4.2 s is at its key, 0.2 s long so far, with its own velocity');
+  check(!seen.some((x) => x.pitch === 60 && near(x.dtFar, 4.2)), 'the first note (0 to 0.4 s) has gone past the far end');
+  // ended this frame: notes whose end fell between the last frame and this one, once each
+  const e1 = seenAt(104.39).filter((x) => x.ended).length, e2 = seenAt(104.41).filter((x) => x.ended).length, e3 = seenAt(104.45).filter((x) => x.ended).length;
+  check(e1 === 0 && e2 === 1 && e3 === 0, `a note that ends between two frames is reported ended in the second only (${e1}, ${e2}, ${e3})`);
+  // Stop: what was played stays out on the road, cut where it stopped, then goes
+  player.playing = false;
+  const after = seenAt(104.6);
+  check(after.length > 0 && after.every((x) => x.dtNear >= 0) && !after.some((x) => x.sounding), 'after Stop the notes played stay on the road and recede, none sounding');
+  check(seenAt(104.6 + TRAVEL + 0.1).filter((x) => x.pitch !== 48).length === 0 && me.ghost.notes === null, 'and once they have gone past the far end the song is forgotten');
+}
+
+console.log('\n-- the lane lookup: the piano\'s keys, black over white');
+{
+  const out = new Uint8Array(LANE_W * 4);
+  const { whites, c0 } = laneTable(L, LANE_W, out);
+  check(whites === 36 && c0 === 0, `36 white keys, the first a C (${whites}, ${c0})`);
+  const at = (u) => out[4 * Math.min(LANE_W - 1, Math.floor(u * LANE_W))];
+  let ok = true, bad = '';
+  for (let i = 0; i <= L.hi - L.lo; ++i) {
+    const c = L.left[i] + L.width[i] / 2;
+    const n = L.lo + i;
+    // a white key's centre is never under a black key in this layout
+    if (at(c) !== n) { ok = false; bad = `${n} at ${c}`; }
+  }
+  check(ok, `every key's centre reads back as that key ${bad}`);
+  const e = L.left[1] + L.width[1] + 0.002;  // just right of C#2: D2
+  check(at(e) === 38 && out[4 * Math.floor(e * LANE_W) + 1] === 0 && out[4 * Math.floor((L.left[1] + 0.001) * LANE_W) + 1] === 255,
+    'just right of a black key is the white key, and black keys are flagged');
+}
+
+console.log('\n-- the spectrum: a level per pitch');
+{
+  const SR = 48000, FFT = 8192, binHz = SR / FFT;
+  const edges = noteBinEdges(SR, FFT);
+  let mono = true;
+  for (let n = 0; n < 128; ++n) mono &&= edges[n] < edges[n + 1];
+  check(mono && edges[69] < 440 / binHz && 440 / binHz < edges[70], 'pitch ranges are ordered and A4 (440 Hz) falls in pitch 69');
+  check(near(midiFreq(69), 440) && near(midiFreq(81), 880), 'midiFreq: A4 440 Hz, A5 880 Hz');
+  const bins = new Uint8Array(FFT / 2);
+  const put = (hz, v) => { const b = Math.round(hz / binHz); bins[b] = Math.max(bins[b], v); };
+  put(440, 240); put(880, 200); put(midiFreq(36), 230);
+  const lv = noteLevels(bins, bins.length, edges, new Uint8Array(128));
+  check(lv[69] === 240 && lv[81] === 200 && lv[68] === 0 && lv[70] === 0, `a partial lights its own pitch only (68 ${lv[68]}, 69 ${lv[69]}, 70 ${lv[70]}, 81 ${lv[81]})`);
+  check(lv[36] > 100 && (edges[37] - edges[36]) < 1, `C2, narrower than a bin, reads the spectrum interpolated at its pitch (${lv[36]})`);
+}
+
+console.log('\n-- the spectrum ring: rows on the clock, flowing away');
+{
+  const out = new Float64Array(2);
+  specAdvance(-Infinity, 10, SPEC_RATE, SPEC_ROWS, out);
+  check(out[0] === 600 && out[1] === 600, 'the first frame writes the newest row only');
+  specAdvance(600, 10 + 2.5 / 60, SPEC_RATE, SPEC_ROWS, out);
+  check(out[0] === 601 && out[1] === 602, 'a frame 2.5 rows later writes the rows the clock passed');
+  specAdvance(602, 10 + 2.5 / 60, SPEC_RATE, SPEC_ROWS, out);
+  check(out[0] > out[1], 'the same row again writes nothing');
+  specAdvance(602, 100, SPEC_RATE, SPEC_ROWS, out);
+  check(out[1] - out[0] + 1 === SPEC_ROWS, 'after a long gap the whole ring once, no more');
+  specAdvance(6000, 3, SPEC_RATE, SPEC_ROWS, out);
+  check(out[0] === 180 && out[1] === 180, 'a clock that went back (a new AudioContext) starts again');
+  // sampling: the newest position lies between the two newest rows written, and a row of
+  // age a s is a * rate rows back
+  let ok = true;
+  for (const now of [0.01, 3.3, 77.777, 1234.5678]) {
+    const pos = specPos(now, 0), idx = Math.floor(now * SPEC_RATE) % SPEC_ROWS;
+    const upper = Math.floor(pos + 0.5) % SPEC_ROWS;   // the later texel bilinear filtering reads
+    ok &&= upper === idx;
+    const back = (specPos(now, 0) - specPos(now, 1) + SPEC_ROWS) % SPEC_ROWS;
+    ok &&= near(back, SPEC_RATE, 1e-6);
+  }
+  check(ok, 'the shader reads the newest row written, never one still to come, and 1 s back is 60 rows back');
+  check(SPEC_ROWS / SPEC_RATE > TRAVEL + 0.5, `the ring holds ${(SPEC_ROWS / SPEC_RATE).toFixed(2)} s, more than the road's ${TRAVEL} s`);
+  // depth of a row: emitted age s ago it is at Z = 1 + age * road speed, as a released live note
+  check(near(1 + approachDepth(2), 1 + 2 * approachDepth(1)), 'rows flow away at the road\'s speed');
+}
+
+console.log('\n-- the ridge ring as a texture');
+{
+  const spz = SNAP_RATE / FLOW, rows = RING;
+  check(ridgeRow(1, 17, 320, rows, spz) === 17 && ridgeRow(0.7, 17, 320, rows, spz) === 17, 'Z 1 and nearer read the newest row');
+  check(near(ridgeRow(1 + ridgeDepth(5), 17, 320, rows, spz), 12), 'the ridge 5 snapshots old is 5 rows back');
+  check(near(ridgeRow(1 + ridgeDepth(30), 17, 320, rows, spz), 307), 'and wraps around the ring');
+  check(near(ridgeRow(1 + ridgeDepth(200), 17, 40, rows, spz), (17 - 39 + rows) % rows), 'beyond the rows filled it holds the oldest (never crosses the seam)');
+}
+
+console.log('\n-- marks in the snow: they stay as long as the deformation texture reaches');
+{
+  const me = standIn(TRAVEL * 1.3);
+  me.log.on(60, 10, LIVE);
+  me.log.off(60, 10.5, LIVE);
+  const seen = (now) => NoteHighway.prototype.eachNote.call(me, now, () => true);
+  check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note stays on the road past TRAVEL, up to the marks\' horizon');
+  const R = new Float64Array(4), L2 = keyLayout(36, 96);
+  noteRect(L2, 60, TRAVEL * 1.3, TRAVEL * 1.3 + 0.5, TRAVEL, R);
+  check(R[2] < 1 + approachDepth(TRAVEL * 1.3 * 1.04), 'and its mark is still inside the deformation texture when it goes');
+}
+
+console.log('\n-- the camera tilt: the near edge stays put');
+{
+  let worst = 0;
+  for (const pitch of [-0.5, 0, 0.07, 0.5]) for (const roll of [-0.3, 0, 0.3]) for (const yaw of [-0.03, 0, 0.03]) for (const X of [-2, -0.3, 0, 1.1, 3]) {
+    const p = tiltPoint([X, -1, 1], pitch, roll, yaw);
+    worst = Math.max(worst, Math.abs(p[0] - X), Math.abs(p[1] + 1), Math.abs(p[2] - 1));
+  }
+  check(worst < 1e-12, `points on the near edge (Y -1, Z 1), where the lanes meet the keys, do not move at any pitch, roll and yaw (worst ${worst.toExponential(1)})`);
+  const far = tiltPoint([0, -1, 200], 0.12, 0);
+  check(far[1] < -1 - 20, 'a positive pitch lowers the far ground (the view looks up)');
+  const r = tiltPoint([1, -1, 1e6], 0, 0.14);
+  check(near(Math.atan2(r[1] + 1, r[0]), 0.14, 1e-5), 'at the horizon the roll is the full angle');
+}
+{
+  // the nearest mesh row still reaches below the canvas at any pitch up to sway 2 (0.48 rad)
+  let ok = true, worst = Infinity;
+  for (const [f, h] of [[806, 994], [510, 994], [400, 994], [806, 830]]) for (const want of [-0.65, 0, 0.12, 0.24, 0.48, 0.65]) {
+    const pitch = Math.min(want, maxPitch(f, h));   // as the highway clamps it
+    const z = nearestZ(f, h, pitch);
+    const p = tiltPoint([0, -1, z], pitch, 0);
+    const y = (f * -p[1]) / p[2];   // px below the horizon
+    ok &&= p[2] > 0 && y >= h;
+    worst = Math.min(worst, y - h);
+  }
+  check(ok, `the nearest row of ground stays below the canvas's bottom edge at every pitch the view allows (margin ${worst.toFixed(1)} px at worst)`);
+}
+
+console.log('\n-- the forest: where the trees grow and how tall');
+{
+  check(levelOf(0) === 0 && levelOf(10 ** (-54 / 20)) === 0 && near(levelOf(10 ** (-12 / 20)), 1) && near(levelOf(10 ** (-33 / 20)), 0.5), 'level: -54 dBFS 0, -33 dBFS 0.5, -12 dBFS 1');
+  check(near(treeHeight(0, 0.5, 2, 15), 2) && near(treeHeight(1, 0.5, 2, 15), 15) && treeHeight(1, 0, 2, 15) < treeHeight(1, 1, 2, 15) && TREE_MIN_M === 2 && defaultSettings().treeMax === 15,
+    'quiet plants 2 m saplings, loud the tallest pines (15 m by default), with some variation');
+  let hashOk = true;
+  for (let i = 0; i < 1000; ++i) { const h = hash01(i); hashOk &&= h >= 0 && h < 1 && h === hash01(i); }
+  check(hashOk, 'hash01 is repeatable and in 0..1');
+  // the signal's forest follows the packet: a Gaussian at <x> with sigma_x, off the band
+  const P = 128, x0 = -20, perX = 4, X = new Float64Array(3), K = new Int32Array(3);
+  const bandL = -0.5, bandR = 1;
+  const draw = (meanK, sigmaK) => {
+    let sum = 0, sq = 0, n = 0, inBand = 0, nearest = Infinity;
+    for (let seq = 0; seq < 2000; ++seq) {
+      const m = packetSites(meanK, sigmaK, P, x0, perX, bandL, bandR, 2, (j) => hash01(seq * 8 + j), X, K);
+      for (let j = 0; j < m; ++j) { const k = (X[j] - x0) * perX; sum += k; sq += k * k; n++; if (X[j] > bandL && X[j] < bandR) inBand++; nearest = Math.min(nearest, Math.abs(X[j] - 0.25)); }
+    }
+    const mean = sum / n;
+    return { mean, sd: Math.sqrt(sq / n - mean * mean), inBand, nearest };
+  };
+  const a1 = draw(20, 6), a2 = draw(115, 4);
+  check(Math.abs(a1.mean - 20) < 0.6 && Math.abs(a1.sd - 6) < 0.6 && Math.abs(a2.mean - 115) < 0.6,
+    `trees are planted around the packet's <x> with its spread (mean ${a1.mean.toFixed(1)}, sd ${a1.sd.toFixed(1)} for 20 and 6)`);
+  const a3 = draw(81, 3);
+  check(a1.inBand === 0 && a3.inBand === 0 && a3.nearest >= 0.75 + 1.4 - 1e-9, `none in the notes' band or its clearing: a packet under it plants beyond (nearest ${a3.nearest.toFixed(2)} from the centre)`);
+  check(near(mirrorX(1.3, 0.5), -0.3) && near(mirrorX(mirrorX(2, 0.4), 0.4), 2), 'each has a twin mirrored across the road\'s centre');
+  // the background field: off the band, out to BG_WIDTH, thin by the road, in groves
+  const B = new Float64Array(3), bins = new Float64Array(12);
+  let bgOk = true, kept = 0;
+  for (let i = 0; i < 20000; ++i) {
+    const d = i * 0.12, k = backgroundTree(i, d, bandL, bandR, B), B2 = new Float64Array(3);
+    bgOk &&= (B[0] < bandL || B[0] > bandR) && B[1] >= 0 && B[1] <= 1 && B[2] >= 0 && B[2] < 1 && backgroundTree(i, d, bandL, bandR, B2) === k && B2[0] === B[0];
+    if (k) { kept++; bins[Math.min(11, Math.floor((B[0] < bandL ? bandL - B[0] : B[0] - bandR) - 2.2))]++; }
+  }
+  check(bgOk, 'background trees: off the band, levels and variations in 0..1, the same tree for the same index and distance');
+  check(bins[0] < 0.5 * bins[4] && bins[10] > 0.5 * bins[4] && kept > 2000, `a field: thin by the road and filling in further out (${Array.from(bins.slice(0, 12), (x) => x | 0).join(' ')} per unit from the band)`);
+  check(TREES >= (SIGNAL_DENSITY + 2 * BG_DENSITY) * (TREE_FOG[1] + 8) * 0.9, `the pool (${TREES}) holds every tree the fullest forest plants out to the fog, planted 8 behind`);
+}
+
+console.log('\n-- the packet: <x>, sigma_x, <p>');
+{
+  const n = 400, xMin = -10, xMax = 10, dx = (xMax - xMin) / (n - 1);
+  const snap = new Float32Array(SNAP_HEADER + 4 * n), re = SNAP_HEADER, im = re + n, pr = im + n;
+  const fill = (x0, s, k, amp = 1) => { for (let i = 0; i < n; ++i) { const x = xMin + i * dx, a = amp * Math.exp(-((x - x0) ** 2) / (4 * s * s)); snap[re + i] = a * Math.cos(k * x); snap[im + i] = a * Math.sin(k * x); snap[pr + i] = a * a; } };
+  const out = new Float64Array(4);
+  fill(2.5, 0.8, 1.7);
+  check(packetStats(snap, re, im, pr, n, xMin, xMax, out) && Math.abs(out[0] - 2.5) < 1e-3 && Math.abs(out[1] - 0.8) < 0.01 && Math.abs(out[2] - 1.7) < 0.01,
+    `a Gaussian packet at 2.5, width 0.8, momentum 1.7: <x> ${out[0].toFixed(3)}, sigma_x ${out[1].toFixed(3)}, <p> ${out[2].toFixed(3)}`);
+  fill(-4, 1.5, -2.2, 0.01);
+  packetStats(snap, re, im, pr, n, xMin, xMax, out);
+  check(Math.abs(out[0] + 4) < 1e-3 && Math.abs(out[1] - 1.5) < 0.01 && Math.abs(out[2] + 2.2) < 0.01, 'unnormalised, moving left: the same answers');
+  fill(0, 1, 0, 0);
+  check(!packetStats(snap, re, im, pr, n, xMin, xMax, out) && out[0] === 0 && out[2] === 0, 'no probability: none');
+  // the ring maps them to grid points as it maps x
+  const N = 256, full = new Float32Array(SNAP_FLOATS);
+  full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
+  const r2 = SNAP_HEADER, i2 = r2 + N, p2 = i2 + N, ddx = 20 / (N - 1);
+  for (let i = 0; i < N; ++i) { const x = -10 + i * ddx, a = Math.exp(-((x - 5) ** 2) / 2); full[r2 + i] = a; full[i2 + i] = 0; full[p2 + i] = a * a; }
+  const ring = new RidgeRing(8, 128);
+  ring.push(full);
+  check(ring.packetOk && Math.abs(ring.meanK - (15 / 20) * 128 + 0.5) < 0.6 && Math.abs(ring.sigmaK - (Math.SQRT1_2 / 20) * 128) < 0.3,
+    `the ridge ring keeps them in grid points (<x> at ${ring.meanK.toFixed(1)}, sigma ${ring.sigmaK.toFixed(2)})`);
+}
+
+console.log('\n-- one signal, one job: gifts and the ground');
+{
+  check(PRESENT === 0 && PRESENT_SIZE > 0 && defaultSettings().presentM === 0.4, 'every note leaves a present of one size: 0.4 m across by default');
+  // thrown: ballistic in the ground's frame, stopping where it first touches the snow
+  const ground = (x, w) => 0.08 * Math.sin(3 * w) * Math.cos(2 * x) + 0.05 * w;   // bumpy, rising away
+  let worst = 0, early = false;
+  for (let i = 0; i < 40; ++i) {
+    const L = [(i % 5) * 0.2 - 0.4, 1.4 + 0.01 * i, -0.4 - 3.1 * i], V = [0.3 - 0.015 * i, 0.5 + 0.02 * i, 2 + 0.04 * i], r = 0.03;
+    const tc = presentContact(L, V, r, ground), p = giftPos(L, V, tc);
+    worst = Math.max(worst, Math.abs(p[1] - r - ground(p[0], p[2])));
+    for (let t = 0; t < tc - 0.01; t += 0.01) { const q = giftPos(L, V, t); early ||= q[1] - r < ground(q[0], q[2]); }
+  }
+  check(worst < 1e-6 && !early, `a thrown present stops where it first touches the snow, to within ${worst.toExponential(1)} (the arc is in the ground's frame, so at any travel speed)`);
+  check(near(giftPos([0, 1, 0], [0, 0, 0], 1)[1], 1 - GIFT_G / 2), 'it falls under GIFT_G');
+  let mono = true;
+  for (let k = 1; k <= 87; ++k) mono &&= presentLaunchX(k / 87, 2) > presentLaunchX((k - 1) / 87, 2);
+  check(mono && presentLaunchX(0, 2) < -2 && presentLaunchX(1, 2) > 2 && presentLaunchX(0.5, 2) === 0,
+    'a present leaves from its note\'s side: launch X rises with the pitch, the lowest and highest from just outside the view');
+  check(presentHeading(0, 0.5) < 0 && presentHeading(1, 0.5) > 0 && presentHeading(0.5, 0.5) === 0 && Math.abs(presentHeading(0.5, 1) - (20 * Math.PI) / 180) < 1e-12,
+    'and is thrown out to that side, with up to 20 degrees of spread');
+  check(tumbleAt(5, 1.2, 7) === tumbleAt(1.2, 1.2, 7) && tumbleAt(0.6, 1.2, 7) === 4.2 && tumbleAt(-1, 1.2, 7) === 0, 'it tumbles at a constant rate until contact and keeps that pose after');
+  check(giftYaw(0) === 0 && near(giftYaw(P_SCALE), Math.PI / 2) && near(giftYaw(-10 * P_SCALE), -Math.PI / 2) && near(giftYaw(P_SCALE / 2), Math.PI / 4),
+    'a gift turns towards the way the packet moves, in proportion to <p>, up to 90 degrees');
+  check(vMaterial(0) === 0 && vMaterial(0.15) === 0 && near(vMaterial(0.5), 0.5) && vMaterial(0.85) === 1 && vMaterial(1) === 1 && vMaterial(0.3) < vMaterial(0.6),
+    'V turns the snow to ice and rock as it rises: none in the well, all of it up the walls, smoothly between');
+}
+
+console.log('\n-- scene settings: stored, clamped, defaulted');
+{
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  const d = defaultSettings();
+  check(d.sway === 1 && d.terrain === 1 && d.spectrum === 1 && d.trees && d.gifts && d.snow, 'defaults: everything at 1 and on');
+  check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d) && JSON.stringify(loadSettings(null)) === JSON.stringify(d), 'nothing stored (or no storage): the defaults');
+  const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, gifts: 'no', snow: false, extra: 1 });
+  check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.gifts === true && c.snow === false && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
+  check(saveSettings(storage, { ...d, sway: 0.25, gifts: false }) && loadSettings(storage).sway === 0.25 && loadSettings(storage).gifts === false, 'saved settings load back');
+  store.set(SETTINGS_KEY, '{not json');
+  check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d), 'unreadable storage gives the defaults');
+  const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+  check(saveSettings(broken, d) === false && loadSettings(broken).sway === 1, 'storage that throws (private mode) is survived');
+}
+
+console.log('\n-- scene settings: the Advanced constants');
+{
+  const d = defaultSettings();
+  check(d.psiM === 0.5 && d.markCm === 15 && d.fogM === 40 && d.eyeM === 1.8 && d.lowEyeM === 0.4 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.14 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, marks 15 cm, fog 40 m, eye 1.8 m crouching to 0.4 m), travel 9.7 km/h');
+  const c = clampSettings({ fogM: 5000, horizon: -1, eyeM: 0.1, rollAmt: 9, swayTau: 0, markCm: 'x' });
+  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.eyeM === 0.6 && c.rollAmt === 0.25 && c.swayTau === 0.05 && c.markCm === 15,
+    'each is clamped to a range that keeps the scene whole; junk falls back to the default');
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  saveSettings(storage, { ...d, fogM: 80, handheldSpeed: 2, wire: true });
+  const l = loadSettings(storage);
+  check(l.fogM === 80 && l.handheldSpeed === 2 && !('wire' in l), 'they are remembered (the Wireframe switch is not)');
+  store.set(SETTINGS_KEY, JSON.stringify({ horizon: 0.03, fog: 0.07, speed: 2, treeSize: 10, sway: 1.5 }));
+  const old = loadSettings(storage);
+  check(old.horizon === 0.22 && old.speedKmh === 9.7 && old.treeMax === 15 && old.sway === 1.5 && !('fog' in old) && !('speed' in old),
+    'old saved settings: the numbers in the old units (speed, tree size, fog, horizon 0.03) give way to the defaults; the rest stay');
+}
+
+console.log('\n-- scene settings in the link');
+{
+  const d = defaultSettings();
+  check(encodeScene(d).length === 0 && decodeScene('#v=2&mass=1.2') === null && decodeScene('') === null, 'the defaults put nothing in the link; a link without scene keys leaves the look alone');
+  const mine = { ...d, sway: 1.5, treeMax: 9, trees: false, fogM: 120, moonSide: -10, wire: true };
+  const pairs = encodeScene(mine);
+  const frag = '#v=2&mass=1.2&' + new URLSearchParams(pairs).toString();
+  const back = decodeScene(frag);
+  check(pairs.length === 5 && back && back.sway === 1.5 && back.treeMax === 9 && back.trees === false && back.fogM === 120 && back.moonSide === -10 && !('wire' in back) && !('mass' in back),
+    `a round trip carries exactly what differs (${pairs.map((p) => p.join('=')).join('&')}), never Wireframe`);
+  const clamped = decodeScene('#sTree=999&sSway=abc&sTrees=maybe&sFog=1');
+  check(clamped && clamped.treeMax === 25 && !('sway' in clamped) && !('trees' in clamped) && clamped.fogM === 12, 'link values are clamped, junk is ignored');
+  const paramKeys = new Set(['v', 'tk', 'to', ...Object.keys(PARAM_DEFAULTS)]);
+  const names = Object.values(LINK_NAMES);
+  check(names.every((n) => !paramKeys.has(n) && /^s[A-Z]/.test(n)) && new Set(names).size === names.length && Object.keys(LINK_NAMES).length === Object.keys(d).length,
+    `every setting has its own link name, s and a capital, none of params.js's (${names.length} names)`);
+}
+
+console.log('\n-- travel speed: the tempo, and the distance integrated');
+{
+  check(roadSpeed(1, null) === BASE_SPEED && near(roadSpeed(2, null), 2 * BASE_SPEED) && near(roadSpeed(1, 66), BASE_SPEED * 66 / REFERENCE_QPM),
+    'the speed setting scales the road; a song travels at its tempo over 120 qpm, live playing at the setting alone');
+  // a beat covers the same distance at any tempo
+  check(near(roadSpeed(1, 66) * 60 / 66, roadSpeed(1, 132) * 60 / 132), 'one beat covers the same stretch of road in a slow song as in a fast one');
+  const tempos = [{ time: 0, qpm: 120 }, { time: 10, qpm: 60 }, { time: 20, qpm: 90 }];
+  check(tempoAt(tempos, 0) === 120 && tempoAt(tempos, 9.99) === 120 && tempoAt(tempos, 10) === 60 && tempoAt(tempos, 25) === 90 && tempoAt(undefined, 3) === 120, 'the tempo at a position follows the tempo map');
+  // integrate frames at changing speed; positions already out there do not jump
+  const log = new DistanceLog(64);
+  let d = 0, t = 100;
+  const speeds = [];
+  for (let i = 0; i < 200; ++i) { const v = i < 100 ? 1.5 : 4.5; speeds.push(v); t += 1 / 60; d += v / 60; log.record(t, d); }
+  const tEvent = 100 + 150 / 60;   // during the fast stretch, inside the ring
+  const before = d - log.at(tEvent);
+  t += 1 / 60; d += 0.1 / 60; log.record(t, d);   // the speed drops: the event moves on by this frame's step only
+  check(near(d - log.at(tEvent) - before, 0.1 / 60, 1e-9), 'a change of speed moves what is out there by the frame\'s own step, no jump');
+  check(near(log.at(log.t[log.slot(0)] - 2), log.d[log.slot(0)] - 2 * BASE_SPEED), 'before the oldest sample the distance runs back at the base speed');
+  check(near(log.timeAt(log.at(tEvent)), tEvent, 1e-9) && log.timeAt(d + 1) === t, 'timeAt inverts at');
+  log.record(t, d + 1);
+  check(log.size === 64 && log.at(t) === d + 1, 'a repeated time keeps its latest distance; the ring holds its capacity');
+}
+
+console.log('\n-- the envelope shapes the marks (core/src/engine.cpp nextEnv: linear segments)');
+{
+  const A = 0.1, D = 0.2, S = 0.5, R = 0.4;
+  const L = (tau, held) => envLevel(tau, held, A, D, S, R);
+  check(L(0, 1) === 0 && near(L(0.05, 1), 0.5) && near(L(0.1, 1), 1) && near(L(0.2, 1), 0.75) && near(L(0.3, 1), 0.5) && near(L(0.9, 1), 0.5),
+    'held: up over the attack, down to sustain over the decay, then sustain');
+  check(near(L(1.2, 1), 0.5 - 0.2 / R) && near(L(1.2, 1), 0) && L(1.5, 1) === 0 && near(releaseTime(1, A, D, S, R), 0.2),
+    'after the note-off it falls at full scale per release from the sustain level (0.5 takes 0.2 s)');
+  check(near(L(0.05, 0.05), 0.5) && near(L(0.1, 0.05), 0.5 - 0.05 / R) && near(releaseTime(0.05, A, D, S, R), 0.2) && envPeak(0.05, A) === 0.05,
+    'released mid-attack it falls from the level it reached, and peaks at the note-off');
+  check(envPeak(1, A) === A && near(envLevel(0.003, Infinity, 0, 0, 1, 0), 1),
+    'otherwise it peaks at the end of the attack; segments are at least 1e-4 s as in the engine');
+  // frozen at the note-on: the highway's envelope history
+  const me = { envT: [-Infinity], envP: [{ ...ENV_DEFAULT }], lastNow: 10 };
+  NoteHighway.prototype.setEnvelope.call(me, { attack: 0.5, decay: 0.1, sustain: 0.3, release: 1 });
+  me.lastNow = 20;
+  NoteHighway.prototype.setEnvelope.call(me, { attack: 0.01, decay: 0.1, sustain: 0.3, release: 1 });
+  const at = (t) => NoteHighway.prototype.envelopeAt.call(me, t);
+  check(at(5).attack === ENV_DEFAULT.attack && at(10).attack === 0.5 && at(19.9).attack === 0.5 && at(25).attack === 0.01,
+    'each note takes the envelope in force at its note-on: turning a knob later leaves the marks already made as they were');
+}
+
+console.log('\n-- Re and Im: trees lean with the probability flow');
+{
+  // a plane wave e^{i k x} flows at v = k (hbar 1, m 1); a real psi does not flow
+  const n = 200, dx = 0.05, k = 3;
+  const snap = new Float32Array(SNAP_HEADER + 4 * n), re = SNAP_HEADER, im = re + n;
+  const fill = (kk, amp = (x) => Math.exp(-x * x)) => { for (let i = 0; i < n; ++i) { const x = (i - n / 2) * dx; snap[re + i] = amp(x) * Math.cos(kk * x); snap[im + i] = amp(x) * Math.sin(kk * x); } };
+  fill(k);
+  check(Math.abs(flowAt(snap, re, im, n, n / 2, dx) - k) < 0.02, `a packet moving with k ${k} flows at ${flowAt(snap, re, im, n, n / 2, dx).toFixed(3)}`);
+  fill(-k);
+  check(Math.abs(flowAt(snap, re, im, n, n / 2, dx) + k) < 0.02, 'one moving the other way flows the other way');
+  fill(0);
+  check(Math.abs(flowAt(snap, re, im, n, n / 2, dx)) < 1e-6 && flowAt(snap, re, im, n, 0, dx) === 0, 'a real psi does not flow; the grid\'s ends give 0');
+  fill(k, () => 0);
+  check(flowAt(snap, re, im, n, n / 2, dx) === 0, 'nor does an empty one');
+  check(treeLean(2, 0.5) > 0 && treeLean(-2, 0.5) < 0 && near(treeLean(2, 0.5), -treeLean(-2, 0.5)) && treeLean(100, 1) === LEAN_MAX && treeLean(-100, 1) === -LEAN_MAX,
+    'trees lean with the flow, in proportion, up to 12 degrees either way');
+  check(treeLean(5, 0.01) === 0 && treeLean(NaN, 1) === 0 && Math.abs(treeLean(2, 0.05)) < Math.abs(treeLean(2, 0.5)), 'and hardly or not at all where there is little probability');
+  check(giftYaw(NaN) === 0, 'no momentum to go by: a gift faces down the road');
+  // the ring keeps the newest snapshot's flow per grid point
+  const N = 256, full = new Float32Array(SNAP_FLOATS);
+  full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
+  const r2 = SNAP_HEADER, i2 = r2 + N, p2 = i2 + N;
+  const ddx = 20 / (N - 1);
+  for (let i = 0; i < N; ++i) { const x = -10 + i * ddx, a = Math.exp(-((x - 2) ** 2)); full[r2 + i] = a * Math.cos(2 * x); full[i2 + i] = a * Math.sin(2 * x); full[p2 + i] = a * a; }
+  const ring = new RidgeRing(8, 128);
+  ring.push(full);
+  const kPeak = Math.round(((2 + 10) / 20) * 128);
+  check(Math.abs(ring.flow[kPeak] - 2) < 0.1, `the ridge ring holds the newest flow per grid point (${ring.flow[kPeak].toFixed(3)} at the packet, k 2)`);
+}
+
+console.log('\n-- the sky turns with the land');
+{
+  // a far world point projected through the tilted camera, then the ray at that pixel turned
+  // back: the same direction, so stars and moon stay where the land says they are
+  let worst = 0;
+  for (const [pitch, roll, yaw] of [[0, 0, 0], [0.24, 0, 0], [-0.3, 0.14, 0.02], [0.5, -0.4, -0.03]]) {
+    for (const dir of [[0, 0.1, 1], [-0.5, 0.2, 0.84], [0.3, 0.5, 0.8], [0.7, 0.05, 0.7]]) {
+      const n = Math.hypot(...dir), w = dir.map((x) => x / n), far = 1e7;
+      const p = tiltPoint([w[0] * far, -1 + w[1] * far, 1 + w[2] * far], pitch, roll, yaw);
+      const v = { vx: 700, hy: 30, f: 806, pitch, roll, yaw };
+      const r = skyRay(v.vx + (v.f * p[0]) / p[2], v.hy - (v.f * p[1]) / p[2], v);
+      worst = Math.max(worst, Math.hypot(r[0] - w[0], r[1] - w[1], r[2] - w[2]));
+    }
+  }
+  check(worst < 2e-3, `each pixel's ray is the direction the land's projection puts there, at any pitch, roll and yaw (worst ${worst.toExponential(1)})`);
+}
+
+console.log('\n-- looking down, the horizon stays on screen');
+{
+  let ok = true, worst = Infinity;
+  for (const [cw, ch, hfrac, top] of [[1853, 1025, 0.03, 50], [900, 700, 0.1, 90], [420, 800, 0.25, 180]]) {
+    const hy = ch * hfrac, f = ch * 0.9 - hy, vx = cw / 2;
+    for (const roll of [-0.45, 0, 0.3]) for (const yaw of [-0.03, 0, 0.03]) {
+      const p = Math.max(-0.65, pitchFloor(hy, f, cw, vx, roll, yaw, top + 0.08 * ch));
+      for (const x of [0, cw / 3, cw]) {
+        // the horizon at x through the camera: skyRay's elevation is 0 there
+        let lo = -5 * ch, hi = 5 * ch;
+        for (let i = 0; i < 60; ++i) { const m = (lo + hi) / 2; if (skyRay(x, m, { vx, hy, f, pitch: p, roll, yaw })[1] > 0) lo = m; else hi = m; }
+        const y = (lo + hi) / 2;
+        worst = Math.min(worst, y - (top + 0.08 * ch));
+        ok &&= y >= top + 0.08 * ch - 0.5 || p === -0.65;
+      }
+    }
+  }
+  check(ok, `at the most downward pitch the horizon stays 8% of the canvas below the header across the width, at any roll and yaw (margin ${worst.toFixed(2)} px at worst)`);
+}
+
+console.log('\n-- a real camera height: the eye moves, the world keeps its size');
+{
+  const V = { cw: 1600, ch: 1000, vx: 800, hy: 220, f: 700 };
+  const proj = (p) => [V.vx + (V.f * p[0]) / p[2], V.hy - (V.f * p[1]) / p[2]];
+  let worst = 0, lanes = 0;
+  for (const eye of [0.25, 0.6, 1, 1.7]) {
+    // a pine 4 units tall standing 6 out, its foot on the snow (Y = -eye from the eye)
+    const foot = proj(toView([1.5, -eye, 6], eye)), top = proj(toView([1.5, -eye + 4, 6], eye));
+    worst = Math.max(worst, Math.abs(foot[1] - top[1] - (V.f * 4) / 6));
+    // where the snow meets the piano: depth = eye, on screen the near edge whatever the eye
+    lanes = Math.max(lanes, Math.abs(proj(toView([0.7 * eye, -eye, eye], eye))[1] - (V.hy + V.f)), Math.abs(proj(toView([0.7 * eye, -eye, eye], eye))[0] - (V.vx + 0.7 * V.f)));
+  }
+  check(worst < 1e-9, 'a tree keeps its true height at any eye height: on screen it is f H / Z, perspective alone');
+  check(lanes < 1e-9, 'and the snow meets the piano on the near edge at any eye height, the lanes at their keys');
+}
+
+console.log('\n-- the handheld drift: slow and smooth');
+{
+  let ok = true, maxStep = 0, peak = 0;
+  for (let axis = 0; axis < 3; ++axis) {
+    let prev = handheld(0, axis);
+    for (let t = 1 / 60; t < 120; t += 1 / 60) {
+      const h = handheld(t, axis);
+      ok &&= Math.abs(h) <= 1.0001;
+      maxStep = Math.max(maxStep, Math.abs(h - prev));
+      peak = Math.max(peak, Math.abs(h));
+      prev = h;
+    }
+  }
+  check(ok && peak > 0.5, `within -1..1 and using most of it (peak ${peak.toFixed(2)})`);
+  check(maxStep < 0.03, `no jitter: at most ${maxStep.toFixed(4)} per 60 Hz frame (under 0.6 Hz)`);
+  check(HANDHELD_AMP.every((a) => a > 0 && a < 0.05), 'a few hundredths of a radian at 1x');
+  // corner coverage at full mouse sway (2x) plus full handheld (2x)
+  const pitch = 2 * 0.24 + 2 * HANDHELD_AMP[0];
+  const z = nearestZ(806, 994, pitch), p = tiltPoint([0, -1, z], pitch, 0, 2 * HANDHELD_AMP[2]);
+  check(p[2] > 0 && (806 * -p[1]) / p[2] >= 994, 'the ground still reaches the bottom edge at full sway and full handheld');
+}
+
+console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);
+process.exit(failures === 0 ? 0 : 1);

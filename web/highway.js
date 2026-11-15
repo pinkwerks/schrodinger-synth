@@ -1,31 +1,57 @@
-// Note highway: a rhythm-game road in perspective on a transparent full-screen
-// layer, over the scenery and under the synth UI (the page's snow canvas is over
-// everything). Its near edge is the on-screen piano's top, read from the piano's
+// Note highway: a rhythm-game road in perspective on a full-screen layer under the synth
+// UI. Its near edge is the on-screen piano's top, read from the piano's
 // screen rectangle every frame so it follows scrolling and resizing: the lanes leave
 // the keyboard key for key (keyLayout() in keyboard.js places both), converge on the
 // vanishing point the scenery shares (scene.js) at the top of the window, and
 // continue a little under the (semi-transparent) keys.
-//   - Song notes are snowy mountains coming down the road from the horizon, a long
-//     note a ridge, and reach the keys at the AudioContext time they sound; while it
-//     sounds the ridge slides into its key, which glows. They come from the parsed
-//     song's whole note list (loop passes and transposition applied), so they show
-//     TRAVEL seconds ahead, beyond the player's 0.3 s scheduling lookahead.
-//   - Live notes (computer keys, the on-screen piano, Web MIDI) cannot be foreseen:
-//     the key glows and a ridge grows from it while held, and recedes up the road
-//     after release.
-//   - With the page's snow on, flakes over the road come towards the viewer.
+//   - Everything travels away from the keys towards the horizon at the road's speed.
+//     A note, from a song or played live, appears at its key at the AudioContext time
+//     it sounds: the key glows and a snowy ridge grows from it while it sounds, its
+//     length the time it has sounded, and after its end the ridge recedes up the road
+//     (recedeSpan()). Song notes come from the parsed song's whole note list (loop
+//     passes and transposition applied); live notes are the computer keys, the
+//     on-screen piano and Web MIDI.
+//   - Snow falls over the road (the scene settings' Falling snow, off for reduced motion).
+//
+// In the WebGL scene each signal drives exactly one thing:
+//   note pitch -> its lane; velocity -> how deep its mark in the snow is; envelope and
+//   held time -> the mark's shape and length; key colour -> the mark's tint; song or live
+//   -> its gift (a present or a candy cane, of fixed size); |psi|^2 -> the land's height;
+//   V -> the ground's surface (snow, ice, rock); phase -> the land's colour; the packet's
+//   <x> and sigma_x -> where trees are planted (and their mirrored twins); probability
+//   flow -> how trees lean; <p> -> which way gifts face; output loudness -> tree height;
+//   output spectrum -> the lanes' glow; song tempo -> travel speed; pointer and pitch
+//   bend -> the camera.
 // Note timing uses only the AudioContext's currentTime, the clock the player
 // schedules on.
 //
+// Two renderers draw this. With WebGL2 (chosen in the constructor: the first getContext
+// on the canvas) gl-scene.js draws the whole background as one snowy night: the road is
+// the band of snow in front of the keys that the notes push up, lane for lane, over
+// Landscape's history as snowy terrain; the ground always travels away at the road's
+// speed, the output's spectrum glows faintly down the lanes (setAnalyser), snow falls in
+// the scene, and the camera sways after the pointer and drifts a little as if handheld.
+// Otherwise, or with
+// ?gl=0 in the page's address, or while the WebGL context is lost (on a second canvas
+// laid over it), the 2D road below draws over Landscape's 2D picture.
+//
 // The time-to-position mappings, the song window and the live-note log are pure,
-// exported for test/node_test.mjs.
+// exported for test/node_test.mjs and test/highway_gl_test.mjs.
 import { keyLayout } from './keyboard.js';
 import { transposeNote } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
+import { GLScene, moonDirection, maxPitch, pitchFloor, handheld, HANDHELD_AMP, treeLean, giftYaw, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, levelOf, TREE_MIN_M, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, GIFT_G, GIFT_LAUNCH_Z, GIFT_SINK, presentContact, hash01, DEF_U0, DEF_U1, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
+import { mountSceneSettings, loadSettings } from './scene-settings.js';
 
 export const TRAVEL = 3.5;     // seconds of road: how far ahead song notes show, how long live notes take to leave
 export const FAR_SCALE = 0.16; // size of a note TRAVEL seconds from the keys, relative to the near edge
 const MAX_DPR = 1;             // backing-store scale cap: a viewport-sized canvas on an integrated GPU
+const GL_MAX_DPR = 1;          // the same for the WebGL scene: the iGPU's fill rate is the budget
+const GL_RES = 0.8;            // and the scene's backing store at this fraction of that, scaled up: it sits
+                               // under the frosted panels, and fill is most of its GPU time
+const GL_MAX_FPS = 60;         // scene renders per second at most (the laptop's panel refreshes at 240 Hz);
+                               // the snapshots and the spectrum rows come at 60 per second too
 
 // Depth of a song note starting at t when the clock reads now: proportional to
 // (t - now) while it is still coming, 0 from t on (it is at the keys).
@@ -36,6 +62,16 @@ export function approachDepth(t, now, travel = TRAVEL, farScale = FAR_SCALE) {
 // Depth of a live note released (or pressed) at t: 0 until t, then proportional to (now - t).
 export function emitDepth(t, now, travel = TRAVEL, farScale = FAR_SCALE) {
   return approachDepth(now, t, travel, farScale);
+}
+
+// A note sounding from start to end, seen at clock now (start <= now): its near end
+// out[0] seconds up the road from the keys (0 while it sounds) and its far end out[1]
+// (the time since it started). Returns whether it is sounding.
+export function recedeSpan(start, end, now, out) {
+  const sounding = now < end;
+  out[0] = sounding ? 0 : now - end;
+  out[1] = now - start;
+  return sounding;
 }
 
 // Perspective scale of something dt seconds from the keys (either way), through the
@@ -55,6 +91,26 @@ export function depthY(s, horizonY, nearY) {
 // vanishing point vx. At s 1 it is xNear: lanes meet their keys exactly.
 export function depthX(xNear, s, vx) {
   return xNear * s + vx * (1 - s);  // (not vx + (xNear - vx) * s, which is off by rounding at s 1)
+}
+
+// The WebGL scene's footprint of a note (as drawPeak places it): lane fractions u0..u1
+// across the keyboard (keyLayout() fractions, inset as the 2D peak; notes beyond the keys
+// sit just outside 0..1) and world depth Z = 1 + approachDepth from its near end dtNear
+// seconds from the keys to its far end dtFar. Writes [u0, u1, z0, z1] into out.
+export function noteRect(L, note, dtNear, dtFar, travel, out) {
+  if (dtNear < 0) dtNear = 0;
+  if (dtFar < dtNear + MIN_LEN) dtFar = dtNear + MIN_LEN;
+  const i = note - L.lo;
+  if (i < 0) { out[0] = -0.035; out[1] = -0.008; }
+  else if (note > L.hi) { out[0] = 1.008; out[1] = 1.035; }
+  else {
+    const inset = L.width[i] * (L.black[i] ? 0.06 : 0.1);
+    out[0] = L.left[i] + inset;
+    out[1] = L.left[i] + L.width[i] - inset;
+  }
+  out[2] = 1 + approachDepth(dtNear, 0, travel);
+  out[3] = 1 + approachDepth(dtFar, 0, travel);
+  return out;
 }
 
 
@@ -237,13 +293,195 @@ const GLOW_H = 44;       // px: the key glow above the near edge
 const FLAKES = 110;
 const MIN_ROAD = 40;     // px from horizon to near edge below which no road is drawn (piano scrolled up)
 const UNDER_KEYS = 0.4;  // the road continues under the piano for this fraction of its height
+const LIVE_VELOCITY = 0.8; // live notes reach the highway without their velocity
+const MARK_TRAVEL = 1.3;   // the WebGL scene keeps a note's mark in the snow this many TRAVELs out (at 1x)
+const MARK_DEPTH = BASE_SPEED * TRAVEL * MARK_TRAVEL;   // world Z: how far out the marks go
+const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
+// The scene's unit of length is the standard eye height: 1.8 m. The settings are in metres
+// and km/h; lowering the eye (Eye height, or crouching when looking up) with the near edge
+// kept on the piano is the world scaled up about the camera by EYE_M / eye (uLook2.y).
+const EYE_M = 1.8;
+const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
+const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
+const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
+const MAX_PITCH = 0.65;    // radians: the most the view tilts, pointer, handheld and all (the
+const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
 
 export class NoteHighway {
-  constructor(canvas, piano, { travel = TRAVEL } = {}) {
-    this.canvas = canvas;
+  // options.renderer: 'auto' (WebGL2 when available) or '2d'.
+  constructor(canvas, piano, { travel = TRAVEL, renderer = 'auto' } = {}) {
+    this.canvas = canvas;     // the canvas the 2D road draws on (a second one while WebGL is lost)
     this.piano = piano;
     this.travel = travel;
-    this.g = canvas.getContext('2d');
+    // canvas size (CSS px), backing scale, and the road: near edge from px to px + pw
+    // at y ny (the piano's top), horizon at hy, vanishing point at x vx, and ext px
+    // more of road under the keys
+    this.cw = 0; this.ch = 0; this.dpr = 0;
+    this.px = 0; this.pw = 0; this.ny = 0; this.hy = 0; this.vx = 0; this.ext = 0;
+    this.roadOk = false;
+    this.layoutVersion = -1;
+    this.layout = null;
+    this.glowGrad = null;
+    this.needsPaint = true;   // the canvas does not show the current road yet (geometry changed)
+    this.wasActive = false;
+    this.background = null;   // the scenery under the road (setBackground), and its frame shown
+    this.bgVersion = -1;
+    this.peaksDrawn = 0;      // notes drawn in the last frame (for the tests)
+    // song notes, rebuilt when the player's song changes, and the transposition
+    // the song on the road, and the one before it while its notes are still out there:
+    // { notes, t0, len (pass length), pass, loop, cut (end of the song when it stopped) }
+    this.ghost = NoteHighway.songSlot();
+    this.ghostPrev = NoteHighway.songSlot();
+    this.ghostLive = false;
+    this.endedFrom = Infinity;     // notes ending in (endedFrom, now] ended this frame (gifts)
+    this.win = new Int32Array(2);
+    this.span = new Float64Array(2);
+    this.recede = new Float64Array(2);
+    this.semis = 0; this.prevSemis = 0;
+    this.postedUntil = -Infinity;  // start of the last song note-on the player posted
+    this.shiftFrom = -Infinity;    // postedUntil when the transposition last changed
+    this.log = new NoteLog();      // live notes
+    this.holdCount = new Int16Array(128);  // live sources holding each pitch
+    this.held = 0;
+    this.lastNow = 0;
+    this.pulse = 1;           // the 2D peaks glow steadily: nothing pulses in place
+    this.peak2D = (note, dtNear, dtFar, sounding) => this.drawPeak(note, dtNear, dtFar, sounding, this.pulse);
+    this.peakGL = (note, dtNear, dtFar, sounding, vel, ended, live) => this.addGLNote(note, dtNear, dtFar, sounding, vel, ended, live);
+    // the scene settings (scene-settings.js), as stored; the WebGL scene's panel edits them live
+    this.settings = loadSettings((() => { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; } })());
+    const mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    this.reducedMotion = mq;  // read .matches per frame: the setting can change while open
+    // the output's spectrum (setAnalyser), reduced to a level per MIDI pitch
+    this.analyser = null;
+    this.bins = null;
+    this.edges = new Float64Array(129);
+    this.levels = new Uint8Array(128);
+    this.specIdx = -Infinity;      // the last spectrum row written
+    this.specSeen = -Infinity;     // distance travelled at the last non-silent spectrum
+    this.specSpan = new Float64Array(2);
+    // the forest: when to plant next, the level, and scratch for the sites
+    this.plantNext = 0;
+    // the distance the ground has travelled (world Z), integrated over the frames at the
+    // road's speed, and where it was at each audio clock time (for the notes)
+    this.dist = 0;
+    this.distLog = new DistanceLog();
+    // the envelope in force from each audio time on (setEnvelope), so a note's mark keeps
+    // the envelope it started with: times and parameters, oldest first
+    this.envT = [-Infinity];
+    this.envP = [{ ...ENV_DEFAULT }];
+    this.lastAudio = null;
+    this.drawnNow = undefined;     // the audio clock at the last frame drawn
+    this.horizonT = TRAVEL * MARK_TRAVEL;
+    this.speedNow = BASE_SPEED;
+    this.plantSeq = 0;
+    this.rmsSmooth = 0;
+    this.noteLevel = 0;            // loudest note sounding (its velocity), when there is no analyser
+    this.wave = null;
+    this.treeX = new Float64Array(3);
+    this.treeK = new Int32Array(3);
+    this.giftSeq = 0;
+    this.flyEpoch = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000;   // the flight clock's zero
+    this.bgNext = 0;               // distance at which the next background tree is planted
+    this.bgSeq = 0;
+    this.bgTree = new Float64Array(3);
+    this.rand = (j) => hash01(this.plantSeq * 8 + j);
+
+    this.g = null;            // the 2D road's context, once made
+    this.gl = null;           // the WebGL2 context and its scene, while it works
+    this.scene = null;
+    this.glCanvas = null;
+    this.overlay = null;      // the 2D road's canvas while the WebGL one is lost
+    const forced2D = typeof location !== 'undefined' && /[?&]gl=0(&|$)/.test(location.search || '');
+    if (renderer !== '2d' && !forced2D) this.initGL(canvas);
+    if (!this.scene) this.init2D(this.glCanvas ? this.makeOverlay() : canvas);
+  }
+
+  // WebGL2 on the page's canvas, if the browser has it and the shaders compile.
+  initGL(canvas) {
+    if (typeof WebGL2RenderingContext === 'undefined' || !canvas.getContext) return;
+    let gl = null;
+    try {
+      gl = canvas.getContext('webgl2', { alpha: false, antialias: GL_MSAA, depth: true, stencil: false,
+        premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'low-power' });
+    } catch { gl = null; }
+    if (!(gl instanceof WebGL2RenderingContext)) return;
+    this.gl = gl;
+    this.glCanvas = canvas;
+    this.glView = {
+      bw: 0, bh: 0, cw: 0, ch: 0, vx: 0, hy: 0, f: 1, roadX0: 0, roadW: 1, roadOk: false, roadZ0: 1, moundH: 0,
+      gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
+      defZ0: 0.6, defZ1: 1 + approachDepth(this.travel * MARK_TRAVEL * 1.04, 0, this.travel),
+      specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
+      camRise: 0, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
+    };
+    // the pointer, for the camera's tilt (CSS px; NaN until it moves)
+    this.pointerX = NaN; this.pointerY = NaN;
+    this.pitchSpan = new Float64Array(3);
+    if (typeof window !== 'undefined') window.qsHighway = this;   // for looking into from the console
+    this.bend = 0;
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('pointermove', (e) => { this.pointerX = e.clientX; this.pointerY = e.clientY; }, { passive: true });
+    }
+    this.noteBox = new Float64Array(4);
+    this.glLast = 0;
+    this.glDirty = true;
+    this.glStats = { draws: 0, cpuMs: 0, cpuSum: 0, cpuMax: 0, skipped: 0 };
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lostGL(); });
+    canvas.addEventListener('webglcontextrestored', () => this.restoredGL());
+    if (this.startScene()) this.settings = mountSceneSettings(() => { this.glDirty = true; });
+  }
+
+  startScene() {
+    try {
+      this.scene = new GLScene(this.gl, { off: this.glOff() });
+    } catch (err) {
+      console.warn('note highway: WebGL scene failed, drawing in 2D', err);
+      this.scene = null;
+      return false;
+    }
+    this.layoutVersion = -1;  // the lane texture is made on the next frame
+    this.cw = 0;
+    this.glDirty = true;
+    if (this.background && this.background.setRenderer) this.background.setRenderer('gl');
+    return true;
+  }
+
+  // Debug: ?gloff=a,b,... in the page's address leaves those parts out of the WebGL scene
+  // (gl-scene.js SWITCHES), to find which one does something.
+  glOff() {
+    const m = typeof location !== 'undefined' && /[?&]gloff=([^&]*)/.exec(location.search || '');
+    return new Set(m ? decodeURIComponent(m[1]).split(',').map((x) => x.trim()).filter(Boolean) : []);
+  }
+
+  // The context is gone: the 2D road takes over on a canvas laid over this one.
+  lostGL() {
+    this.scene = null;
+    if (!this.g) this.init2D(this.makeOverlay());
+    this.overlay.style.display = '';
+    this.cw = 0;
+    this.needsPaint = true;
+    if (this.background && this.background.setRenderer) this.background.setRenderer('2d');
+  }
+
+  restoredGL() {
+    if (!this.startScene()) return;
+    if (this.overlay) this.overlay.style.display = 'none';
+  }
+
+  // A canvas for the 2D road over the WebGL one, placed and sized as it.
+  makeOverlay() {
+    const c = document.createElement('canvas');
+    c.setAttribute('aria-hidden', 'true');
+    c.style.cssText = 'position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: -1;';
+    this.glCanvas.after(c);
+    this.overlay = c;
+    return c;
+  }
+
+  // The 2D road on canvas c.
+  init2D(c) {
+    this.canvas = c;
+    this.g = c.getContext('2d');
     // the road and its lanes, cached offscreen and redrawn only when the geometry changes
     this.lanes = document.createElement('canvas');
     this.lg = this.lanes.getContext('2d');
@@ -271,32 +509,6 @@ export class NoteHighway {
       fg.fillStyle = rg;
       fg.fillRect(0, 0, 16, 16);
     }
-    // canvas size (CSS px), backing scale, and the road: near edge from px to px + pw
-    // at y ny (the piano's top), horizon at hy, vanishing point at x vx, and ext px
-    // more of road under the keys
-    this.cw = 0; this.ch = 0; this.dpr = 0;
-    this.px = 0; this.pw = 0; this.ny = 0; this.hy = 0; this.vx = 0; this.ext = 0;
-    this.roadOk = false;
-    this.layoutVersion = -1;
-    this.layout = null;
-    this.glowGrad = null;
-    this.needsPaint = true;   // the canvas does not show the current road yet (geometry changed)
-    this.wasActive = false;
-    this.background = null;   // the scenery under the road (setBackground), and its frame shown
-    this.bgVersion = -1;
-    this.peaksDrawn = 0;      // notes drawn in the last frame (for the tests)
-    // song notes, rebuilt when the player's song changes, and the transposition
-    this.songRef = null;
-    this.notes = null;
-    this.win = new Int32Array(2);
-    this.span = new Float64Array(2);
-    this.semis = 0; this.prevSemis = 0;
-    this.postedUntil = -Infinity;  // start of the last song note-on the player posted
-    this.shiftFrom = -Infinity;    // postedUntil when the transposition last changed
-    this.log = new NoteLog();      // live notes
-    this.holdCount = new Int16Array(128);  // live sources holding each pitch
-    this.held = 0;
-    this.lastNow = 0;
     // snow over the road: lateral position (near half-widths from the centre), depth,
     // height above the road (in horizon-to-near-edge heights), radius, alpha and speeds
     this.fu = new Float32Array(FLAKES); this.fz = new Float32Array(FLAKES); this.fh = new Float32Array(FLAKES);
@@ -304,9 +516,49 @@ export class NoteHighway {
     this.fvz = new Float32Array(FLAKES); this.fvh = new Float32Array(FLAKES);
     for (let j = 0; j < FLAKES; ++j) this.spawnFlake(j, true);
     this.snowLast = 0;
-    this.snowButton = typeof document !== 'undefined' && document.getElementById ? document.getElementById('snowToggle') : null;
-    const mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-    this.reducedMotion = mq;  // read .matches per frame: the setting can change while open
+  }
+
+  // The pitch bend, -1..1 (MIDI's, centred 0): the view leans into it, rolling as the
+  // pointer's roll does (the scene settings' Roll with pitch bend).
+  setBend(v) {
+    this.bend = Number.isFinite(+v) ? Math.max(-1, Math.min(1, +v)) : 0;
+  }
+
+  // The synth's envelope ({ attack, decay, sustain, release }: seconds and 0..1, as the
+  // params hold them), which shapes the notes' marks: notes from now on take it, marks
+  // already left keep theirs.
+  setEnvelope({ attack, decay, sustain, release }) {
+    const e = { attack: +attack, decay: +decay, sustain: +sustain, release: +release };
+    const last = this.envP[this.envP.length - 1];
+    if (e.attack === last.attack && e.decay === last.decay && e.sustain === last.sustain && e.release === last.release) return;
+    const t = this.lastNow;
+    if (this.envT[this.envT.length - 1] === t) this.envP[this.envP.length - 1] = e;
+    else { this.envT.push(t); this.envP.push(e); }
+    // forget envelopes no mark can still be using (the one in force before the horizon stays)
+    while (this.envT.length > 2 && this.envT[1] < t - 600) { this.envT.shift(); this.envP.shift(); }
+  }
+
+  // The envelope in force at audio time t.
+  envelopeAt(t) {
+    let i = this.envT.length - 1;
+    while (i > 0 && this.envT[i] > t) i--;
+    return this.envP[i];
+  }
+
+  // The synth's output for the spectrum on the lanes: an AnalyserNode, or any AudioNode,
+  // which gets an analyser of its own (fine enough to tell semitones apart at C2).
+  setAnalyser(source) {
+    if (!source) { this.analyser = null; return; }
+    let an = source;
+    if (typeof source.getByteFrequencyData !== 'function') {
+      an = new AnalyserNode(source.context, { fftSize: 8192, smoothingTimeConstant: 0.5, minDecibels: -88, maxDecibels: -28 });
+      source.connect(an);
+    }
+    this.analyser = an;
+    this.wave = typeof an.getFloatTimeDomainData === 'function' ? new Float32Array(an.fftSize) : null;
+    if (!this.bins || this.bins.length !== an.frequencyBinCount) this.bins = new Uint8Array(an.frequencyBinCount);
+    noteBinEdges(an.context.sampleRate, an.fftSize, this.edges);
+    this.specIdx = -Infinity;
   }
 
   // ------------------------------------------------------------ notes in
@@ -337,7 +589,14 @@ export class NoteHighway {
   // The player posted a song note-on for time (notes up to it carry the shift in force then).
   songOn(note, time) { if (time > this.postedUntil) this.postedUntil = time; }
   // The song stopped: nothing is posted any more.
-  songCancel() { this.postedUntil = -Infinity; this.shiftFrom = -Infinity; }
+  songCancel() {
+    this.postedUntil = -Infinity; this.shiftFrom = -Infinity;
+    if (this.ghostLive) this.ghost.cut = Math.min(this.ghost.cut, this.lastNow);  // what was not played never will be
+  }
+
+  static songSlot() {
+    return { song: null, notes: null, t0: 0, len: 1, pass: 0, loop: false, cut: Infinity, passLength() { return this.len; } };
+  }
 
   // A new transposition (semitones). Song notes not yet posted take it; posted ones keep the old.
   setTranspose(semis) {
@@ -425,31 +684,28 @@ export class NoteHighway {
   setBackground(source) {
     this.background = source;
     this.bgVersion = -1;
+    if (this.scene && source && source.setRenderer) source.setRenderer('gl');
   }
 
   bgChanged() {
     return !!this.background && this.background.version !== this.bgVersion;
   }
 
+  // Snow falls in the scene: the Falling snow setting, and never for reduced motion.
   snowOn() {
-    const b = this.snowButton;
-    return !!(b && typeof b.getAttribute === 'function' && b.getAttribute('aria-pressed') === 'true');
+    return !!this.settings.snow && !(this.reducedMotion && this.reducedMotion.matches);
   }
 
   // ------------------------------------------------------------ frame
   // now: ctx.currentTime, or null before audio exists. player: the SongPlayer.
   draw(now, player) {
+    if (this.scene) { this.drawGL(now, player); return; }
     this.resize();
     if (this.cw <= 0 || this.ch <= 0) return;
-    const log = this.log, travel = this.travel;
-    if (now !== null) {
-      if (now < this.lastNow - 0.5) log.clear();  // a new AudioContext restarted the clock
-      this.lastNow = now;
-      log.prune(now, travel);
-    }
-    const song = player && player.playing && player.song && now !== null ? player.song : null;
+    const song = this.advance(now, player);
     const snow = this.snowOn();
-    if (!this.roadOk || !(song !== null || (now !== null && log.size > 0) || snow)) {
+    const songsOut = this.ghost.notes !== null || this.ghostPrev.notes !== null;
+    if (!this.roadOk || !(song !== null || (now !== null && (this.log.size > 0 || songsOut)) || snow)) {
       // nothing moving (or the piano is scrolled up out of reach): paint the bare road
       // once per change, then stop drawing
       if (this.needsPaint || this.wasActive || this.bgChanged()) this.paintRoad();
@@ -460,40 +716,488 @@ export class NoteHighway {
     }
     this.wasActive = true;
     this.paintRoad();
-    const pulse = this.reducedMotion && this.reducedMotion.matches ? 1 : 0.8 + 0.2 * Math.sin((now ?? 0) * Math.PI * 4);
-    let peaks = 0;
-    if (song) {
-      if (song !== this.songRef) { this.songRef = song; this.notes = songNotes(song); }
-      const notes = this.notes;
-      const passLen = player.passLength();
-      const span = passSpan(now, player.t0, passLen, travel, player.loop ? Infinity : player.pass, this.span);
-      // painter's order: the later pass and the later notes are farther away
-      for (let k = span[1]; k >= span[0]; --k) {
-        const base = player.t0 + k * passLen;
-        const from = now - base, to = now + travel - base;
-        const win = noteWindow(notes, from, to, this.win);
-        for (let i = win[1] - 1; i >= win[0]; --i) {
-          if (!overlaps(notes, i, from, to)) continue;
-          const s = base + notes.start[i], e = base + notes.end[i];
-          const pitch = songPitch(notes.note[i], s, this.semis, this.prevSemis, this.shiftFrom);
-          if (this.drawPeak(pitch, s - now, e - now, s <= now && now < e, pulse)) peaks++;
-        }
-      }
-    }
-    if (now !== null) {
-      // live notes, oldest first: the farther out, the earlier drawn
-      for (let seq = log.head; seq < log.next; ++seq) {
-        const j = seq % log.capacity;
-        const start = log.start[j], end = log.end[j];
-        if (!(start <= now)) continue;  // dropped, or a song note not yet sounding
-        const sounding = end > now;
-        const nearAge = sounding ? 0 : now - end;
-        if (nearAge >= travel) continue;
-        if (this.drawPeak(log.note[j], nearAge, now - start, sounding, pulse)) peaks++;
-      }
-    }
-    this.peaksDrawn = peaks;
+    this.peaksDrawn = this.eachNote(now, this.peak2D);
     if (snow) this.drawSnow(); else this.snowLast = 0;
+  }
+
+  // The clock moved to now: forgets live notes gone past the far end. Returns the song
+  // on the road, or null.
+  advance(now, player) {
+    const log = this.log;
+    this.endedFrom = now !== null && this.lastNow <= now ? this.lastNow : Infinity;
+    if (now !== null) {
+      if (now < this.lastNow - 0.5) {  // a new AudioContext restarted the clock
+        log.clear();
+        this.ghost.notes = this.ghostPrev.notes = null;
+      }
+      this.lastNow = now;
+      log.prune(now, this.horizon());
+    }
+    const playing = !!(player && player.playing && player.song && now !== null);
+    const g = this.ghost;
+    if (playing) {
+      if (g.song !== player.song || g.t0 !== player.t0 || !g.notes) {
+        // a new song (or the same one again): the one before stays out on the road
+        Object.assign(this.ghostPrev, g);
+        if (this.ghostLive) this.ghostPrev.cut = Math.min(g.cut, now);
+        g.song = player.song; g.notes = songNotes(player.song); g.t0 = player.t0; g.cut = Infinity;
+      }
+      g.len = player.passLength(); g.pass = player.pass; g.loop = player.loop;
+    } else if (this.ghostLive && now !== null) {
+      g.cut = Math.min(g.cut, now);
+      g.loop = false;
+    }
+    this.ghostLive = playing;
+    return playing ? player.song : null;
+  }
+
+  // Seconds a note stays on the road after it ends: longer in the WebGL scene, where its
+  // mark in the snow recedes with the ground until the deformation texture's far end.
+  horizon() { return this.scene ? this.horizonT : this.travel; }
+
+  // Every note on the road at clock now, farthest first, as
+  // peak(pitch, dtNear, dtFar, sounding, velocity): its near end dtNear seconds from the
+  // keys (0 while it sounds) and its far end dtFar. Returns how many peak() took.
+  eachNote(now, peak) {
+    if (now === null) return 0;
+    const log = this.log, travel = this.horizon(), rs = this.recede, from = this.endedFrom;
+    let peaks = this.songPeaks(now, this.ghostPrev, peak) + this.songPeaks(now, this.ghost, peak);
+    // live notes, oldest first: the farther out, the earlier drawn
+    for (let seq = log.head; seq < log.next; ++seq) {
+      const j = seq % log.capacity;
+      if (!(log.start[j] <= now)) continue;  // dropped, or not yet sounding
+      const sounding = recedeSpan(log.start[j], log.end[j], now, rs);
+      if (rs[0] >= travel) continue;
+      const end = log.end[j];
+      if (peak(log.note[j], rs[0], rs[1], sounding, LIVE_VELOCITY, end > from && end <= now, true)) peaks++;
+    }
+    return peaks;
+  }
+
+  // The notes of one song slot (songSlot()) on the road at clock now, farthest first.
+  songPeaks(now, g, peak) {
+    if (!g.notes) return 0;
+    if (now - g.cut >= this.horizon()) { g.notes = null; return 0; }   // stopped, and all its notes gone past the far end
+    const notes = g.notes, travel = this.horizon(), rs = this.recede, passLen = g.passLength(), cut = g.cut, from = this.endedFrom;
+    let peaks = 0;
+    // the passes that sounded in the last `travel` seconds
+    const span = passSpan(now - travel, g.t0, passLen, travel, g.loop ? Infinity : g.pass, this.span);
+    // painter's order: the earlier pass and the earlier notes are farther away
+    for (let k = span[0]; k <= span[1]; ++k) {
+      const base = g.t0 + k * passLen;
+      const lo = now - travel - base, hi = Math.min(now, cut) - base;
+      const win = noteWindow(notes, lo, hi + 1e-9, this.win);  // started by now (and before a stop), ended within travel
+      for (let i = win[0]; i < win[1]; ++i) {
+        if (!overlaps(notes, i, lo, hi + 1e-9)) continue;
+        const s = base + notes.start[i], e = Math.min(base + notes.end[i], cut);
+        if (now - e >= travel) continue;
+        const pitch = songPitch(notes.note[i], s, this.semis, this.prevSemis, this.shiftFrom);
+        const sounding = recedeSpan(s, e, now, rs);
+        if (peak(pitch, rs[0], rs[1], sounding, notes.vel[i], e > from && e <= now, false)) peaks++;
+      }
+    }
+    return peaks;
+  }
+
+  // ------------------------------------------------------------ WebGL frame
+  // Measures the canvas and the piano into the scene's view; true when anything moved.
+  measureGL() {
+    const c = this.glCanvas, v = this.glView;
+    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, GL_MAX_DPR) * GL_RES;
+    const cw = c.clientWidth, ch = c.clientHeight;
+    const cr = c.getBoundingClientRect(), r = this.piano.el.getBoundingClientRect();
+    const px = r.left - cr.left, pw = r.width, ny = r.top - cr.top;
+    const version = this.piano.layoutVersion;
+    const hfrac = this.settings.horizon;
+    if (cw === this.cw && ch === this.ch && dpr === this.dpr && px === this.px && pw === this.pw && ny === this.ny &&
+        version === this.layoutVersion && hfrac === this.hfrac) return false;
+    this.hfrac = hfrac;
+    if (version !== this.layoutVersion || !this.layout) {
+      this.layout = this.piano.layout || keyLayout(this.piano.lo, this.piano.hi);
+      this.scene.setLayout(this.layout);
+    }
+    this.cw = cw; this.ch = ch; this.dpr = dpr;
+    this.px = px; this.pw = pw; this.ny = ny;
+    this.layoutVersion = version;
+    const bw = Math.max(1, Math.round(cw * dpr)), bh = Math.max(1, Math.round(ch * dpr));
+    if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
+    const hy = ch * hfrac, vx = cw * VANISH_X_FRAC;   // the horizon from the scene settings (scene.js's by default)
+    this.hy = hy; this.vx = vx;
+    this.roadOk = pw > 0 && ny - hy >= MIN_ROAD;
+    // f: the horizon-to-near-edge distance, the viewport's bottom when the piano is out of reach
+    const f = this.roadOk ? ny - hy : Math.max(MIN_ROAD, ch - hy);
+    let whites = 0;
+    for (let i = 0; i <= this.layout.hi - this.layout.lo; ++i) if (!this.layout.black[i]) whites++;
+    v.bw = bw; v.bh = bh; v.cw = cw; v.ch = ch; v.vx = vx; v.hy = hy; v.f = f;
+    v.roadX0 = (px - vx) / f; v.roadW = Math.max(1, pw) / f; v.roadOk = this.roadOk;
+    v.roadZ0 = f / (f + r.height * UNDER_KEYS);  // the road runs on under the keys as far as the 2D one
+    this.whites = whites;
+    v.gridX0 = -(SPAN * cw) / 2 / f;
+    v.gridPerX = (f * 127) / (SPAN * cw);
+    return true;
+  }
+
+  // A note for the scene: its footprint, the height of the snow it pushes up (from its
+  // velocity) and its key colour's tint.
+  addGLNote(note, dtNear, dtFar, sounding, vel, ended, live) {
+    if (sounding) this.noteLevel = Math.max(this.noteLevel, vel >= 0 && vel <= 1 ? vel : LIVE_VELOCITY);
+    const r = noteRect(this.layout, note, dtNear, dtFar, this.travel, this.noteBox);
+    // its envelope, as at its note-on, and the release tail after its note-off
+    const D = this.dist, now = this.lastNow, log = this.distLog;
+    const held = Math.max(0, dtFar - dtNear), env = this.envelopeAt(now - dtFar);
+    const tail = sounding ? 0 : releaseTime(held, env.attack, env.decay, env.sustain, env.release);
+    const tNear = Math.max(0, dtNear - tail);                        // seconds ago its tail ended (0: still releasing)
+    // (the distance travelled is in true lengths; the view is them over the eye, c)
+    const ic = this.glView.look[5];
+    r[3] = 1 + (D - log.at(now - dtFar)) * ic;                       // the note-on
+    r[2] = tNear > 0 ? 1 + (D - log.at(now - tNear)) * ic : 1;       // the tail's end, or the keys
+    if (r[3] < r[2] + 1e-4) r[3] = r[2] + 1e-4;
+    const secPerZ = (dtFar - tNear) / (r[3] - r[2]);
+    const i = note - this.layout.lo;
+    const gold = i < 0 || note > this.layout.hi || this.layout.black[i] === 1 ? 1 : 0;
+    // the depth of the snow it pushes up: its velocity alone (the envelope gives the shape)
+    const h = 0.55 + 0.45 * (vel >= 0 && vel <= 1 ? vel : LIVE_VELOCITY);
+    if (ended && this.glView.giftsOn) {
+      // the note just ended: it throws a present (presents on); with motion reduced, or Gifts
+      // fly in off, the present just appears on its mark's peak instead
+      const v = this.glView;
+      const zPeak = r[3] - envPeak(held, env.attack) / secPerZ;
+      this.throwPresent(v.roadX0 + v.roadW * 0.5 * (r[0] + r[1]), zPeak, gold);
+    }
+    return this.scene.addNote(r[0], r[1], r[2], r[3], h, 0.8, gold, secPerZ, env, held);
+  }
+
+  // The spectrum rows the clock passed since the last frame. Returns whether the
+  // spectrum showed anything in the last TRAVEL seconds.
+  updateSpectrum(now) {
+    const an = this.analyser, v = this.glView, d = this.dist;
+    v.specOn = false;
+    if (!an || now === null) return false;
+    const span = specAdvance(this.specIdx, d, ROWS_PER_Z, SPEC_ROWS, this.specSpan);
+    if (span[0] <= span[1]) {
+      an.getByteFrequencyData(this.bins);
+      noteLevels(this.bins, this.bins.length, this.edges, this.levels);
+      let any = false;
+      for (let n = 0; n < 128 && !any; ++n) any = this.levels[n] > 100;
+      if (any) this.specSeen = d;
+      // silent for longer than the ring holds: its rows are all silent already
+      if (d - this.specSeen < SPEC_ROWS / ROWS_PER_Z || this.specSeen > d) this.scene.writeSpectrum(this.levels, span[0], span[1]);
+      this.specIdx = span[1];
+    }
+    v.specPos = specPos(d, 0, ROWS_PER_Z, SPEC_ROWS);
+    v.specOn = d - this.specSeen < SPEC_ROWS / ROWS_PER_Z;
+    return v.specOn && span[0] <= span[1];
+  }
+
+
+  // The ground travels on: the distance grows by the road's speed (the Travel speed
+  // setting, times the song's tempo over REFERENCE_QPM while one plays and Follow the tempo
+  // is on); under reduced motion only while the audio clock runs, so the notes still
+  // recede and nothing else moves. Then the time a note's mark stays on the
+  // road (horizonT) is the time the ground took to travel the marks' depth.
+  travelOn(now, dt, still, player) {
+    const set = this.settings;
+    const song = player && player.playing && player.song ? player.song : null;
+    const qpm = song && set.tempo ? tempoAt(song.tempos, player.position()) : null;
+    this.speedNow = roadSpeed(set.speedKmh / (BASE_SPEED * EYE_M * 3.6), qpm);
+    // step by the audio clock when it moved (the notes' clock: after a hidden tab or scene
+    // the ground has travelled as far as they have), by the frame's time when it did not
+    const audioStep = now !== null && this.lastAudio !== null && now > this.lastAudio ? now - this.lastAudio : 0;
+    const step = still || audioStep > 0 ? audioStep : dt;
+    this.lastAudio = now;
+    this.dist += this.speedNow * step;
+    this.glView.scroll = this.dist;
+    if (now !== null) {
+      if (now < this.distLog.lastT() - 0.5) this.distLog.clear();  // a new AudioContext
+      this.distLog.record(now, this.dist);
+      this.horizonT = Math.min(120, Math.max(0, now - this.distLog.timeAt(this.dist - MARK_DEPTH)));
+    }
+  }
+
+  // The camera rides the land: it rises with the ground under the keys' band (the newest
+  // snapshot's |psi|^2 there, as the band's level in the shader), smoothed over about a
+  // second, so on a rise we see over it and in a dip we stay just above it. The shader
+  // lowers everything by this rise, which keeps the near edge on the piano.
+  rideLand(ring, dt, still) {
+    const v = this.glView;
+    let target = 0;
+    if (ring && ring.filled > 0) {
+      const P = ring.points, base = ring.slot(0) * P;
+      const ce = 1 / v.look[5];   // the grid is in true lengths, the band as seen
+      const k0 = Math.max(0, Math.floor((v.roadX0 * ce - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil(((v.roadX0 + v.roadW) * ce - v.gridX0) * v.gridPerX));
+      let sum = 0, n = 0;
+      for (let k = k0; k <= k1; ++k) { sum += ring.height[base + k]; n++; }
+      target = n ? (sum / n) * v.psiH : 0;
+    }
+    const k = still ? 1 : 1 - Math.exp(-dt / CAMERA_RIDE);
+    v.camRise += (target - v.camRise) * k;
+  }
+
+  // A present from behind and above the viewer, thrown with a velocity of its own (from a
+  // hash of its count) on into the scene; where it first touches the snow (presentContact
+  // against groundMirror) is found now, once, and the shader does the rest. Without the
+  // throw it rests at world X, Z (on its note's mark).
+  throwPresent(X, Z, gold) {
+    const v = this.glView, sc = this.scene, set = this.settings, n = ++this.giftSeq;
+    const travel0 = sc.groundTravel(v), yaw = this.packetYaw(), ce = 1 / v.look[5];
+    if (v.still || !set.giftsFly) {
+      sc.placeGift(PRESENT, [X * ce, 1, Z * ce - travel0], [0, 0, 0], PRESENT_SIZE, gold, v.flyNow, 0, 0.37, yaw);
+      return;
+    }
+    // tossed off the sleigh from its note's side (a low note's from the left, a high one's
+    // from the right), leaning out that way with some spread, rising first to an apex 0.5 to
+    // 2 m above where it left the hand, then falling
+    const h = (j) => hash01(n * 7 + j);
+    const u = (X - v.roadX0) / v.roadW, halfW = (0.5 * v.cw) / v.f * ce;   // the view's half width at the near edge, true lengths
+    const heading = presentHeading(u, h(3)), sp = 2.5 + 1.5 * h(5);
+    const apex = (0.5 + 1.5 * h(4)) / EYE_M;
+    const L = [presentLaunchX(u, halfW), 1.3 + 0.35 * h(2), GIFT_LAUNCH_Z - travel0];
+    const V = [sp * Math.sin(heading), Math.sqrt(2 * GIFT_G * apex), sp * Math.cos(heading)];
+    // its lowest reach as it tumbles, of the smallest size the shader draws it at (so it may
+    // settle a touch into the snow rather than float)
+    const S = PRESENT_SIZE * v.presentScale * 0.85, r = 0.6 * S;   // true lengths
+    const ctx = this.mirrorAt(travel0);
+    const tc = presentContact(L, V, r, (x, w) => this.groundMirror(x, w, ctx));
+    sc.placeGift(PRESENT, L, V, PRESENT_SIZE, gold, v.flyNow, tc, 0.6 - GIFT_SINK, yaw);
+  }
+
+  // What the ground mirror needs from now: the travel and the state that shapes the snow.
+  mirrorAt(travel0) {
+    const v = this.glView, ring = this.background && this.background.ring;
+    const P = ring ? ring.points : 0;
+    const ce = 1 / v.look[5];
+    const c = v.roadX0 + 0.5 * v.roadW, k0 = Math.max(0, Math.floor((v.roadX0 * ce - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil(((v.roadX0 + v.roadW) * ce - v.gridX0) * v.gridPerX));
+    return { travel0, D0: this.dist, now: this.lastNow, ring, P, c, hw: 0.5 * v.roadW, k0, k1 };
+  }
+
+  // The snow's height (before the camera-height scale, over Y -1) at world X and ground
+  // depth w, as the shader's groundAt builds it: the terrain from the snapshot that was at
+  // the keys when this ground was, the band smoothed to its level, less the camera's rise,
+  // the drifts, and the notes' marks. (Unfiltered; the far mountains are left out: presents
+  // land near.)
+  groundMirror(X, w, ctx) {
+    const v = this.glView, set = this.settings, ring = ctx.ring;
+    const ic = v.look[5];
+    const Zt = w + ctx.travel0, Z0 = Zt * ic;       // its depth when the present was thrown: true, and as seen
+    let land = 0, band = 0;
+    const Dk = ctx.D0 - (Zt - 1 / ic);              // the travel when this ground was at the keys (true depth: the eye)
+    if (ring && ring.filled > 0 && Dk <= ctx.D0 && Z0 >= 0.72) {
+      const age = Math.max(0, Math.round((ctx.now - this.distLog.timeAt(Dk)) * SNAP_RATE));
+      const base = ring.slot(Math.min(age, ring.filled - 1)) * ctx.P;
+      const k = Math.min(ctx.P - 1, Math.max(0, Math.round((X - v.gridX0) * v.gridPerX)));
+      land = ring.height[base + k] * v.psiH;
+      let sum = 0, cnt = 0;
+      for (let j = ctx.k0; j <= ctx.k1; ++j) { sum += ring.height[base + j]; cnt++; }
+      band = cnt ? (sum / cnt) * v.psiH : 0;
+      const wt = Math.min(1, Math.max(0, (Z0 - 0.72) / 0.28));
+      land *= wt * wt * (3 - 2 * wt); band *= wt * wt * (3 - 2 * wt);
+    }
+    const Xv = X * ic, ax = Math.abs(Xv - ctx.c), e0 = 0.6 * ctx.hw, e1 = ctx.hw + 0.5;
+    const te = Math.min(1, Math.max(0, (ax - e0) / (e1 - e0)));
+    const m = (this.roadOk ? 1 : 0) * (1 - te * te * (3 - 2 * te));
+    let h = land + (band - land) * m * set.bandFlat - v.camRise;
+    h += set.detail * (0.03 * Math.sin(X * 2.1 + w * 1.3) * Math.sin(X * 0.7 - w * 1.9 + 1.0)
+      + 0.01 * Math.sin(X * 9.0 + w * 5.0 + 1.5 * Math.sin(X * 1.7 - w * 0.6)));
+    h += this.scene.markAt((Xv - v.roadX0) / v.roadW, Z0, v.moundH);
+    return h;   // true lengths, as the present's flight
+  }
+
+  // A gift's turn now: from the newest snapshot's mean momentum <p> (giftYaw).
+  packetYaw() {
+    const ring = this.background && this.background.ring;
+    return ring && ring.packetOk ? giftYaw(ring.meanP) : 0;
+  }
+
+  // The output level now, 0..1 (levelOf), smoothed: from the analyser's waveform, or
+  // without one from the loudest note sounding.
+  level() {
+    let rms;
+    const an = this.analyser, w = this.wave;
+    if (an && w) {
+      an.getFloatTimeDomainData(w);
+      let sum = 0;
+      const from = Math.max(0, w.length - 2048);
+      for (let i = from; i < w.length; ++i) sum += w[i] * w[i];
+      rms = Math.sqrt(sum / (w.length - from));
+    } else {
+      rms = 0.25 * this.noteLevel;
+    }
+    this.rmsSmooth += (rms - this.rmsSmooth) * 0.3;
+    return levelOf(this.rmsSmooth);
+  }
+
+  // The forest, planted Trees planted behind units behind the viewer, out of sight, fully
+  // grown, so they come into view from the frame's edges as we pass them. Every PLANT_DZ
+  // of travel while there is sound: one or two trees where the packet is (a Gaussian at
+  // its <x> with its sigma_x, spread across a wide field, a soft clearance from the notes'
+  // band), as tall as the sound is loud and leaning with the probability flow there, each
+  // with a twin mirrored across the road. And, whatever the sound, a background field
+  // (backgroundTree) by distance (the Background trees setting). By distance, so the forest
+  // is as dense at any travel speed.
+  plantTrees(t, ring, still) {
+    const v = this.glView, set = this.settings, D = this.dist;
+    if (still || !set.trees || !this.roadOk) { this.plantNext = D; this.bgNext = D; return; }
+    // in true lengths: the road's band is the view's times the eye (c); planted behind the eye
+    const ce = 1 / v.look[5], behind = -set.treesBehindM / EYE_M, travel = this.scene.groundTravel(v);
+    const pad = 0.12 * v.roadW, bandL = (v.roadX0 - pad) * ce, bandR = (v.roadX0 + v.roadW + pad) * ce, c = (v.roadX0 + 0.5 * v.roadW) * ce;
+    // ground depth of a tree planted when the travel was dd: behind the viewer then
+    const at = (dd) => behind - travel - (D - dd);
+    if (D - this.bgNext > 40) this.bgNext = D;      // after a long gap, not a burst
+    if (D - this.plantNext > 40) this.plantNext = D;
+    if (set.bgTrees > 0) {
+      const step = BG_STEP / set.bgTrees;
+      for (let guard = 0; this.bgNext <= D && guard < 256; ++guard) {
+        if (backgroundTree(this.bgSeq++, this.bgNext, bandL, bandR, this.bgTree)) this.scene.plantTree(this.bgTree[0], at(this.bgNext), this.bgTree[1], this.bgTree[2], 0, true);
+        this.bgNext += step;
+      }
+    } else this.bgNext = D;
+    if (!ring || ring.filled === 0 || !ring.packetOk) { this.plantNext = D; return; }
+    if (this.plantNext > D) return;
+    const lvl = this.level();
+    for (let guard = 0; this.plantNext <= D && guard < 64; ++guard) {
+      const w = at(this.plantNext);
+      this.plantNext += PLANT_DZ;
+      if (lvl < 0.05) continue;
+      const P = ring.points, base = ring.slot(0) * P;
+      this.plantSeq++;
+      const n = packetSites(ring.meanK, ring.sigmaK, P, v.gridX0, v.gridPerX, bandL, bandR, lvl > 0.5 ? 2 : 1, this.rand, this.treeX, this.treeK, SIGNAL_WIDEN);
+      for (let j = 0; j < n; ++j) {
+        const k = this.treeK[j], X = this.treeX[j];
+        const vr = this.rand(10 + j), lean = treeLean(ring.flow[k], ring.height[base + k]);
+        this.scene.plantTree(X, w, lvl, vr, lean);
+        this.scene.plantTree(mirrorX(X, c), w, lvl, vr, -lean);   // its twin across the road, leaning the mirrored way
+      }
+    }
+  }
+
+  // The camera's tilt follows the pointer, smoothed: pitch with its height and roll with
+  // its side, pivoting at the near edge (gl-scene.js tilt()), with a handheld drift on top;
+  // level under reduced motion. Returns whether the pointer's sway is still settling.
+  updateTilt(dt, still) {
+    const v = this.glView;
+    let tp = 0, tr = 0;
+    if (!still && Number.isFinite(this.pointerX) && this.cw > 0 && this.ch > 0) {
+      const x = Math.max(-1, Math.min(1, (2 * this.pointerX) / this.cw - 1));
+      const y = Math.max(-1, Math.min(1, (2 * this.pointerY) / this.ch - 1));
+      const sway = this.settings.sway;
+      // the pointer's whole height maps onto the pitch the view allows now: the centre
+      // level (or as near as allowed), one edge the most it may look up, the other the most
+      // it may look down (by Look up and Look down, within the geometry: pitchRange)
+      const look = this.settings.invertY ? -y : y;
+      const r = this.pitchRange(sway);
+      tp = look > 0 ? r[1] + look * (r[2] - r[1]) : r[1] + look * (r[1] - r[0]);
+      tr = -this.settings.rollAmt * sway * x;
+    }
+    if (!still) tr -= this.settings.rollAmt * this.settings.bendRoll * this.bend;   // leaning into a pitch bend
+    const k = still ? 1 : 1 - Math.exp(-dt / this.settings.swayTau);
+    v.swayPitch += (tp - v.swayPitch) * k;
+    v.swayRoll += (tr - v.swayRoll) * k;
+    // the eye drops towards Low camera when looking up as the view tilts up its range, eased
+    const span = this.pitchSpan, upFrac = span[2] > span[1] + 1e-4 ? Math.min(1, Math.max(0, (v.swayPitch - span[1]) / (span[2] - span[1]))) : 0;
+    const ee = upFrac * upFrac * (3 - 2 * upFrac), eset = this.settings;
+    v.eye = still ? eset.eyeM : eset.eyeM + (Math.min(eset.lowEyeM, eset.eyeM) - eset.eyeM) * ee;
+    // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
+    const hand = still ? 0 : this.settings.handheld;
+    const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * this.settings.handheldSpeed;
+    // kept where the ground still covers the window's corners (nearestZ, colHalf)
+    // and, looking down, where the horizon stays on screen below the header (pitchFloor)
+    v.roll = Math.max(-MAX_ROLL, Math.min(MAX_ROLL, v.swayRoll + hand * HANDHELD_AMP[1] * handheld(t, 1)));
+    v.yaw = hand * HANDHELD_AMP[2] * handheld(t, 2);
+    const up = maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH);
+    const down = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch);
+    v.pitch = Math.max(Math.max(-MAX_PITCH, Math.min(down, up)), Math.min(up, v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
+    return Math.abs(tp - v.swayPitch) + Math.abs(tr - v.swayRoll) > 1e-5;
+  }
+
+  // The pitch the view allows now: [most down, neutral, most up] in radians. Up: Look up
+  // times sway, no more than keeps ground under the canvas's bottom corners (maxPitch).
+  // Down: Look down times sway, no more than keeps the horizon on screen below the header
+  // (pitchFloor at the current roll). Both leave room for the handheld drift.
+  pitchRange(sway) {
+    const v = this.glView, r = this.pitchSpan, set = this.settings;
+    const drift = set.handheld * HANDHELD_AMP[0];
+    const up = maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH) - drift;
+    const floor = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch) + drift;
+    const mid = Math.min(Math.max(0, floor), up);
+    r[0] = Math.min(mid, Math.max(floor, mid - set.lookDown * sway));
+    r[1] = mid;
+    r[2] = Math.max(mid, Math.min(up, mid + set.lookUp * sway));
+    return r;
+  }
+
+  // The header's bottom edge in the canvas's CSS px (0 without one).
+  headerBottom() {
+    const h = typeof document !== 'undefined' && document.querySelector ? document.querySelector('header') : null;
+    if (!h || typeof h.getBoundingClientRect !== 'function') return 0;
+    const top = this.canvas && this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect().top : 0;
+    return Math.max(0, h.getBoundingClientRect().bottom - top);
+  }
+
+  // The page hides the scenery (body.scene-hidden): nothing to draw.
+  sceneHidden() {
+    const b = typeof document !== 'undefined' ? document.body : null;
+    return !!(b && b.classList && b.classList.contains('scene-hidden'));
+  }
+
+  // One frame of the WebGL scene, at most GL_MAX_FPS a second. The ground always travels
+  // away at the road's speed (on the frame clock), so it renders every frame, except under
+  // reduced motion, where it renders only when something changed.
+  drawGL(now, player) {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (this.sceneHidden()) { this.glDirty = true; return; }
+    const moved = this.measureGL();
+    if (this.cw <= 0 || this.ch <= 0) return;
+    if (!moved && t0 - this.glLast * 1000 < 1000 / GL_MAX_FPS - 2) return;  // the last frame still stands
+    const sc = this.scene, v = this.glView;
+    const song = this.advance(now, player);
+    const still = !!(this.reducedMotion && this.reducedMotion.matches);
+    const t = t0 / 1000;
+    const dt = this.glLast ? Math.min(0.1, t - this.glLast) : 0;
+    this.travelOn(now, dt, still, player);
+    sc.beginNotes();
+    this.noteLevel = 0;
+    this.peaksDrawn = this.layout ? this.eachNote(now, this.peakGL) : 0;
+    const ring = this.background && this.background.ring;
+    const ridges = ring ? sc.uploadRidges(ring, this.dist) : false;
+    this.rideLand(ring, dt, still);
+    const spectrum = this.updateSpectrum(now);
+    this.plantTrees(t, ring, still);
+    const tilting = this.updateTilt(dt, still);
+    // (under reduced motion the notes only move when the audio clock does)
+    if (still && !(moved || this.glDirty || ridges || spectrum || tilting || now !== this.drawnNow)) {
+      this.glStats.skipped++;
+      return;
+    }
+    this.glDirty = false;
+    v.still = still;
+    const set = this.settings;
+    v.snow = this.snowOn();
+    v.psiH = (set.psiM / EYE_M) * set.terrain;
+    v.vH = 0;   // V is the ground's surface, not its height
+    v.treeMin = TREE_MIN_M / EYE_M;
+    v.treeMax = Math.max(TREE_MIN_M, set.treeMax) / EYE_M;
+    v.presentScale = set.presentM / EYE_M / PRESENT_SIZE;
+    v.treeVariety = set.treeVariety;
+    v.moundH = set.markCm / 100 / EYE_M;
+    const lk = v.look;
+    lk[0] = set.bandFlat; lk[1] = set.vSurface;
+    lk[2] = set.mountains; lk[3] = set.detail; lk[4] = EYE_M / set.fogM; lk[5] = EYE_M / v.eye; lk[6] = set.terrainM / EYE_M;
+    moonDirection(set.moonHeight, set.moonSide, v.light);
+    v.specGain = set.spectrum;
+    v.treesOn = set.trees;
+    v.giftsOn = set.gifts;
+    v.wire = !!set.wire;
+    v.snowTime = t;
+    v.audioNow = now;
+    v.flyNow = t - this.flyEpoch;
+    this.glLast = t;
+    sc.render(v, t, dt);
+    this.drawnNow = now;
+    const ms = performance.now() - t0, st = this.glStats;
+    st.draws++;
+    st.cpuMs = ms;
+    st.cpuSum += ms;
+    if (ms > st.cpuMax) st.cpuMax = ms;
   }
 
   // Repaints the band anything moves in (from just above the horizon to below the road
