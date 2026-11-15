@@ -11,6 +11,22 @@ namespace qs {
 
 inline real smoothStep(real x, real edge) { return 0.5 * (1.0 + std::tanh(x / edge)); }
 
+// Params::barriers as the engine uses it (1..8).
+inline int barrierCount(const Params& p) { return std::clamp(p.barriers, 1, 8); }
+
+// Params::driveStep as the engine uses it: -3..3, with 0 read as +1.
+inline int driveStepOf(const Params& p) {
+    const int s = std::clamp(p.driveStep, -3, 3);
+    return s == 0 ? 1 : s;
+}
+
+// A drive pair the engine latches (Engine::setDrive) and analyse() reports as driveValid:
+// finite, two distinct levels, and a dipole above 1e-6 of the grid's length (a step that
+// symmetry forbids leaves about 1e-15).
+inline bool drivePairUsable(real eFrom, real eTo, real dipole, real gridLength) {
+    return std::isfinite(eFrom) && std::isfinite(eTo) && std::isfinite(dipole) && eFrom != eTo && dipole > 1e-6 * gridLength;
+}
+
 inline real gridExtent(const Params& p) {
     switch (p.potential) {
         case Potential::Harmonic: return 40.0;
@@ -36,7 +52,26 @@ inline real shapeAt(const Params& p, real x, real depth, real width, real curvat
         }
         case Potential::BarrierBox: {
             const real walls = 40.0 * smoothStep(std::abs(x) - 0.5 * p.boxWidth, 0.15);
-            const real bump = smoothStep(x + width / 2.0, 0.08) * smoothStep(width / 2.0 - x, 0.08);
+            const int count = barrierCount(p);
+            if (count == 1) {
+                const real bump = smoothStep(x + width / 2.0, 0.08) * smoothStep(width / 2.0 - x, 0.08);
+                return walls + depth * bump;
+            }
+            // N barriers at c_k = (k - (N-1)/2) a, a = (b + w)/(N + 1): N + 1 equal wells.
+            // A barrier is exactly 0.0 more than w/2 + 1.8 from its centre: its edge's tanh
+            // is then past 22.5 edge widths, and tanh is exactly +-1 from 19.06 on (glibc;
+            // musl from 20), so only the barriers near x are evaluated. Overlapping barriers
+            // (w > a) merge into one plateau of height depth.
+            const real a = (p.boxWidth + width) / (count + 1);
+            const real mid = 0.5 * (count - 1);
+            const real reach = 0.5 * width + 1.8;
+            const int lo = std::max(0, static_cast<int>(std::ceil((x - reach) / a + mid)));
+            const int hi = std::min(count - 1, static_cast<int>(std::floor((x + reach) / a + mid)));
+            real bump = 0.0;
+            for (int k = lo; k <= hi; ++k) {
+                const real u = x - (k - mid) * a;
+                bump = std::max(bump, smoothStep(u + width / 2.0, 0.08) * smoothStep(width / 2.0 - u, 0.08));
+            }
             return walls + depth * bump;
         }
     }

@@ -46,6 +46,11 @@ inline constexpr const char* decay = "decay";
 inline constexpr const char* sustain = "sustain";
 inline constexpr const char* release = "release";
 inline constexpr const char* voices = "voices";
+inline constexpr const char* barriers = "barriers";
+inline constexpr const char* driveAmount = "driveAmount";
+inline constexpr const char* driveStep = "driveStep";
+inline constexpr const char* probeFollow = "probeFollow";
+inline constexpr const char* probeWidth = "probeWidth";
 }  // namespace id
 
 inline const juce::StringArray& potentialChoices() {
@@ -57,8 +62,27 @@ inline const juce::StringArray& mappingChoices() {
     return c;
 }
 inline const juce::StringArray& outputChoices() {
-    static const juce::StringArray c{"Re / Im", "Prob", "Mono"};
+    static const juce::StringArray c{"Re / Im", "Prob", "Mono", "Position", "Direction"};
     return c;
+}
+inline const juce::StringArray& probeFollowChoices() {
+    static const juce::StringArray c{"Fixed", "Follow packet"};
+    return c;
+}
+
+// Drive to (qs::Params::driveStep): the level the drive links to the main one, counted up
+// or down the spectrum. A choice list; the parameter holds the index, the engine the step.
+inline constexpr int kDriveSteps[] = {1, -1, 2, -2, 3, -3};
+inline constexpr int kNumDriveSteps = static_cast<int>(sizeof(kDriveSteps) / sizeof(kDriveSteps[0]));
+inline const juce::StringArray& driveStepChoices() {
+    static const juce::StringArray c{"1 up", "1 down", "2 up", "2 down", "3 up", "3 down"};
+    jassert(c.size() == kNumDriveSteps);
+    return c;
+}
+inline int driveStepIndex(int step) {
+    for (int i = 0; i < kNumDriveSteps; ++i)
+        if (kDriveSteps[i] == step) return i;
+    return 0;
 }
 // The parameters' defaults: the engine's defaults with the Barrier box preset on top
 // (the same values as PluginProcessor::applyPreset's "Barrier box"). The engine keeps
@@ -85,13 +109,30 @@ inline const juce::StringArray& voicesChoices() {
 }
 inline constexpr int kDefaultVoicesIndex = qs::kMaxVoices - 1;  // 8 voices
 
+// The LFO targets offered, in menu order: qs::LfoTarget's order without Gain. The LFOs move
+// the physics, the packet and the read-out, not the output level (the engine's
+// LfoTarget::Gain stays, unused). The parameter holds the menu index; lfoTargetAt maps it to
+// the engine's target, so Drive (index 15) reads as LfoTarget::DriveAmount (16).
+inline constexpr qs::LfoTarget kLfoTargets[] = {
+    qs::LfoTarget::Depth,     qs::LfoTarget::Width,      qs::LfoTarget::Shift,     qs::LfoTarget::Tilt,
+    qs::LfoTarget::Mass,      qs::LfoTarget::BoxWidth,   qs::LfoTarget::Anharmonic, qs::LfoTarget::Field,
+    qs::LfoTarget::Leak,      qs::LfoTarget::Lean,       qs::LfoTarget::ProbePos,  qs::LfoTarget::ScanSpeed,
+    qs::LfoTarget::PacketPos, qs::LfoTarget::Momentum,   qs::LfoTarget::PacketWidth, qs::LfoTarget::DriveAmount,
+    qs::LfoTarget::ProbeWidth};
+inline constexpr int kNumLfoTargets = static_cast<int>(sizeof(kLfoTargets) / sizeof(kLfoTargets[0]));
 inline const juce::StringArray& lfoTargetChoices() {
-    // Order matches qs::LfoTarget (core/include/qs/engine.h). The LFOs move the physics and
-    // the packet; the output level is not offered (the engine's LfoTarget::Gain stays, unused).
     static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt", "Mass", "Box width", "Anharmonic", "Field",
                                      "Leak", "Stretch", "Probe pos", "Scan speed", "Packet pos", "Momentum",
-                                     "Packet width"};
+                                     "Packet width", "Drive", "Probe width"};
+    jassert(c.size() == kNumLfoTargets);
     return c;
+}
+inline qs::LfoTarget lfoTargetAt(int index) { return kLfoTargets[juce::jlimit(0, kNumLfoTargets - 1, index)]; }
+// The menu index of an engine target; 0 (Depth) for one not offered (Gain).
+inline int lfoTargetIndex(qs::LfoTarget t) {
+    for (int i = 0; i < kNumLfoTargets; ++i)
+        if (kLfoTargets[i] == t) return i;
+    return 0;
 }
 
 // Synced-LFO ratios (LFO frequency / note frequency). A choice list rather than a
@@ -143,6 +184,9 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     auto b = [](const char* pid, const char* name, bool def) {
         return std::make_unique<AudioParameterBool>(ParameterID{pid, 1}, name, def);
     };
+    auto i = [](const char* pid, const char* name, int lo, int hi, int def) {
+        return std::make_unique<juce::AudioParameterInt>(ParameterID{pid, 1}, name, lo, hi, def);
+    };
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add(c(id::potential, "Potential", potentialChoices(), static_cast<int>(d.potential)),
@@ -161,12 +205,12 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::packetWidth, "Packet width", {0.2f, 3.0f}, d.packetWidth),
                f(id::probePos, "Probe pos", {-12.0f, 12.0f}, d.probePos),
                f(id::scanSpeed, "Scan speed", skewedRange(0.1f, 40.0f, 4.0f), d.scanSpeed),
-               c(id::lfoTarget, "LFO 1 target", lfoTargetChoices(), static_cast<int>(d.lfoTarget)),
+               c(id::lfoTarget, "LFO 1 target", lfoTargetChoices(), lfoTargetIndex(d.lfoTarget)),
                f(id::lfoRate, "LFO 1 rate", skewedRange(0.01f, 20.0f, 1.0f), d.lfoRate, "Hz"),
                f(id::lfoAmount, "LFO 1 amount", {0.0f, 1.0f}, d.lfoAmount),
                b(id::lfoSync, "LFO 1 sync", d.lfoSync),
                c(id::lfoRatio, "LFO 1 ratio", lfoRatioChoices(), lfoRatioIndex(d.lfoRatio)),
-               c(id::lfo2Target, "LFO 2 target", lfoTargetChoices(), static_cast<int>(d.lfo2Target)),
+               c(id::lfo2Target, "LFO 2 target", lfoTargetChoices(), lfoTargetIndex(d.lfo2Target)),
                f(id::lfo2Rate, "LFO 2 rate", skewedRange(0.01f, 20.0f, 1.0f), d.lfo2Rate, "Hz"),
                f(id::lfo2Amount, "LFO 2 amount", {0.0f, 1.0f}, d.lfo2Amount),
                b(id::lfo2Sync, "LFO 2 sync", d.lfo2Sync),
@@ -176,7 +220,13 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::decay, "Decay", skewedRange(0.001f, 5.0f, 0.3f), d.decay, "s"),
                f(id::sustain, "Sustain", {0.0f, 1.0f}, d.sustain),
                f(id::release, "Release", skewedRange(0.001f, 10.0f, 0.5f), d.release, "s"),
-               c(id::voices, "Voices", voicesChoices(), kDefaultVoicesIndex));
+               c(id::voices, "Voices", voicesChoices(), kDefaultVoicesIndex),
+               // appended after the rest, so the host's parameter indices stay as they were
+               i(id::barriers, "Barriers", 1, 8, d.barriers),
+               f(id::driveAmount, "Drive", skewedRange(0.0f, 1.0f, 0.05f), d.driveAmount),
+               c(id::driveStep, "Drive to", driveStepChoices(), driveStepIndex(d.driveStep)),
+               c(id::probeFollow, "Probe point", probeFollowChoices(), d.probeFollow),
+               f(id::probeWidth, "Probe width", skewedRange(0.0f, 6.0f, 1.5f), d.probeWidth));
     return layout;
 }
 
@@ -196,7 +246,9 @@ public:
           lfo2Amount(get(s, id::lfo2Amount)), lfo2Sync(get(s, id::lfo2Sync)),
           lfo2Ratio(get(s, id::lfo2Ratio)), gain(get(s, id::gain)),
           attack(get(s, id::attack)), decay(get(s, id::decay)), sustain(get(s, id::sustain)),
-          release(get(s, id::release)), voices(get(s, id::voices)) {}
+          release(get(s, id::release)), voices(get(s, id::voices)), barriers(get(s, id::barriers)),
+          driveAmount(get(s, id::driveAmount)), driveStep(get(s, id::driveStep)),
+          probeFollow(get(s, id::probeFollow)), probeWidth(get(s, id::probeWidth)) {}
 
     // The Voices parameter as a PolyEngine polyphony: 1 (Mono) .. qs::kMaxVoices.
     int polyphony() const noexcept { return index(*voices, qs::kMaxVoices - 1) + 1; }
@@ -205,7 +257,7 @@ public:
         qs::Params p;
         p.potential = static_cast<qs::Potential>(index(*potential, 3));
         p.mapping = static_cast<qs::Mapping>(index(*mapping, 1));
-        p.output = static_cast<qs::Output>(index(*output, 2));
+        p.output = static_cast<qs::Output>(index(*output, static_cast<int>(qs::Output::Direction)));
         p.mass = mass->load();
         p.depth = depth->load();
         p.width = width->load();
@@ -219,12 +271,12 @@ public:
         p.packetWidth = packetWidth->load();
         p.probePos = probePos->load();
         p.scanSpeed = scanSpeed->load();
-        p.lfoTarget = static_cast<qs::LfoTarget>(index(*lfoTarget, 3));
+        p.lfoTarget = lfoTargetAt(index(*lfoTarget, kNumLfoTargets - 1));
         p.lfoRate = lfoRate->load();
         p.lfoAmount = lfoAmount->load();
         p.lfoSync = lfoSync->load() >= 0.5f;
         p.lfoRatio = kLfoRatios[index(*lfoRatio, kNumLfoRatios - 1)];
-        p.lfo2Target = static_cast<qs::LfoTarget>(index(*lfo2Target, 3));
+        p.lfo2Target = lfoTargetAt(index(*lfo2Target, kNumLfoTargets - 1));
         p.lfo2Rate = lfo2Rate->load();
         p.lfo2Amount = lfo2Amount->load();
         p.lfo2Sync = lfo2Sync->load() >= 0.5f;
@@ -234,6 +286,11 @@ public:
         p.decay = decay->load();
         p.sustain = sustain->load();
         p.release = release->load();
+        p.barriers = juce::jlimit(1, 8, static_cast<int>(std::lround(barriers->load())));
+        p.driveAmount = driveAmount->load();
+        p.driveStep = kDriveSteps[index(*driveStep, kNumDriveSteps - 1)];
+        p.probeFollow = index(*probeFollow, 1);
+        p.probeWidth = probeWidth->load();
         return p;
     }
 
@@ -250,18 +307,18 @@ private:
     std::atomic<float>*potential, *mapping, *output, *mass, *depth, *width, *boxWidth, *anharmonic, *field, *leak, *lean, *packetPos, *momentum,
         *packetWidth, *probePos, *scanSpeed, *lfoTarget, *lfoRate, *lfoAmount, *lfoSync, *lfoRatio,
         *lfo2Target, *lfo2Rate, *lfo2Amount, *lfo2Sync, *lfo2Ratio, *gain, *attack,
-        *decay, *sustain, *release, *voices;
+        *decay, *sustain, *release, *voices, *barriers, *driveAmount, *driveStep, *probeFollow, *probeWidth;
 };
 
 // True when two parameter sets give the same analyse() result: everything except
-// probePos, scanSpeed, the LFO, gain and the envelope.
+// probePos, scanSpeed, the LFO, gain, the envelope, driveAmount, probeFollow and probeWidth.
 inline bool sameAnalysisInputs(const qs::Params& a, const qs::Params& b) noexcept {
     // Exact comparison on purpose: any change at all means a new analysis.
     const std::equal_to<qs::real> eq;
     return a.potential == b.potential && a.mapping == b.mapping && a.output == b.output &&
            eq(a.mass, b.mass) && eq(a.depth, b.depth) && eq(a.width, b.width) && eq(a.boxWidth, b.boxWidth) && eq(a.anharmonic, b.anharmonic) && eq(a.field, b.field) && eq(a.lean, b.lean) &&
            eq(a.packetPos, b.packetPos) && eq(a.momentum, b.momentum) &&
-           eq(a.packetWidth, b.packetWidth);
+           eq(a.packetWidth, b.packetWidth) && a.barriers == b.barriers && a.driveStep == b.driveStep;
 }
 
 }  // namespace qsp

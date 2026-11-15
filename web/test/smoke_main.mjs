@@ -24,7 +24,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { instantiateQs } from '../qs-api.js';
+import { instantiateQs, SNAP_HEADER } from '../qs-api.js';
 
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const wasm = readFileSync(join(web, 'qs.wasm'));
@@ -185,8 +185,8 @@ check(workerMessages[0] === 'init' && workerMessages.includes('analyse'), `analy
 // 0.9958). The page no longer prints the analysis; the eRef it published is checked below,
 // where Start audio sends it to the engine.
 check(!/error|fail/i.test(document.getElementById('status').textContent), `status: "${document.getElementById('status').textContent}"`);
-check(document.getElementById('groups').children.length === 6, 'six control groups built (LFO 1 and LFO 2 rows)');
-check(document.getElementById('presets').children.length === 4, 'four preset buttons');
+check(document.getElementById('groups').children.length === 7, 'seven control groups built (Drive, and the LFO 1 and LFO 2 rows)');
+check(document.getElementById('presets').children.length === 9, 'nine preset buttons');
 const $ = (id) => document.getElementById(id);
 if (preStored) {
   const { mix, octave, voices = 4 } = preStored;
@@ -224,7 +224,9 @@ const types = nodeMessages.map((x) => x.m.type);
 check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
 check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
   'the engine received the linked settings (barrier box, scan, depth 2.2, LFO 1 synced at x2)');
-check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 31, 'params message is a Float64Array(31)');
+check(nodeMessages[0].m.values instanceof Float64Array && nodeMessages[0].m.values.length === 36, 'params message is a Float64Array(36)');
+check(Array.isArray(nodeMessages[1].m.drive) && nodeMessages[1].m.drive.length === 3 && nodeMessages[1].m.drive.every(Number.isFinite),
+  `the eRef message carries the drive pair (${JSON.stringify(nodeMessages[1].m.drive)})`);
 check(types[2] === 'voiceVowel' && nodeMessages[2].m.index === 0 && types[3] === 'choirMix' && nodeMessages[3].m.value === 0.5 &&
   types[4] === 'choirOctave' && nodeMessages[4].m.value === 1 && types[5] === 'choir' && nodeMessages[5].m.on === false,
   `after params and eRef, the node gets the live vowel, the choir's mix (0.5) and octave (+1), then the choir state (${types.slice(2, 6).join(',')})`);
@@ -253,7 +255,8 @@ const presetButtons = document.getElementById('presets').children;
 await fire(presetButtons[1], 'click');
 await tick(); await tick();
 const after = nodeMessages.slice(before).map((x) => x.m);
-check(after[0].type === 'params' && after[0].values[0] === 1 && after.some((m) => m.type === 'eRef' && m.value === 0), 'Square well preset sends params and publishes 0 while pending');
+check(after[0].type === 'params' && after[0].values[0] === 1 && after.some((m) => m.type === 'eRef' && m.value === 0 && m.drive.every((v) => v === 0)),
+  'Square well preset sends params and publishes 0 (and no drive pair) while pending');
 for (let i = 0; i < 60; ++i) await tick();  // debounce 150 ms + analysis
 const last = nodeMessages.filter((x) => x.m.type === 'eRef').at(-1).m.value;
 check(Math.abs(last - 0.518225707381) < 1e-9, `Square well eRef published after the debounce (${last})`);
@@ -266,8 +269,8 @@ eng.setParams({ ...Object.fromEntries(Object.entries((await import('../params.js
 eng.noteOn(220, 0.8);
 const l = new Float32Array(128), r = new Float32Array(128);
 eng.process(l, r, 128);
-const snaps = [eng.snapshot(), eng.snapshot()].map((s) => { const b = new Float32Array(16 + 4 * 1024); b.set(s); return b; });
-for (const s of snaps) nodePort.onmessage({ data: { type: 'snapshot', buffer: s, count: 16 + 4 * 512 } });
+const snaps = [eng.snapshot(), eng.snapshot()].map((s) => { const b = new Float32Array(SNAP_HEADER + 4 * 1024); b.set(s); return b; });
+for (const s of snaps) nodePort.onmessage({ data: { type: 'snapshot', buffer: s, count: SNAP_HEADER + 4 * 512 } });
 const nBefore = nodeMessages.length;
 const hw = pageHighway;
 const scenery = hw && hw.background;

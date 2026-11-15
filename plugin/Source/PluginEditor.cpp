@@ -23,6 +23,7 @@ constexpr int kRowHeight = 136;
 constexpr int kLfoRowHeight = 104;
 constexpr int kLfoBlockHeight = 2 * kLfoRowHeight + 30;   // two LFO rows in one frame
 constexpr int kLfoExtraHeight = kLfoBlockHeight - kRowHeight;  // editor growth for LFO 2
+constexpr int kMaxChoicesPerColumn = 2;  // a group with more choices gets a second column
 
 juce::FontOptions monoFont(float height) {
     return juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), height, juce::Font::plain);
@@ -96,13 +97,34 @@ void WavefunctionView::paint(juce::Graphics& g) {
         g.fillPath(v);
     }
 
-    // Readout region: the probe point, or the scanned band.
+    // Readout region: the probe point (two ears in Position output), each with its listening
+    // window, or the scanned band.
+    const qs::Params params = processor_.currentParams();
     g.saveState();
     g.reduceClipRegion(plot.toNearestInt());
-    if (processor_.currentParams().mapping == qs::Mapping::Probe) {
-        const float px = xToPx(snap_.probeX);
-        g.setColour(kProbe);
-        g.drawLine(px, top, px, bottom, 1.5f);
+    if (params.mapping == qs::Mapping::Probe) {
+        const double dx = (xMax - xMin) / std::max(1, n - 1);
+        const bool twoEars = std::not_equal_to<double>{}(snap_.probeX2, snap_.probeX);  // Position
+        for (const double ear : {snap_.probeX, snap_.probeX2}) {
+            if (snap_.probeWidth > 0.0) {  // the window's support: a triangle of half-width dx + width / 2
+                const double half = dx + 0.5 * snap_.probeWidth;
+                const float x0 = xToPx(ear - half), x1 = xToPx(ear + half);
+                g.setColour(kProbe.withAlpha(0.13f));
+                g.fillRect(juce::Rectangle<float>(x0, top, std::max(1.0f, x1 - x0), h));
+            }
+            const float px = xToPx(ear);
+            g.setColour(kProbe);
+            g.drawLine(px, top, px, bottom, 1.5f);
+            if (!twoEars) break;
+        }
+        if (params.probeFollow != 0 && params.output != qs::Output::Position) {
+            // the packet's mean position, which the probe follows (offset by Probe pos)
+            const float mx = xToPx(snap_.meanX);
+            juce::Path marker;
+            marker.addTriangle(mx - 5.0f, bottom, mx + 5.0f, bottom, mx, bottom - 8.0f);
+            g.setColour(kProbe.withAlpha(0.8f));
+            g.fillPath(marker);
+        }
     } else {
         const float x0 = xToPx(std::min(snap_.scanLo, snap_.scanHi));
         const float x1 = xToPx(std::max(snap_.scanLo, snap_.scanHi));
@@ -139,11 +161,13 @@ void WavefunctionView::paint(juce::Graphics& g) {
             pr.lineTo(x, yp);
         }
     }
-    g.setColour(kRe.withAlpha(0.9f));
+    // a preview (no note) shows the packet the next note starts from, drawn faint
+    const float alpha = snap_.preview ? 0.45f : 1.0f;
+    g.setColour(kRe.withAlpha(0.9f * alpha));
     g.strokePath(re, juce::PathStrokeType(1.0f));
-    g.setColour(kIm.withAlpha(0.9f));
+    g.setColour(kIm.withAlpha(0.9f * alpha));
     g.strokePath(im, juce::PathStrokeType(1.0f));
-    g.setColour(kProb);
+    g.setColour(kProb.withAlpha(alpha));
     g.strokePath(pr, juce::PathStrokeType(2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.restoreState();
 
@@ -161,7 +185,8 @@ void WavefunctionView::paint(juce::Graphics& g) {
                             + "   E " + juce::String(snap_.energy, 4)
                             + "   substeps " + juce::String(snap_.substeps)
                             + "   eRef " + juce::String(snap_.eRef, 4)
-                            + (snap_.active ? "   [sounding]" : "   [idle]");
+                            + (snap_.driveGap > 0.0 ? "   drive gap " + juce::String(snap_.driveGap, 4) : juce::String())
+                            + (snap_.active ? "   [sounding]" : snap_.preview ? "   [preview]" : "   [idle]");
     g.setFont(monoFont(12.5f));
     g.setColour(juce::Colours::lightgrey);
     g.drawText(text, readout, juce::Justification::centredLeft);
@@ -283,10 +308,13 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     addAndMakeVisible(waterfall_);
     view_.onSnapshot = [this](const qs::Snapshot& s) { waterfall_.pushSnapshot(s); };
 
-    addGroup("Potential", {id::potential}, {id::mass, id::depth, id::width, id::boxWidth, id::anharmonic, id::field, id::lean, id::leak});
+    addGroup("Potential", {id::potential},
+             {id::mass, id::depth, id::width, id::boxWidth, id::barriers, id::anharmonic, id::field, id::lean, id::leak});
     addGroup("Packet", {}, {id::packetPos, id::momentum, id::packetWidth});
-    addGroup("Readout", {id::mapping, id::output}, {id::probePos, id::scanSpeed});
+    addGroup("Drive", {id::driveStep}, {id::driveAmount});
+    addGroup("Readout", {id::mapping, id::output, id::probeFollow}, {id::probePos, id::probeWidth, id::scanSpeed});
     addGroup("Output / Envelope", {}, {id::gain, id::attack, id::decay, id::sustain, id::release});
+    driveStep_ = groups_[2].controls.front().get();  // its only choice, listed first
 
     lfoFrame_ = std::make_unique<juce::GroupComponent>(juce::String(), "LFO");
     addAndMakeVisible(*lfoFrame_);
@@ -300,7 +328,7 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     const auto& names = SchrodingerAudioProcessor::presetNames();
     for (int i = 0; i < names.size(); ++i) {
         auto* b = presetButtons_.add(new juce::TextButton(names[i]));
-        b->setTooltip("Load the " + names[i] + " potential with a packet set up for it. "
+        b->setTooltip("Load the " + names[i] + " preset: the potential, packet and readout. "
                       "LFOs, gain and the envelope stay as they are.");
         b->onClick = [this, i] { processor_.applyPreset(i); };
         addAndMakeVisible(b);
@@ -320,7 +348,7 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
     addAndMakeVisible(keyboard_);
 
     setResizable(true, true);
-    constexpr int extra = kWaterfallHeight + kWaterfallGap + kLfoExtraHeight;
+    constexpr int extra = kWaterfallHeight + kWaterfallGap + kLfoExtraHeight + kRowHeight + 4;  // + the Drive / Readout row
     setResizeLimits(860, 640 + extra, 1800, 1600);
     setSize(1000, 730 + extra);
     updateVisibility();
@@ -330,33 +358,49 @@ SchrodingerAudioProcessorEditor::SchrodingerAudioProcessorEditor(SchrodingerAudi
 SchrodingerAudioProcessorEditor::~SchrodingerAudioProcessorEditor() { stopTimer(); }
 
 namespace {
-// Mirrors web/params.js SHOWN_WHEN. Potential: 0 Harmonic .. 3 Barrier box; mapping: 0 Probe, 1 Scan.
-bool shownFor(const juce::String& id, int potential, int mapping) {
+// Mirrors web/params.js SHOWN_WHEN. Potential: 0 Harmonic .. 3 Barrier box; mapping: 0 Probe,
+// 1 Scan; output: 0 Re / Im .. 3 Position, 4 Direction.
+bool shownFor(const juce::String& id, int potential, int mapping, int output) {
     if (id == qsp::id::depth || id == qsp::id::width) return potential != 0;
-    if (id == qsp::id::boxWidth) return potential == 3;
-    if (id == qsp::id::probePos) return mapping == 0;
+    if (id == qsp::id::boxWidth || id == qsp::id::barriers) return potential == 3;
+    if (id == qsp::id::probePos || id == qsp::id::probeWidth) return mapping == 0;
+    if (id == qsp::id::probeFollow) return mapping == 0 && output != 3;  // Position's ears stay put
     if (id == qsp::id::scanSpeed) return mapping == 1;
     return true;
 }
 }  // namespace
 
-void SchrodingerAudioProcessorEditor::timerCallback() { updateVisibility(); }
+void SchrodingerAudioProcessorEditor::timerCallback() { syncToParameters(); }
+
+void SchrodingerAudioProcessorEditor::syncToParameters() {
+    updateVisibility();
+    updateDriveDimming();
+}
+
+// "Drive to" is dimmed while the latest analysis finds no level the drive can reach (off
+// the spectrum, or forbidden by symmetry): keyed on the analysed pair, not on the Drive
+// knob, because an LFO on Drive drives with the knob at 0.
+void SchrodingerAudioProcessorEditor::updateDriveDimming() {
+    if (driveStep_ != nullptr) driveStep_->setAlpha(processor_.drivePairState() < 0 ? 0.4f : 1.0f);
+}
 
 void SchrodingerAudioProcessorEditor::updateVisibility() {
     const int potential = juce::roundToInt(processor_.apvts.getRawParameterValue(qsp::id::potential)->load());
     const int mapping = juce::roundToInt(processor_.apvts.getRawParameterValue(qsp::id::mapping)->load());
-    if (potential == shownPotential_ && mapping == shownMapping_) return;
+    const int output = juce::roundToInt(processor_.apvts.getRawParameterValue(qsp::id::output)->load());
+    if (potential == shownPotential_ && mapping == shownMapping_ && output == shownOutput_) return;
     shownPotential_ = potential;
     shownMapping_ = mapping;
+    shownOutput_ = output;
     for (auto& g : groups_)
         for (size_t i = 0; i < g.controls.size(); ++i)
-            g.controls[i]->setVisible(shownFor(g.ids[i], potential, mapping));
+            g.controls[i]->setVisible(shownFor(g.ids[i], potential, mapping, output));
     // LFO targets follow the same rules, except Depth and Width, which still squeeze
     // and stretch the harmonic well's curvature when modulated.
-    for (int t = 0; t < qsp::lfoTargetChoices().size(); ++t) {
-        const auto target = static_cast<qs::LfoTarget>(t);
+    for (int t = 0; t < qsp::kNumLfoTargets; ++t) {
+        const auto target = qsp::lfoTargetAt(t);
         const bool on = target == qs::LfoTarget::BoxWidth ? potential == 3
-                      : target == qs::LfoTarget::ProbePos ? mapping == 0
+                      : target == qs::LfoTarget::ProbePos || target == qs::LfoTarget::ProbeWidth ? mapping == 0
                       : target == qs::LfoTarget::ScanSpeed ? mapping == 1
                       : true;
         lfo1_->setTargetEnabled(t, on);
@@ -393,10 +437,11 @@ void SchrodingerAudioProcessorEditor::layoutGroup(Group& g, juce::Rectangle<int>
         if (c->isVisible())
             (dynamic_cast<ParamChoice*>(c.get()) != nullptr ? choices : knobs).push_back(c.get());
 
-    if (!choices.empty()) {
+    for (size_t first = 0; first < choices.size(); first += kMaxChoicesPerColumn) {
         auto col = inner.removeFromLeft(kChoiceWidth);
-        const int cellH = std::min(46, col.getHeight() / static_cast<int>(choices.size()));
-        for (auto* c : choices) c->setBounds(col.removeFromTop(cellH).reduced(2, 1));
+        const size_t last = std::min(choices.size(), first + kMaxChoicesPerColumn);
+        const int cellH = std::min(46, col.getHeight() / static_cast<int>(last - first));
+        for (size_t k = first; k < last; ++k) choices[k]->setBounds(col.removeFromTop(cellH).reduced(2, 1));
         inner.removeFromLeft(4);
     }
     if (!knobs.empty()) {
@@ -417,6 +462,8 @@ void SchrodingerAudioProcessorEditor::resized() {
 
     auto row2 = b.removeFromBottom(kLfoBlockHeight);
     b.removeFromBottom(4);
+    auto readoutRow = b.removeFromBottom(kRowHeight);
+    b.removeFromBottom(4);
     auto row1 = b.removeFromBottom(kRowHeight);
     b.removeFromBottom(4);
     auto waterfallRow = b.removeFromBottom(kWaterfallHeight);
@@ -425,36 +472,44 @@ void SchrodingerAudioProcessorEditor::resized() {
     // Same horizontal extent as the plot's data area, so x lines up column for column.
     waterfall_.setBounds(waterfallRow.reduced(WavefunctionView::kDataInsetX, 0));
 
-    // Each group gets width in proportion to its natural size.
-    auto natural = [](const Group& g) {
-        int w = 2 * kGroupPad;
-        bool hasChoice = false;
-        for (auto& c : g.controls) {
-            if (!c->isVisible()) continue;
-            if (dynamic_cast<ParamChoice*>(c.get()) != nullptr)
-                hasChoice = true;
-            else
-                w += kKnobWidth;
-        }
-        return w + (hasChoice ? kChoiceWidth + 4 : 0);
+    // A group's width: a fixed part (padding and choice columns, which layoutGroup gives
+    // their full width) and its knobs. The knobs of a row share what is left, so every knob
+    // in the row has the same width.
+    auto fixedPart = [](const Group& g) {
+        int choices = 0;
+        for (auto& c : g.controls)
+            if (c->isVisible() && dynamic_cast<ParamChoice*>(c.get()) != nullptr) ++choices;
+        const int columns = (choices + kMaxChoicesPerColumn - 1) / kMaxChoicesPerColumn;
+        return 2 * kGroupPad + columns * (kChoiceWidth + 4);
+    };
+    auto knobCount = [](const Group& g) {
+        int n = 0;
+        for (auto& c : g.controls)
+            if (c->isVisible() && dynamic_cast<ParamChoice*>(c.get()) == nullptr) ++n;
+        return n;
     };
     auto layoutRow = [&](juce::Rectangle<int> row, std::initializer_list<size_t> idx) {
-        int total = 0;
-        for (auto i : idx) total += natural(groups_[i]);
+        int fixed = 0, knobs = 0;
+        for (auto i : idx) {
+            fixed += fixedPart(groups_[i]);
+            knobs += knobCount(groups_[i]);
+        }
         const int avail = row.getWidth() - 6 * static_cast<int>(idx.size() - 1);
+        const double perKnob = std::max(0, avail - fixed) / static_cast<double>(std::max(1, knobs));
         size_t k = 0;
         for (auto i : idx) {
             const bool last = ++k == idx.size();
-            const int w = last ? row.getWidth() : avail * natural(groups_[i]) / std::max(1, total);
+            const int w = last ? row.getWidth()
+                               : fixedPart(groups_[i]) + static_cast<int>(perKnob * knobCount(groups_[i]));
             layoutGroup(groups_[i], row.removeFromLeft(w));
             row.removeFromLeft(6);
         }
     };
 
-    layoutRow(row1, {0, 1, 2});
+    layoutRow(row1, {0, 1});
+    layoutRow(readoutRow, {2, 3, 4});
 
-    // Row 2: the LFO frame (two rows) on the left; Output/Envelope above the
-    // preset buttons on the right.
+    // Row 2: the LFO frame (two rows) on the left, the preset buttons on the right.
     constexpr int lfoWidth = 2 * kGroupPad + 48 + kChoiceWidth + 4 + kKnobWidth + 6 + 64 + kKnobWidth + 4
                              + (kChoiceWidth - 10);
     auto lfoArea = row2.removeFromLeft(std::min(lfoWidth, row2.getWidth() / 2 + 40));
@@ -464,13 +519,10 @@ void SchrodingerAudioProcessorEditor::resized() {
     lfo1_->setBounds(lfoInner.removeFromTop(lfoInner.getHeight() / 2));
     lfo2_->setBounds(lfoInner);
 
-    layoutGroup(groups_[3], row2.removeFromTop(kRowHeight));
-    row2.removeFromTop(4);
-
-    // The preset buttons, then the Voices choice, in a grid of three columns.
+    // The preset buttons, then the Voices choice, in a grid of four columns.
     auto presets = row2.reduced(4, 4);
     const int cells = presetButtons_.size() + 1;
-    const int cols = 3, rows = (cells + cols - 1) / cols;
+    const int cols = 4, rows = (cells + cols - 1) / cols;
     const int bh = presets.getHeight() / std::max(1, rows), bw = presets.getWidth() / cols;
     auto cell = [&](int i) {
         return juce::Rectangle<int>(presets.getX() + (i % cols) * bw, presets.getY() + (i / cols) * bh, bw, bh);

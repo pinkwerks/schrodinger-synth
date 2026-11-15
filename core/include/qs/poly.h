@@ -172,6 +172,16 @@
 // on a packet target cost about 2.8 to 2.9 cores on the AVX kernels and 3.6 on the 2-lane
 // ones.
 //
+// The drive (Params::driveAmount) is not in the budget, which counts solver passes only. It
+// never rebuilds the coefficients: each driving voice multiplies its state by a phase kick
+// once per sample (in its lane, when the lane holds the state) and rebuilds the kick's table
+// at least 16 times per drive cycle (every 2 samples from about 1.5 kHz for a gap near eRef,
+// or from about A4 at Drive to 3 up). Follow packet (a sum over the grid per sample) and a
+// followed window (two window reads per sample) are outside the budget too. All three read
+// or change the state where it is, so a voice that uses them keeps its lane: the drive adds
+// about 14 points of a core to 8 voices at A4 on AVX-512 (19% -> 33%), Follow with Probe
+// width 2 about 12 to the C5..E7 chord (54% -> 66%; the rows "drive" and "follow w2" below).
+//
 // Measured 2026-11-14 by the test "poly cost" (Ryzen 9 9955HX3D, which has AVX-512; load
 // average 4.6 to 8.6 from other work; plain -O3, harmonic preset, every voice at its full
 // need, % of one core; each cell the lowest of 3 runs of the test, each the best of 3):
@@ -189,7 +199,13 @@
 //   C5, LFO x2            1      2    32.1   31.0   31.8    32.0     32.1     31.8
 //   C5..E7, probe x2      8   2..6    55.4   65.8  142.8   141.6    168.8    362.5
 //   C5..E7, packet x2     8   3..6   275.8  288.8  364.9   365.8    377.0    595.7
+//   A4, drive 0.1         8      2    33.1   36.8   64.1    65.6     84.2    174.9   (*)
+//   C7, drive 0.1         8      6    71.3   83.0  165.7   169.8    238.2    505.7   (*)
+//   A4, drive to 3        8      2    37.1   40.8   68.2    69.4     88.4    178.1   (*)
+//   C5..E7, follow w2     8   2..6    66.2   76.3  150.3   149.5    175.4    365.4   (*)
 //   C5..E7, Scan          8      1    10.4   10.4   10.4    10.4     10.4     10.8
+// (*) measured 2026-11-15, one run of the test (load average 3.5), the drive at amount 0.1
+// to the next level up or 3 up, Follow packet with Probe width 2.
 // The LFO rows put LFO 1 on depth (amount 0.3) at 3 Hz or synced at twice the note, the
 // rows "probe x2" and "packet x2" on the probe and the packet position, synced at twice the
 // note. The absorber costs the lanes nothing (its factor is folded into their
@@ -263,6 +279,7 @@ public:
 
     void setParams(const Params& p);      // RT. Shared by every voice, forwarded as is
     void setReferenceEnergy(real eRef);   // RT. Forwarded; each voice latches it at its own noteOn
+    void setDrive(real eFrom, real eTo, real dipole);  // RT. Forwarded; each voice latches it likewise
     void setPolyphony(int voices);        // RT. 1 = mono, 2..maxVoices() = poly (clamped)
 
     void noteOn(int key, real freqHz, float velocity);  // RT
@@ -283,8 +300,9 @@ public:
                  const float* addRight = nullptr);
 
     // RT. The most recently started voice that is still sounding, otherwise the last
-    // one started (as silent: active false, envelope 0). serial counts snapshot() calls on
-    // this PolyEngine.
+    // one started, as silent (active false, envelope 0): its frozen state, or the idle
+    // preview (Snapshot::preview) when the landscape has changed since it started. serial
+    // counts snapshot() calls on this PolyEngine.
     void snapshot(Snapshot& out) const;
 
     int activeVoices() const;  // RT. Voices producing sound, fading ones included

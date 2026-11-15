@@ -352,6 +352,8 @@ export class Landscape {
   // One snapshot into the history (every snapshot, in order). Synchronous: the caller
   // may hand the buffer back afterwards.
   push(snap) {
+    // a preview (no note: the landscape the next note starts in) is no history
+    if (snap[SNAP.preview]) return;
     // an engine that is not stepping (no note) repeats its snapshot: nothing moves
     const t = snap[SNAP.time];
     if (t === this.lastTime && this.ring.filled > 0 && snap[SNAP.n] === this.ring.n) return;

@@ -93,6 +93,10 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    // What the slow timer does: shows the controls the current modes use and dims "Drive to".
+    // Public for the headless layout test (plugin/render/qs_plugin_render.cpp).
+    void syncToParameters();
+
 private:
     struct Group {
         std::unique_ptr<juce::GroupComponent> frame;
@@ -104,7 +108,9 @@ private:
     // SHOWN_WHEN): checked on a slow timer, since the host may change the mode.
     void timerCallback() override;
     void updateVisibility();
-    int shownPotential_ = -1, shownMapping_ = -1;
+    void updateDriveDimming();
+    int shownPotential_ = -1, shownMapping_ = -1, shownOutput_ = -1;
+    juce::Component* driveStep_ = nullptr;  // the "Drive to" choice, dimmed when its level is out of reach
 
     void addGroup(const juce::String& title, std::initializer_list<const char*> choiceIDs,
                   std::initializer_list<const char*> knobIDs);
@@ -117,7 +123,7 @@ private:
     std::unique_ptr<juce::GroupComponent> lfoFrame_;
     std::unique_ptr<LfoRow> lfo1_, lfo2_;
     juce::OwnedArray<juce::TextButton> presetButtons_;
-    ParamChoice voices_;  // in the preset grid's last cell, under Output / Envelope
+    ParamChoice voices_;  // in the preset grid's last cell, beside the LFOs
     juce::MidiKeyboardComponent keyboard_;
     juce::TooltipWindow tooltips_{this, 500};  // shows each control's hover help (Help.h)
 

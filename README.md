@@ -58,14 +58,26 @@ build-core/core/qs_tests
 After changing the physics in `engine.cpp`, make the same change in `python/reference_cn.py`
 and regenerate its data with `uv run python python/reference_cn.py`.
 
+The plugin's headless test drives the real processor offline and writes a WAV; it opens no
+audio device and no window. Modes are listed at the top of `plugin/render/qs_plugin_render.cpp`
+(`layout` checks the editor's controls in every mode without showing it):
+
+```bash
+build/plugin/qs_plugin_render out/rabi.wav Rabi
+build/plugin/qs_plugin_render out/x.wav 0 layout
+```
+
+The web version has its own tests (`web/README.md`).
+
 ## Render a note
 
 ```bash
 build-core/core/qs_render double out/double.wav note=48 hold=4 lfo=depth lforate=0.3 lfoamount=0.6
 ```
 
-Presets: `harmonic`, `square`, `double`, `barrier`. Keys are listed at the top of
-`tools/qs_render.cpp`. `uv run python tools/spectrograms.py <folder>` plots every WAV in a folder.
+Presets: `harmonic`, `square`, `double`, `barrier`, `lattice`, `rabi`, `tunnel`, `split`, `follow`. Keys are
+listed at the top of `tools/qs_render.cpp`. `uv run python tools/spectrograms.py <folder>` plots every
+WAV in a folder.
 
 ## How the sound is made
 
@@ -84,6 +96,55 @@ Presets: `harmonic`, `square`, `double`, `barrier`. Keys are listed at the top o
 - **Pitch**: the note sets the time scale, so intervals track the keyboard, but the
   loudest partial is often not the played note: Re/Im of the harmonic well sits an
   octave down (levels at (n+1/2)w), and the square well's partials follow n^2.
+- **Barrier lattice**: Barriers 2 to 8 in the barrier box make N + 1 equal wells, so the
+  levels gather into bands of N + 1 with gaps between them, as in a small crystal. In Probe
+  each partial becomes a cluster of close partials that beat, a physical chorus whose detune
+  is the tunnelling splitting: deeper or wider barriers tighten it, and Depth, Width, Box
+  width and the count itself move the bands on a held note. The note's reference energy is
+  then the spacing between bands.
+- **Drive**: a field A sin(wt) x tuned to the gap between the packet's main level and the
+  level Drive to away from it (at the frequency the solver evolves them at), so the
+  probability swings between the two levels (Rabi oscillation) and the tone breathes, about
+  amount x f / 4 times a second in Probe (for the Rabi preset's 0.03 at A3 the rule gives 1.65;
+  a render at 0.05 measured 2.70 against its 2.75). The
+  field is capped at Tilt's full field (eMean / half the grid), which binds above amount 0.06
+  on the Rabi preset, whose packet sits in the lowest level; past that the knob changes
+  nothing. A step of 2 between levels of the same symmetry has no dipole and does nothing.
+  The rate holds for two levels whose neighbours are further off than the drive's strength.
+  Inside a lattice band (Drive to 1 up on the Lattice preset) the levels are close and nearly
+  evenly spaced, so several of them take part and the swing is slower than the rule: 0.86,
+  1.8 and 3.1 Hz at amounts 0.02, 0.05 and 0.1 at A3, against 1.1, 2.75 and 5.5. High notes
+  depart the same way: their longer solver steps compress the ladder, and at C7 on the Rabi
+  landscape the next gap comes within the drive's strength of the driven one (0.0155 against
+  Omega 0.0149), so the drive climbs further and the swing outgrows the gap. In Scan the
+  drive runs in simulated time, which passes at Scan speed per second: one transfer takes
+  4 pi / (amount x eRef x Scan speed) seconds, about 53 s at amount 0.05 and speed 4 on the
+  Rabi landscape, and a full cycle at least 355 / Scan speed seconds once the cap binds.
+- **Stereo from the physics**: Position puts two ears at -/+ Probe pos (Probe) or pans the
+  scanned band left to right (Scan), so a tunnelling double well passes the sound between
+  the ears; Direction sends the left-moving part of the wave to the left ear and the
+  right-moving part to the right, so a reflection swaps ears. In Probe the particle crosses
+  the box at the note's own frequency, so its bounce becomes stereo width, and only slower
+  motion such as tunnelling is heard moving; in Scan you hear it travel. On a mono bus the
+  plugin plays (L + R) / 2 for these two outputs.
+- **Listening**: Follow packet puts the probe at the packet's smoothed mean position plus
+  Probe pos: <x> averaged over each control interval (32 samples, fewer under a fast LFO or
+  the drive), then two 8 ms one-poles.
+  The probe follows drifts slower than the note, such as a push from Packet pos or an LFO on
+  Shift; the Follow preset holds a packet in one well of a double well for that. Probe width
+  reads a window (in the units of Probe pos) tuned to the packet's own ripple instead of a
+  point, keeping the level while partials whose wavenumber is far from the packet's fade;
+  with Follow on, the read crossfades from each control tick's window to the next, so the
+  window glides with the packet.
+- **Idle**: with no note held, the snapshot shows the landscape and starting packet that a
+  note started now would have, so the plot follows the knobs (in the web page, once audio
+  has started: before that there is no engine).
+
+The plugin and the web page have nine presets: the four landscapes (Harmonic, Square well,
+Double well, Barrier box) and five that show the features above: Lattice (5 barriers),
+Rabi (a driven, slightly anharmonic well), Tunnel pan (Position output on the tunnelling
+double well), Split (Direction output in Scan on the barrier box) and Follow (Follow packet
+on a double well: push the packet and the sound stays).
 
 The solver is unitary, so a note never decays on its own: the ADSR shapes the output.
 

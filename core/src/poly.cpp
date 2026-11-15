@@ -62,6 +62,10 @@ void PolyEngine::setReferenceEnergy(real eRef) {
     for (auto& s : slots_) s.engine->setReferenceEnergy(eRef);
 }
 
+void PolyEngine::setDrive(real eFrom, real eTo, real dipole) {
+    for (auto& s : slots_) s.engine->setDrive(eFrom, eTo, dipole);
+}
+
 bool PolyEngine::sounding(const Slot& s) const { return s.state != Slot::State::Free && s.engine->active(); }
 
 void PolyEngine::setPolyphony(int voices) {
@@ -574,10 +578,13 @@ void PolyEngine::snapshot(Snapshot& out) const {
         }
     }
     // Nothing sounds: show the last voice started, as silent. Its Engine may still hold a
-    // note (a voice faded out with nothing to start next is never processed again).
+    // note (a voice faded out with nothing to start next is never processed again), so its
+    // own snapshot() would show that state frozen even after the landscape has changed.
     const bool none = best < 0;
     if (none) best = lastStarted_;
-    slots_[static_cast<size_t>(best)].engine->snapshot(out);
+    const Engine& e = *slots_[static_cast<size_t>(best)].engine;
+    if (none && e.previewWanted()) e.previewSnapshot(out);
+    else e.snapshot(out);
     if (none) {
         out.active = false;
         out.envelope = 0.0;

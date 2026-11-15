@@ -13,13 +13,19 @@ export const PARAM_FIELDS = [
   'lfo2Target', 'lfo2Rate', 'lfo2Amount', 'lfo2Sync', 'lfo2Ratio',
   'gain', 'attack', 'decay', 'sustain', 'release',
   'boxWidth', 'anharmonic', 'field', 'leak', 'lean',
+  'barriers', 'driveAmount', 'driveStep', 'probeFollow', 'probeWidth',
 ];
 
-export const SNAP_HEADER = 16;
+export const SNAP_HEADER = 24;
 export const SNAP = {
   n: 0, xMin: 1, xMax: 2, vDisplayMax: 3, time: 4, norm: 5, energy: 6, probeX: 7,
   scanLo: 8, scanHi: 9, substeps: 10, eRef: 11, active: 12, serial: 13,
   env: 14,  // the envelope's level 0..1 (the engine's; worklet.js puts its own mirror there in mono)
+  probeX2: 16,     // Position (Probe): the left ear; probeX otherwise
+  probeWidth: 17,  // the listening window in use, 0 = a point
+  meanX: 18,       // <x> of the state shown
+  driveGap: 19,    // the level gap the drive runs at, 0 = no drive
+  preview: 20,     // 1: no note sounds, and this shows the landscape and packet the next note starts from
 };
 export const MAX_GRID = 1024;
 export const VOICE_FIELDS = 13;  // qs::kVoiceFields: F1-F4, B1-B4, voiced, aspiration, frication, fricF, fricB
@@ -88,16 +94,20 @@ export class QsWasm {
     return this.paramPtr;
   }
 
-  // Returns { eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, energy, population }.
-  // eRef is the value to publish: 0 unless the analysis is valid, finite and positive.
+  // Returns { eRef, valid, eRefRaw, eMean, eSpread, eClassical, levels, energy, population,
+  // drive }. eRef is the value to publish: 0 unless the analysis is valid, finite and positive.
   // energy and population (Float64Array(levels), copies) are the most populated
   // eigenlevels of the initial packet, by population: the partials the Probe read-out plays.
+  // drive is [driveFrom, driveTo, driveDipole] for setDrive: the main level, the level
+  // driveStep away, and |<to|x|from>| (all 0 when that level is off the spectrum); driveValid,
+  // whether the engine will drive that pair (qs::Analysis::driveValid).
   analyse(params, gridPoints = 512) {
     const eRef = this.x.qs_analyse(this.writeParams(params), gridPoints, this.analysisPtr);
     const a = this.f64(this.analysisPtr, this.x.qs_analysis_count());
     const n = Math.max(0, Math.min(64, a[5] | 0));
     return { eRef, valid: a[0] === 1, eRefRaw: a[1], eMean: a[2], eSpread: a[3], eClassical: a[4], levels: a[5],
-      energy: a.slice(6, 6 + n), population: a.slice(70, 70 + n) };
+      energy: a.slice(6, 6 + n), population: a.slice(70, 70 + n), drive: [a[134], a[135], a[136]],
+      driveValid: a[137] === 1 };
   }
 
   createEngine(gridPoints = 512) {
@@ -146,6 +156,7 @@ export class QsEngine {
 
   setParams(params) { this.qs.x.qs_set_params(this.h, this.qs.writeParams(params)); }
   setReferenceEnergy(e) { this.qs.x.qs_set_reference_energy(this.h, e); }
+  setDrive(from, to, dipole) { this.qs.x.qs_set_drive(this.h, from, to, dipole); }
   noteOn(freq, vel) { this.qs.x.qs_note_on(this.h, freq, vel); }
   noteOff() { this.qs.x.qs_note_off(this.h); }
   setPitch(freq) { this.qs.x.qs_set_pitch(this.h, freq); }

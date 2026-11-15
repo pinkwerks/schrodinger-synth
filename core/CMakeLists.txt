@@ -10,6 +10,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_executable(qs_tests tests/tests.cpp)
+target_include_directories(qs_tests PRIVATE src)  # physics.h: the lattice tests build H themselves
 target_link_libraries(qs_tests PRIVATE qs_core)
 
 add_executable(qs_render ../tools/qs_render.cpp)

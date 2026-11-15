@@ -4,20 +4,22 @@
 // Every value crosses as a number or a pointer into linear memory. Buffers are
 // allocated with qs_malloc and released with qs_free.
 //
-// Params array: QS_PARAM_COUNT (31) doubles, in qs::Params field order. Enum fields
+// Params array: QS_PARAM_COUNT (36) doubles, in qs::Params field order. Enum fields
 // carry their integer value; bool fields are 0 or 1.
 //    0 potential    (0 Harmonic, 1 SquareWell, 2 DoubleWell, 3 BarrierBox)
 //    1 mapping      (0 Probe, 1 Scan)
-//    2 output       (0 ReIm, 1 Prob, 2 Mono)
+//    2 output       (0 ReIm, 1 Prob, 2 Mono, 3 Position, 4 Direction)
 //    3 mass         4 depth        5 width
 //    6 packetPos    7 momentum     8 packetWidth
 //    9 probePos    10 scanSpeed
-//   11 lfoTarget    (qs::LfoTarget, 0 Depth .. 15 Gain)
+//   11 lfoTarget    (qs::LfoTarget, 0 Depth .. 15 Gain, 16 DriveAmount, 17 ProbeWidth)
 //   12 lfoRate (Hz)  13 lfoAmount   14 lfoSync (0/1)   15 lfoRatio (x note frequency)
 //   16 lfo2Target   17 lfo2Rate     18 lfo2Amount      19 lfo2Sync    20 lfo2Ratio
 //   21 gain        22 attack      23 decay       24 sustain     25 release
 //   26 boxWidth    27 anharmonic  28 field       29 leak
 //   30 lean (shown as Stretch)
+//   31 barriers (1..8)   32 driveAmount (0..1)   33 driveStep (+-1..3; 0 reads as 1)
+//   34 probeFollow (0 Fixed, 1 Follow packet)   35 probeWidth (0..6)
 //
 // Snapshot buffer: QS_SNAP_HEADER floats, then n floats each of re, im, prob, v
 // (header + 4 n floats in total; at most QS_SNAP_HEADER + 4 * kMaxGrid).
@@ -26,11 +28,18 @@
 //    8 scanLo       9 scanHi      10 substeps    11 eRef
 //   12 active (0/1) 13 serial (low 24 bits exact)
 //   14 envelope (the ADSR's level 0..1, before velocity and gain; 0 when idle)  15 reserved (0)
+//   16 probeX2     17 probeWidth  18 meanX       19 driveGap
+//   20 preview (0/1)  21 .. 23 reserved (0)
 //
 // Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
 //    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels (n, at most 64)
 //    6 .. 69   the n most populated levels' energies (by population; 0 past n)
 //   70 .. 133  their populations
+//  134 driveFrom  135 driveTo  136 driveDipole   the drive's level pair (qs::Analysis)
+//  137 driveValid (0/1)   the engine will drive that pair (its own test, Analysis::driveValid)
+//
+// The drive's pair reaches an engine through qs_set_drive(h, from, to, dipole), with the
+// values qs_analyse wrote (0, 0, 0 = not known), next to qs_set_reference_energy.
 //
 // Voice (the choir, qs::Voice in core/include/qs/voice.h): each engine handle owns
 // one formant voice that shapes the engine's output in place. A voice frame is
@@ -57,6 +66,7 @@
 //    qs_poly_prepare(p, sr, maxBlock)    allocates
 //    qs_poly_set_params(p, params)       the params array above, for every voice
 //    qs_poly_set_reference_energy(p, e)  each voice latches it at its own note-on
+//    qs_poly_set_drive(p, from, to, dip) the drive's pair, as qs_set_drive; each voice latches it likewise
 //    qs_poly_set_polyphony(p, v)         1 mono, 2..maxVoices poly (clamped)
 //    qs_poly_note_on(p, key, hz, vel)    key: any int naming the note (its note-off uses it)
 //    qs_poly_note_off(p, key)            mono: the key is ignored
@@ -93,10 +103,10 @@
 
 namespace {
 
-constexpr int kParamCount = 31;
-constexpr int kSnapHeader = 16;
+constexpr int kParamCount = 36;
+constexpr int kSnapHeader = 24;
 constexpr int kAnalysisLevels = 64;  // qs::Analysis::energy / population
-constexpr int kAnalysisCount = 6 + 2 * kAnalysisLevels;
+constexpr int kAnalysisCount = 6 + 2 * kAnalysisLevels + 4;
 
 struct Handle {
     qs::Engine engine;
@@ -131,6 +141,12 @@ int writeSnapshot(const qs::Snapshot& s, float* out) {
     out[13] = static_cast<float>(s.serial & 0xFFFFFFu);
     out[14] = static_cast<float>(s.envelope);
     out[15] = 0.0f;
+    out[16] = static_cast<float>(s.probeX2);
+    out[17] = static_cast<float>(s.probeWidth);
+    out[18] = static_cast<float>(s.meanX);
+    out[19] = static_cast<float>(s.driveGap);
+    out[20] = s.preview ? 1.0f : 0.0f;
+    out[21] = out[22] = out[23] = 0.0f;
     float* re = out + kSnapHeader;
     float* im = re + n;
     float* prob = im + n;
@@ -158,7 +174,7 @@ qs::Params readParams(const double* a) {
     qs::Params p;
     p.potential = choice<qs::Potential>(a[0], 3);
     p.mapping = choice<qs::Mapping>(a[1], 1);
-    p.output = choice<qs::Output>(a[2], 2);
+    p.output = choice<qs::Output>(a[2], static_cast<int>(qs::Output::Direction));
     p.mass = a[3];
     p.depth = a[4];
     p.width = a[5];
@@ -187,6 +203,14 @@ qs::Params readParams(const double* a) {
     p.field = a[28];
     p.leak = a[29];
     p.lean = a[30];
+    p.barriers = static_cast<int>(std::clamp<long>(std::lround(a[31]), 1, 8));
+    p.driveAmount = a[32];
+    {
+        const long step = std::clamp<long>(std::lround(a[33]), -3, 3);
+        p.driveStep = step == 0 ? 1 : static_cast<int>(step);
+    }
+    p.probeFollow = a[34] >= 0.5 ? 1 : 0;
+    p.probeWidth = a[35];
     return p;
 }
 
@@ -206,6 +230,7 @@ QS_API void qs_destroy(Handle* h) { delete h; }
 QS_API void qs_prepare(Handle* h, double sampleRate, int maxBlock) { h->engine.prepare(sampleRate, maxBlock); }
 QS_API void qs_set_params(Handle* h, const double* params) { h->engine.setParams(readParams(params)); }
 QS_API void qs_set_reference_energy(Handle* h, double eRef) { h->engine.setReferenceEnergy(eRef); }
+QS_API void qs_set_drive(Handle* h, double eFrom, double eTo, double dipole) { h->engine.setDrive(eFrom, eTo, dipole); }
 QS_API void qs_note_on(Handle* h, double freqHz, float velocity) { h->engine.noteOn(freqHz, velocity); }
 QS_API void qs_note_off(Handle* h) { h->engine.noteOff(); }
 QS_API void qs_set_pitch(Handle* h, double freqHz) { h->engine.setPitch(freqHz); }
@@ -265,6 +290,7 @@ QS_API void qs_poly_destroy(PolyHandle* p) { delete p; }
 QS_API void qs_poly_prepare(PolyHandle* p, double sampleRate, int maxBlock) { p->poly.prepare(sampleRate, maxBlock); }
 QS_API void qs_poly_set_params(PolyHandle* p, const double* params) { p->poly.setParams(readParams(params)); }
 QS_API void qs_poly_set_reference_energy(PolyHandle* p, double eRef) { p->poly.setReferenceEnergy(eRef); }
+QS_API void qs_poly_set_drive(PolyHandle* p, double eFrom, double eTo, double dipole) { p->poly.setDrive(eFrom, eTo, dipole); }
 QS_API void qs_poly_set_polyphony(PolyHandle* p, int voices) { p->poly.setPolyphony(voices); }
 QS_API int qs_poly_polyphony(PolyHandle* p) { return p->poly.polyphony(); }
 QS_API int qs_poly_max_voices(PolyHandle* p) { return p->poly.maxVoices(); }
@@ -311,6 +337,10 @@ QS_API double qs_analyse(const double* params, int gridPoints, double* out) {
             out[6 + i] = in ? a.energy[i] : 0.0;
             out[6 + kAnalysisLevels + i] = in ? a.population[i] : 0.0;
         }
+        out[6 + 2 * kAnalysisLevels] = a.driveFrom;
+        out[7 + 2 * kAnalysisLevels] = a.driveTo;
+        out[8 + 2 * kAnalysisLevels] = a.driveDipole;
+        out[9 + 2 * kAnalysisLevels] = a.driveValid ? 1.0 : 0.0;
     }
     return (a.valid && std::isfinite(a.eRef) && a.eRef > 0.0) ? a.eRef : 0.0;
 }
