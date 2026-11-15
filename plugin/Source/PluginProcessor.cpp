@@ -193,13 +193,18 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         polyphony_ = polyphony;
     }
 
-    engine_.setParams(reader_.read());
+    const qs::Params params = reader_.read();
+    engine_.setParams(params);
     if (results_->update()) analysed_ = results_->readSlot();
     engine_.setReferenceEnergy(analysed_.eRef);
     engine_.setDrive(analysed_.driveFrom, analysed_.driveTo, analysed_.driveDipole);
 
     float* left = buffer.getWritePointer(0);
     float* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+    // A mono bus hears the average of the two channels for the outputs whose right channel
+    // is half the picture (Position's right ear, Direction's right-moving part); the others
+    // keep their left channel, as before.
+    downmix_ = right == nullptr && (params.output == qs::Output::Position || params.output == qs::Output::Direction);
 
     // Sample-accurate MIDI: render up to each event, then apply it.
     int pos = 0;
@@ -225,11 +230,14 @@ void SchrodingerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
 // The engine was prepared for maxBlock_ samples. PolyEngine chunks longer blocks
 // itself in poly but passes mono straight to its Engine, so hosts that send more are
-// served in chunks here. A mono layout renders the right channel into scratch_.
+// served in chunks here. A mono layout renders the right channel into scratch_ and, for
+// Position and Direction (downmix_), averages it into the left.
 void SchrodingerAudioProcessor::renderRange(float* left, float* right, int from, int to) noexcept {
     while (from < to) {
         const int n = juce::jmin(to - from, maxBlock_);
         engine_.process(left + from, right != nullptr ? right + from : scratch_.data(), n);
+        if (right == nullptr && downmix_)
+            for (int k = 0; k < n; ++k) left[from + k] = 0.5f * (left[from + k] + scratch_[static_cast<size_t>(k)]);
         from += n;
     }
 }
@@ -307,7 +315,8 @@ bool SchrodingerAudioProcessor::waitForAnalysis(int timeoutMs) {
 //==============================================================================
 const juce::StringArray& SchrodingerAudioProcessor::presetNames() {
     static const juce::StringArray names{"Harmonic", "Square well", "Double well", "Barrier box",
-                                         "Lattice",  "Rabi",        "Tunnel pan",  "Split"};
+                                         "Lattice",  "Rabi",        "Tunnel pan",  "Split",
+                                         "Follow"};
     return names;
 }
 
@@ -441,7 +450,7 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
             v[id::momentum] = 0.0f;
             v[id::packetWidth] = 0.707f;
             v[id::probePos] = 1.0f;
-            v[id::driveAmount] = 0.05f;
+            v[id::driveAmount] = 0.03f;
             break;
         case 6:  // Tunnel pan: the ears on the two wells, so the tunnelling passes between them
             v[id::potential] = choice(qs::Potential::DoubleWell);
@@ -453,7 +462,6 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
             v[id::momentum] = 0.0f;
             v[id::packetWidth] = 0.5f;
             v[id::probePos] = 2.0f;
-            v[id::probeWidth] = 1.0f;
             break;
         case 7:  // Split: what the barrier lets through stays right, what it reflects goes left
             v[id::potential] = choice(qs::Potential::BarrierBox);
@@ -465,6 +473,19 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
             v[id::momentum] = 2.0f;
             v[id::packetWidth] = 1.5f;
             v[id::scanSpeed] = 4.0f;
+            break;
+        case 8:  // Follow: the probe rides on the packet, so pushing it (Packet pos, or an LFO on
+                 // Shift or Packet pos) keeps the sound where a fixed probe would lose it
+            v[id::potential] = choice(qs::Potential::DoubleWell);
+            v[id::mapping] = choice(qs::Mapping::Probe);
+            v[id::output] = choice(qs::Output::ReIm);
+            v[id::depth] = 4.0f;
+            v[id::width] = 8.0f;
+            v[id::packetPos] = -4.0f;
+            v[id::momentum] = 0.0f;
+            v[id::packetWidth] = 0.54f;
+            v[id::probePos] = 0.0f;
+            v[id::probeFollow] = 1.0f;
             break;
         default:
             return;

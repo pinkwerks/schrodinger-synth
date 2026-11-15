@@ -33,7 +33,7 @@ export const FLOATS = {
   packetWidth: { name: 'Packet width', lo: 0.2, hi: 3.0, centre: null, def: 0.7 },
   driveAmount: { name: 'Drive', lo: 0.0, hi: 1.0, centre: 0.05, def: 0.0 },
   probePos: { name: 'Probe pos', lo: -12.0, hi: 12.0, centre: null, def: 3.0 },
-  probeWidth: { name: 'Probe width', lo: 0.0, hi: 6.0, centre: 1.5, def: 0.0, label: 'x' },
+  probeWidth: { name: 'Probe width', lo: 0.0, hi: 6.0, centre: 1.5, def: 0.0 },
   scanSpeed: { name: 'Scan speed', lo: 0.1, hi: 40.0, centre: 4.0, def: 4.0 },
   lfoRate: { name: 'Rate', lo: 0.01, hi: 20.0, centre: 1.0, def: 0.5, label: 'Hz' },
   lfoAmount: { name: 'Amount', lo: 0.0, hi: 1.0, centre: null, def: 0.0 },
@@ -191,17 +191,22 @@ export const PRESETS = [
   {
     name: 'Rabi',  // Drive to: 1 up, the default
     physicsOnly: true,
-    values: { potential: 0, mapping: 0, output: 0, anharmonic: 0.02, packetPos: 0.0, momentum: 0.0, packetWidth: 0.707, probePos: 1.0, driveAmount: 0.05 },
+    values: { potential: 0, mapping: 0, output: 0, anharmonic: 0.02, packetPos: 0.0, momentum: 0.0, packetWidth: 0.707, probePos: 1.0, driveAmount: 0.03 },
   },
   {
     name: 'Tunnel pan',
     physicsOnly: true,
-    values: { potential: 2, mapping: 0, output: 3, depth: 3.0, width: 4.0, packetPos: -2.0, momentum: 0.0, packetWidth: 0.5, probePos: 2.0, probeWidth: 1.0 },
+    values: { potential: 2, mapping: 0, output: 3, depth: 3.0, width: 4.0, packetPos: -2.0, momentum: 0.0, packetWidth: 0.5, probePos: 2.0 },
   },
   {
     name: 'Split',
     physicsOnly: true,
     values: { potential: 3, mapping: 1, output: 4, depth: 2.2, width: 0.6, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, scanSpeed: 4.0 },
+  },
+  {
+    name: 'Follow',
+    physicsOnly: true,
+    values: { potential: 2, mapping: 0, output: 0, depth: 4.0, width: 8.0, packetPos: -4.0, momentum: 0.0, packetWidth: 0.54, probePos: 0.0, probeFollow: 1 },
   },
 ];
 

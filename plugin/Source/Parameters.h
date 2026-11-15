@@ -209,7 +209,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
                f(id::driveAmount, "Drive", skewedRange(0.0f, 1.0f, 0.05f), d.driveAmount),
                c(id::driveStep, "Drive to", driveStepChoices(), driveStepIndex(d.driveStep)),
                c(id::probeFollow, "Probe point", probeFollowChoices(), d.probeFollow),
-               f(id::probeWidth, "Probe width", skewedRange(0.0f, 6.0f, 1.5f), d.probeWidth, "x"));
+               f(id::probeWidth, "Probe width", skewedRange(0.0f, 6.0f, 1.5f), d.probeWidth));
     return layout;
 }
 

@@ -153,7 +153,7 @@ console.log('\n-- presets and ranges vs plugin/Source');
   };
   const body = proc.slice(proc.indexOf('switch (index)'), proc.indexOf('default:', proc.indexOf('switch (index)')));
   const cases = body.split(/case \d+:/).slice(1);
-  check(cases.length === PRESETS.length && PRESETS.length === 8, `plugin applyPreset has ${PRESETS.length} cases (found ${cases.length})`);
+  check(cases.length === PRESETS.length && PRESETS.length === 9, `plugin applyPreset has ${PRESETS.length} cases (found ${cases.length})`);
   {
     const names = proc.match(/presetNames\(\) \{\s*static const juce::StringArray names\{([^}]+)\}/);
     const list = names ? [...names[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
@@ -261,6 +261,14 @@ console.log('\n-- presets and ranges vs plugin/Source');
     check(missing.length === 0, `every control has hover help ${missing.length ? JSON.stringify(missing) : ''}`);
   }
   {
+    // main.js dims a control by adding 'inactive' to its wrap (class 'knob' or 'choice'):
+    // style.css must give both a rule, or the dimming does nothing on screen
+    const css = readFileSync(join(root, 'web/style.css'), 'utf8');
+    const selectors = [...css.matchAll(/([^{}]+)\{[^}]*opacity:\s*0?\.\d+/g)].flatMap((m) => m[1].split(',').map((s) => s.trim()));
+    const dimmed = ['knob', 'choice'].filter((c) => selectors.includes(`.${c}.inactive`) || selectors.includes('.inactive'));
+    check(dimmed.length === 2, `style.css dims inactive knobs and choices (${dimmed.join(', ')})`);
+  }
+  {
     // which knobs each mode shows: SHOWN_WHEN against the plugin editor's shownFor, every mode
     const ed = readFileSync(join(root, 'plugin/Source/PluginEditor.cpp'), 'utf8');
     const at = ed.indexOf('bool shownFor(');
@@ -280,7 +288,7 @@ console.log('\n-- presets and ranges vs plugin/Source');
   check(/lfo2Target = LfoTarget::Shift/.test(header) && DEFAULTS.lfo2Target === 2 && /lfoTarget = LfoTarget::Depth/.test(header) && DEFAULTS.lfoTarget === 0 &&
     /bool lfoSync = false/.test(header) && /bool lfo2Sync = false/.test(header) && DEFAULTS.lfoSync === 0 && DEFAULTS.lfo2Sync === 0, 'enum and bool defaults match engine.h');
 
-  check(PRESETS.length === 8 && PRESETS.every((pr) => pr.physicsOnly), 'eight presets, all physics-only (no Whoa)');
+  check(PRESETS.length === 9 && PRESETS.every((pr) => pr.physicsOnly), 'nine presets, all physics-only (no Whoa)');
   {
     const tweaked = { ...applyPreset(DEFAULTS, 3), lfoAmount: Math.fround(0.6), gain: Math.fround(0.9), attack: Math.fround(1) };
     const r = resetPreset(3);

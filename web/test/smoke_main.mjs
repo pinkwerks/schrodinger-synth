@@ -184,7 +184,7 @@ check(workerMessages[0] === 'init' && workerMessages.includes('analyse'), `analy
 // where Start audio sends it to the engine.
 check(!/error|fail/i.test(document.getElementById('status').textContent), `status: "${document.getElementById('status').textContent}"`);
 check(document.getElementById('groups').children.length === 7, 'seven control groups built (Drive, and the LFO 1 and LFO 2 rows)');
-check(document.getElementById('presets').children.length === 8, 'eight preset buttons');
+check(document.getElementById('presets').children.length === 9, 'nine preset buttons');
 const $ = (id) => document.getElementById(id);
 if (preStored) {
   const { mix, octave } = preStored;

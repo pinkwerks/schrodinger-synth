@@ -124,6 +124,7 @@ private:
     int numHeld_ = 0;
 
     std::vector<float> scratch_;  // right channel for mono layouts
+    bool downmix_ = false;        // mono layout, Position or Direction: left = (L + R) / 2
     int maxBlock_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SchrodingerAudioProcessor)

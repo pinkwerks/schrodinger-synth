@@ -4,12 +4,13 @@
 //   qs_plugin_render <out.wav> [preset] [mode]
 //
 // preset is a name (SchrodingerAudioProcessor::presetNames(): "Harmonic", "Square well",
-// "Double well", "Barrier box", "Lattice", "Rabi", "Tunnel pan", "Split"), an index 0..7
+// "Double well", "Barrier box", "Lattice", "Rabi", "Tunnel pan", "Split", "Follow"), an index 0..8
 // or "random"; default Harmonic. 48 kHz / 512, 16-bit stereo. mode:
 //   (none)  MIDI 45 (110 Hz) from t = 0 to 2 s (the note-off mid-block, to exercise
 //           sample-accurate MIDI), 3 s, at the default Voices (8). With Drive on, the
 //           snapshot at 1 s must show the drive running at the analysed level gap; with
-//           Position or Direction output, the two channels must differ.
+//           Position or Direction output, the two channels must differ, and the same
+//           patch on a mono bus must play (L + R) / 2.
 //   mono    the same with Voices = Mono: the output must equal the single-Engine
 //           plugin's, sample for sample.
 //   chord   MIDI 45, 52, 57, 61 pressed inside the first block and released around
@@ -235,7 +236,7 @@ bool checkLayout(SchrodingerAudioProcessor& proc) {
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <out.wav> [preset name, 0..7, or random] [mono | chord | switch | lfo]\n",
+        std::fprintf(stderr, "usage: %s <out.wav> [preset name, 0..8, or random] [mono | chord | switch | lfo]\n",
                      argv[0]);
         return 2;
     }
@@ -363,7 +364,7 @@ int main(int argc, char* argv[]) {
         // the drive reached the engine: while the note is held it runs at the analysed gap,
         // or not at all where the analysis found no level it can reach
         const qs::Analysis a = qs::Engine::analyse(params, SchrodingerAudioProcessor::kGridPoints);
-        const bool reachable = a.driveDipole > 1.0e-5;
+        const bool reachable = a.driveValid;
         const double gap = reachable ? std::abs(a.driveTo - a.driveFrom) : 0.0;
         std::printf("drive: snapshot at 1 s %s, gap %.6f, analysed %.6f (dipole %.4g)\n",
                     heldOk ? "taken" : "MISSING", held.driveGap, gap, a.driveDipole);
@@ -378,6 +379,44 @@ int main(int argc, char* argv[]) {
         if (!(side > 0.1 * level)) {
             std::fprintf(stderr, "Position / Direction output is not stereo\n");
             ok = false;
+        }
+        // on a mono bus the one channel is the average of the stereo pair, so neither ear
+        // (nor the right-moving part) is lost
+        auto monoProc = std::make_unique<SchrodingerAudioProcessor>();
+        monoProc->setPlayConfigDetails(0, 1, kRate, kBlock);
+        monoProc->prepareToPlay(kRate, kBlock);
+        if (randomize) {
+            for (auto* prm : proc->getParameters())
+                if (auto* dst = monoProc->getParameters()[prm->getParameterIndex()]) dst->setValueNotifyingHost(prm->getValue());
+        } else {
+            monoProc->applyPreset(preset);
+        }
+        if (!monoProc->waitForAnalysis(30000)) {
+            std::fprintf(stderr, "mono bus: the analysis did not finish\n");
+            ok = false;
+        } else {
+            juce::AudioBuffer<float> block(1, kBlock);
+            juce::MidiBuffer midi;
+            double worst = 0.0, mono = 0.0;
+            for (int start = 0; start < total; start += kBlock) {
+                const int n = std::min(kBlock, total - start);
+                block.setSize(1, n, false, false, true);
+                block.clear();
+                midi.clear();
+                for (const auto& e : events)
+                    if (e.voices < 0 && e.at >= start && e.at < start + n) midi.addEvent(e.msg, e.at - start);
+                monoProc->processBlock(block, midi);
+                for (int k = 0; k < n; ++k) {
+                    const double want = 0.5 * (result.getSample(0, start + k) + result.getSample(1, start + k));
+                    worst = std::max(worst, std::abs(block.getSample(0, k) - want));
+                    mono += double(block.getSample(0, k)) * block.getSample(0, k);
+                }
+            }
+            std::printf("mono bus: max |out - (L + R) / 2| %.3g (rms %.4f)\n", worst, std::sqrt(mono / total));
+            if (!(worst < 1.0e-6) || !(mono > 0.0)) {
+                std::fprintf(stderr, "a mono bus does not carry (L + R) / 2 for Position / Direction\n");
+                ok = false;
+            }
         }
     }
 

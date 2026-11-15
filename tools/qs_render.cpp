@@ -2,7 +2,7 @@
 //
 //   qs_render <preset> <out.wav> [key=value ...]
 //
-// presets: harmonic | square | double | barrier | lattice | rabi | tunnel | split
+// presets: harmonic | square | double | barrier | lattice | rabi | tunnel | split | follow
 // keys: note (MIDI, default 45 = 110 Hz), hold (s, 2), tail (s, 1), mapping (probe|scan),
 //       output (reim|prob|mono|position|direction), lfo and lfo2 (a target name, see kTargets),
 //       lforate, lfoamount, lfo2rate, lfo2amount, lfosync=<ratio> and lfo2sync=<ratio> (rate =
@@ -46,15 +46,19 @@ static bool preset(const std::string& name, qs::Params& p) {
     } else if (name == "rabi") {  // the drive swings the ground state into the first level
         p.potential = qs::Potential::Harmonic;
         p.anharmonic = 0.02; p.packetPos = 0.0; p.momentum = 0.0; p.packetWidth = 0.707; p.probePos = 1.0;
-        p.driveAmount = 0.05; p.driveStep = 1;
+        p.driveAmount = 0.03; p.driveStep = 1;
     } else if (name == "tunnel") {  // Position: the tunnelling double well pans between the ears
         p.potential = qs::Potential::DoubleWell;
         p.depth = 3.0; p.width = 4.0; p.packetPos = -2.0; p.momentum = 0.0; p.packetWidth = 0.5;
-        p.output = qs::Output::Position; p.probePos = 2.0; p.probeWidth = 1.0;
+        p.output = qs::Output::Position; p.probePos = 2.0;
     } else if (name == "split") {  // Direction: the reflection is in the other ear
         p.potential = qs::Potential::BarrierBox;
         p.depth = 2.2; p.width = 0.6; p.packetPos = -8.0; p.momentum = 2.0; p.packetWidth = 1.5;
         p.mapping = qs::Mapping::Scan; p.scanSpeed = 4.0; p.output = qs::Output::Direction;
+    } else if (name == "follow") {  // the probe rides on the packet: push it (steppacketpos, lfo=shift)
+        p.potential = qs::Potential::DoubleWell;
+        p.depth = 4.0; p.width = 8.0; p.packetPos = -4.0; p.momentum = 0.0; p.packetWidth = 0.54;
+        p.probePos = 0.0; p.probeFollow = 1;
     } else {
         return false;
     }
@@ -94,7 +98,7 @@ static bool target(const std::string& v, qs::LfoTarget& t) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <harmonic|square|double|barrier|lattice|rabi|tunnel|split> <out.wav> [key=value ...]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <harmonic|square|double|barrier|lattice|rabi|tunnel|split|follow> <out.wav> [key=value ...]\n", argv[0]);
         return 2;
     }
     qs::Params p;
