@@ -503,7 +503,28 @@ const piano = new PianoKeyboard($('piano'), {
 for (const type of ['pointerup', 'touchend']) {
   $('piano').addEventListener(type, () => { if (ctx && audioWanted()) startAudio(); });
 }
-const highway = new NoteHighway($('highway'), piano);
+// The scene's renderer: WebGL2 (the full scene) or the plain 2D road, chosen with the
+// header's renderer button and remembered in this browser. A canvas keeps the kind of
+// context it was first given, so switching reloads the page (the link keeps the settings).
+const RENDERER_KEY = 'qs.renderer';
+let renderer2d = false;
+try { renderer2d = localStorage.getItem(RENDERER_KEY) === '2d'; } catch { /* no storage */ }
+const highway = new NoteHighway($('highway'), piano, { renderer: renderer2d ? '2d' : 'auto' });
+{
+  const btn = $('rendererToggle');
+  const usingGL = !!highway.scene;
+  btn.textContent = usingGL ? '◆ WebGL' : '▭ 2D';
+  btn.setAttribute('aria-pressed', String(usingGL));
+  btn.title = usingGL
+    ? 'Drawing the full WebGL scene. Click for the plain 2D road (lighter on the graphics chip); the page reloads'
+    : renderer2d ? 'Drawing the plain 2D road. Click for the full WebGL scene; the page reloads'
+      : 'WebGL is not available here, so the plain 2D road is drawn';
+  btn.disabled = !usingGL && !renderer2d;
+  btn.addEventListener('click', () => {
+    try { localStorage.setItem(RENDERER_KEY, usingGL ? '2d' : 'auto'); } catch { /* no storage: nothing to switch */ return; }
+    location.reload();
+  });
+}
 highway.setBackground(landscape);
 const computerKeys = new ComputerKeyboard({
   noteOn: (n, v) => noteOn(n, v, 'keys'),
