@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { instantiateQs, packParams, PARAM_FIELDS, SNAP, SNAP_HEADER } from '../qs-api.js';
-import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, applyPreset, sameAnalysisInputs, resetPreset, roundParam, encodeParams, decodeParams } from '../params.js';
+import { PRESETS, DEFAULTS, FLOATS, CHOICES, LFO_RATIOS, LFO_RATIO_LABELS, applyPreset, sameAnalysisInputs, resetPreset, roundParam, encodeParams, decodeParams, encodeLink, START, START_PRESET, LINK_VERSION } from '../params.js';
 import { parseMidi, base64ToBytes } from '../midi.js';
 import { SongPlayer } from '../player.js';
 import { AnalysisScheduler } from '../analysis.js';
@@ -199,6 +199,17 @@ console.log('\n-- presets and ranges vs plugin/Source');
     check(junk.depth === Math.fround(FLOATS.depth.hi) && junk.potential === CHOICES.potential.length - 1 &&
       LFO_RATIOS.includes(junk.lfoRatio) && junk.mass === Math.fround(DEFAULTS.mass) && !('evil' in junk),
       'hostile link values are clamped, snapped or ignored');
+    // the page opens on START (Barrier box); a link stores only what differs from it
+    const start = resetPreset(START_PRESET);
+    check(PRESETS[START_PRESET].name === 'Barrier box' && PARAM_FIELDS.every((k) => START[k] === start[k]) &&
+      encodeParams(START) === `v=${LINK_VERSION}` && encodeLink(START, { key: 0, oct: 0 }) === `v=${LINK_VERSION}`,
+      'the opening settings (Barrier box, after Reset) encode to no settings at all');
+    const v2 = decodeParams('#v=2&depth=3');
+    check(v2.potential === 3 && v2.depth === Math.fround(3) && v2.mapping === 1 && v2.packetWidth === Math.fround(1.5),
+      'a version 2 link is read against the opening settings');
+    const v1 = decodeParams('#v=1&packetWidth=0.707');
+    const harmonic = resetPreset(0);
+    check(PARAM_FIELDS.every((k) => v1[k] === harmonic[k]), 'a version 1 link still opens as made (against the engine defaults)');
   }
   const hdr = readFileSync(join(root, 'core/include/qs/engine.h'), 'utf8');
   const struct = hdr.slice(hdr.indexOf('struct Params {'), hdr.indexOf('};', hdr.indexOf('struct Params {')));

@@ -150,6 +150,10 @@ export function resetPreset(index) {
   return index >= 0 && index < PRESETS.length ? applyPreset(base, index) : base;
 }
 
+// The page opens on this preset, and Reset returns to it until another preset is
+// picked. Links store only what differs from START, so the opening sound is no fragment.
+export const START_PRESET = 3;  // Barrier box, as the plugin's uiDefaults()
+
 // Returns the full parameter set after applying preset `index` to `current`.
 export function applyPreset(current, index) {
   const pr = PRESETS[index];
@@ -163,11 +167,14 @@ export function applyPreset(current, index) {
 
 // ---------------------------------------------------------------- shareable links
 // Settings travel in the URL fragment as key=value pairs, only for parameters that
-// differ from their defaults, e.g. #v=1&potential=3&depth=2.2&lfoSync=1&lfoRatio=2.
-// The fragment never reaches a server. Decoding is defensive: unknown keys are
+// differ from the page's opening settings (START), e.g. #v=2&depth=3&lfoSync=1&lfoRatio=2.
+// Version 1 links stored differences from the engine defaults (DEFAULTS) and still
+// open as they were made. The fragment never reaches a server. Decoding is defensive: unknown keys are
 // ignored, numbers are clamped to their ranges, choices and ratios are snapped to
 // valid values, so a hand-edited or truncated link still opens.
-export const LINK_VERSION = 1;
+export const LINK_VERSION = 2;
+export const START = resetPreset(START_PRESET);
+const linkBase = (version) => (version === 1 ? resetPreset(-1) : START);
 
 function short(v) { return String(Number.parseFloat(Number(v).toPrecision(7))); }
 
@@ -176,7 +183,7 @@ export function encodeParams(p) {
   q.set('v', String(LINK_VERSION));
   for (const k of Object.keys(DEFAULTS)) {
     const v = p[k];
-    if (v === undefined || roundParam(k, v) === roundParam(k, DEFAULTS[k])) continue;
+    if (v === undefined || roundParam(k, v) === START[k]) continue;
     if (k in RATIOS) q.set(k, LFO_RATIO_LABELS[ratioIndex(v)].replace('x ', ''));
     else q.set(k, short(v));
   }
@@ -194,7 +201,7 @@ function parseRatio(s) {
 export function decodeParams(fragment) {
   const q = new URLSearchParams(String(fragment || '').replace(/^#/, ''));
   if (!q.has('v')) return null;
-  const out = resetPreset(-1);
+  const out = { ...linkBase(Number(q.get('v'))) };
   for (const [k, raw] of q) {
     if (!(k in DEFAULTS)) continue;
     if (k in RATIOS) {

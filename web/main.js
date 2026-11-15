@@ -5,7 +5,7 @@
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
   toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN,
-  TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose,
+  TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, START_PRESET, LINK_VERSION,
 } from './params.js';
 import { packParams } from './qs-api.js';
 import { AnalysisScheduler } from './analysis.js';
@@ -22,7 +22,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- state
 // the engine defaults, rounded to float32 like the plugin's parameter atomics
-let params = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, roundParam(k, v)]));
+let params = { ...START };  // the page opens on the Barrier box (START_PRESET)
 let eRef = 0;
 let wasmBytes = null;
 let ctx = null, node = null, masterGain = null;
@@ -188,19 +188,25 @@ function buildControls() {
 // ---------------------------------------------------------------- shareable link
 // The settings live in the URL fragment (see encodeParams in params.js): kept up to
 // date as you play, so the address bar is always a link to the current sound.
-let lastPreset = 0;  // the preset Reset returns to
+let lastPreset = START_PRESET;  // the preset Reset returns to
 let linkTimer = null;
+// The page's own address with the settings' fragment; no fragment at all for the
+// opening settings (START, no transposition), so Reset leaves a clean address.
+function linkUrl() {
+  const frag = encodeLink(params, transpose);
+  return frag === `v=${LINK_VERSION}` ? location.pathname + location.search : '#' + frag;
+}
 function scheduleLinkUpdate() {
   if (linkTimer !== null) clearTimeout(linkTimer);
   linkTimer = setTimeout(() => {
     linkTimer = null;
-    try { history.replaceState(null, '', '#' + encodeLink(params, transpose)); } catch { /* sandboxed frame: no URL updates */ }
+    try { history.replaceState(null, '', linkUrl()); } catch { /* sandboxed frame: no URL updates */ }
   }, 250);
 }
 
 async function copyLink() {
   const btn = $('share');
-  try { history.replaceState(null, '', '#' + encodeLink(params, transpose)); } catch { /* ignore */ }
+  try { history.replaceState(null, '', linkUrl()); } catch { /* ignore */ }
   const url = location.href;
   let ok = false;
   try { await navigator.clipboard.writeText(url); ok = true; } catch { /* no clipboard permission */ }
