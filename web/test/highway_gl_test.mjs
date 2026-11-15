@@ -5,8 +5,8 @@
 //
 //   node web/test/highway_gl_test.mjs
 import {
-  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, markUv, markWorld, markEnds, MARK_Z1, midiFreq,
-  noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_W, DEF_H,
+  projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, laneFade, midiFreq,
+  noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
   tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, harmonicDrift, trailPhaseStep, trailHeight, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
@@ -19,6 +19,7 @@ import { defaultSettings, clampSettings, loadSettings, saveSettings, SETTINGS_KE
 import { DEFAULTS as PARAM_DEFAULTS } from '../params.js';
 import { PRESENT_MODELS, presentSizeM } from '../present-models.js';
 import { TREE_MODELS, triangleEdges } from '../tree-models.js';
+import { readFileSync } from 'node:fs';
 
 let failures = 0, passes = 0;
 const check = (c, what) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${what}`); if (c) passes++; else failures++; };
@@ -107,17 +108,11 @@ console.log('\n-- note footprints: lanes and timing as the 2D peaks');
     ok &&= sounding === now < 10.5 && near(R[2], now < 10.5 ? 1 : 1 + 1.5 * (now - 10.5)) && near(R[3], 1 + 1.5 * Math.max(now - 10, 0.06));
   }
   check(ok, 'a note grows from its key while it sounds and then recedes up the road at 1.5 depth per second, its length its duration');
-  // the marks texture is in the world: it maps back and forth, fine by the road and near the eye
-  let round = 0;
-  for (const [X, Z] of [[0, 0.3], [-1.2, 1], [3.5, 7], [-14, 25]]) { const uv = markUv(X, Z), w = markWorld(uv[0], uv[1]); round = Math.max(round, Math.abs(w[0] - X), Math.abs(w[1] - Z)); }
-  const texelX = markWorld(0.5 + 1 / DEF_W, 0.5)[0] - markWorld(0.5, 0.5)[0], texelZ = (z) => markWorld(0, markUv(0, z)[1] + 1 / DEF_H)[1] - z;
-  check(round < 1e-9 && near(markUv(0, 1)[0], 0.5) && markUv(15, 1)[0] <= 1 + 1e-9 && markUv(-15, 1)[0] >= -1e-9 && markUv(0, MARK_Z1)[1] <= 1 + 1e-9 && texelX < 0.005 && texelZ(0.22) < 0.003,
-    `the marks texture maps world X and depth both ways: ${(texelX * 1.8 * 1000).toFixed(1)} mm a texel across the road, ${(texelZ(0.22) * 1.8 * 1000).toFixed(1)} mm deep near a low eye, out to ±15 and ${MARK_Z1} units`);
-  // a mark's ends are laid where the lanes were when each was made, then never move
-  const e1 = markEnds(0.2, 0.01, 1, 5, 1, 4, 5), e2 = markEnds(0.2, 0.01, 1, 5, 1, 4, 5.6);
+  // a note's stretch of road: its ends laid where the lanes were when each was made, then never moving
+  const e1 = noteEnds(0.2, 0.01, 1, 5, 1, 4, 5), e2 = noteEnds(0.2, 0.01, 1, 5, 1, 4, 5.6);
   check(near(e1[0], 0.2) && near(e1[1], 0.01) && near(e1[2], 1) && near(e1[5], 2) && near(e2[2] - e1[2], 0.6) && near(e2[0], e1[0]),
-    'a mark made at the standard eye meets its key as it is made (the near edge, the lane\'s place) and recedes with the ground, not sideways');
-  const hi = markEnds(0.2, 0.01, 11, 5, 11, 4, 5);
+    'a note laid at the standard eye meets its key as it is made (the near edge, the lane\'s place) and recedes with the ground, not sideways');
+  const hi = noteEnds(0.2, 0.01, 11, 5, 11, 4, 5);
   check(near(hi[0] / 11, 0.2) && near(hi[1] / 11, 0.01) && near(hi[2], 11), 'made with the eye 20 m up, it is laid where the lanes are then (wider, farther), still meeting its key');
 }
 
@@ -246,16 +241,13 @@ console.log('\n-- the ridge ring as a texture');
   check(near(ridgeRow(1 + ridgeDepth(200), 17, 40, rows, spz), (17 - 39 + rows) % rows), 'beyond the rows filled it holds the oldest (never crosses the seam)');
 }
 
-console.log('\n-- marks in the snow: they stay as long as the deformation texture reaches');
+console.log('\n-- a note is kept while it can still sound or throw its present');
 {
   const me = standIn(TRAVEL * 1.3);
   me.log.on(60, 10, LIVE);
   me.log.off(60, 10.5, LIVE);
   const seen = (now) => NoteHighway.prototype.eachNote.call(me, now, () => true);
-  check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note stays on the road past TRAVEL, up to the marks\' horizon');
-  const R = new Float64Array(4), L2 = keyLayout(36, 96);
-  noteRect(L2, 60, TRAVEL * 1.3, TRAVEL * 1.3 + 0.5, TRAVEL, R);
-  check(markUv(0, 11 + (R[2] - 1))[1] < 0.95, 'and its mark is still inside the marks texture when it goes, even laid from 20 m up (the near edge then 11 out)');
+  check(seen(10.5 + TRAVEL + 0.5) === 1 && seen(10.5 + TRAVEL * 1.3 + 0.01) === 0, 'a released note is kept past TRAVEL, up to the notes\' horizon (its release, where its present appears)');
 }
 
 console.log('\n-- the camera tilt: the near edge stays put');
@@ -413,7 +405,8 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   const d = defaultSettings();
-  check(d.sway === 1 && d.terrain === 1 && d.spectrum === 1 && d.trees && d.gifts && d.snow, 'defaults: everything at 1 and on, the energy levels on the road too');
+  check(d.sway === 1 && d.terrain === 1 && d.trees && d.gifts && d.snow && d.trails, 'defaults: everything at 1 and on');
+  check(d.spectrum === 0 && d.vSurface === 0 && d.phaseTint === 0, 'and plain snow: no paint on the road (the light ribbons carry the energy levels), no V surface, no phase colour');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d) && JSON.stringify(loadSettings(null)) === JSON.stringify(d), 'nothing stored (or no storage): the defaults');
   const c = clampSettings({ sway: 5, terrain: -1, spectrum: '0.5', trees: false, gifts: 'no', snow: false, extra: 1 });
   check(c.sway === 2 && c.terrain === 0 && c.spectrum === 0.5 && c.trees === false && c.gifts === true && c.snow === false && !('extra' in c), 'out of range numbers are clamped, junk falls back to the default, unknown keys go');
@@ -427,10 +420,10 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
 console.log('\n-- scene settings: the Advanced constants');
 {
   const d = defaultSettings();
-  check(d.psiM === 0.5 && d.markMinCm === 8 && d.markMaxCm === 15 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.19 && d.highAboveM === 5 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
-    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, marks 8 to 15 cm, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left');
-  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, rollAmt: 9, swayTau: 0, markMaxCm: 'x' });
-  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 && c.rollAmt === 0.25 && c.swayTau === 0.05 && c.markMaxCm === 15,
+  check(d.psiM === 0.5 && d.ribbonMinCm === 1 && d.ribbonMaxCm === 6 && d.fogM === 40 && d.lowEyeM === 0.4 && d.moonSide === -8 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.19 && d.highAboveM === 5 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, ribbons 1 to 6 cm wide, fog 40 m, the eye 0.4 m low and 5 m over the trees high), travel 9.7 km/h, the moon 8° left');
+  const c = clampSettings({ fogM: 5000, horizon: -1, lowEyeM: 0.01, rollAmt: 9, swayTau: 0, ribbonMaxCm: 'x', markMaxCm: 30 });
+  check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.lowEyeM === 0.2 && c.rollAmt === 0.25 && c.swayTau === 0.05 && c.ribbonMaxCm === 6 && !('markMaxCm' in c),
     'each is clamped to a range that keeps the scene whole; junk falls back to the default');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -485,7 +478,7 @@ console.log('\n-- travel speed: the tempo, and the distance integrated');
   check(log.size === 64 && log.at(t) === d + 1, 'a repeated time keeps its latest distance; the ring holds its capacity');
 }
 
-console.log('\n-- the envelope shapes the marks (core/src/engine.cpp nextEnv: linear segments)');
+console.log('\n-- the envelope (core/src/engine.cpp nextEnv: linear segments)');
 {
   const A = 0.1, D = 0.2, S = 0.5, R = 0.4;
   const L = (tau, held) => envLevel(tau, held, A, D, S, R);
@@ -504,7 +497,7 @@ console.log('\n-- the envelope shapes the marks (core/src/engine.cpp nextEnv: li
   NoteHighway.prototype.setEnvelope.call(me, { attack: 0.01, decay: 0.1, sustain: 0.3, release: 1 });
   const at = (t) => NoteHighway.prototype.envelopeAt.call(me, t);
   check(at(5).attack === ENV_DEFAULT.attack && at(10).attack === 0.5 && at(19.9).attack === 0.5 && at(25).attack === 0.01,
-    'each note takes the envelope in force at its note-on: turning a knob later leaves the marks already made as they were');
+    'each note takes the envelope in force at its note-on: turning a knob later leaves the notes already sounding as they were');
 }
 
 console.log('\n-- Re and Im: trees lean with the probability flow');
@@ -601,9 +594,8 @@ console.log('\n-- the eye moves: the land keeps its heights in true lengths');
   for (let i = 0; i <= 60; ++i) log.record(100 + i / 30, 1.5 * (i / 30));
   const heightAt = (eyeM, X, w) => {
     const me = {
-      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02, moundH: 0.08 },
+      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02 },
       settings: { bandFlat: 0.6, detail: 1 }, distLog: log, roadOk: true, dist: 3, lastNow: 102, background: { ring },
-      scene: { markAt: () => 0 },
     };
     const ctx = NoteHighway.prototype.mirrorAt.call(me, 1.7);
     return NoteHighway.prototype.groundMirror.call(me, X, w, ctx);
@@ -740,8 +732,10 @@ console.log('\n-- moonlight, the throw, the spectrum');
     'a present is thrown faster the faster the packet moves (|<p>|, either way), from Throw speed min to max');
   const store = new Map();
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
-  store.set(SETTINGS_KEY, JSON.stringify({ v: 7, spectrum: 0, sway: 1.2 }));
-  check(loadSettings(storage).spectrum === 1 && loadSettings(storage).sway === 1.2, 'the energy levels on the road are on by default, and the old spectrum\'s saved "off" gives way to that');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 8, spectrum: 1, vSurface: 1, sway: 1.2 }));
+  check(loadSettings(storage).spectrum === 0 && loadSettings(storage).vSurface === 0 && loadSettings(storage).sway === 1.2, 'a browser that saved the paint on and V\'s surface (version 8) gets the new defaults, keeping the rest');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 9, spectrum: 1.5, vSurface: 0.5 }));
+  check(loadSettings(storage).spectrum === 1.5 && loadSettings(storage).vSurface === 0.5, 'and a choice saved since is kept');
 }
 
 console.log('\n-- the energy levels on the lanes');
@@ -784,10 +778,10 @@ console.log('\n-- the 2D road travels as the WebGL scene does');
   let worst = 0;
   for (const dt of [0.1, 0.5, 1.2, 1.9]) {
     const z2d = depthAt(NoteHighway.prototype.distTime.call(me, dt), 0, TRAVEL);
-    const zgl = markEnds(0, 0.01, 1, D, 1, log.at(102 - dt), D)[5] - 1;   // the WebGL mark's far end at the standard eye
+    const zgl = noteEnds(0, 0.01, 1, D, 1, log.at(102 - dt), D)[5] - 1;   // the WebGL note's far end at the standard eye
     worst = Math.max(worst, Math.abs(z2d - zgl));
   }
-  check(worst < 1e-9 && near(depthTime(depthAt(1.3, 0, TRAVEL), TRAVEL), 1.3), `a 2D note's ends are as deep as the WebGL marks' at the same moment, the speed changing on the way (${worst.toExponential(1)})`);
+  check(worst < 1e-9 && near(depthTime(depthAt(1.3, 0, TRAVEL), TRAVEL), 1.3), `a 2D note's ends are as deep as the WebGL scene's at the same moment, the speed changing on the way (${worst.toExponential(1)})`);
   // the ridges by distance: they recede as the ground travels, and keep cruising when idle
   const ring = new RidgeRing(64, 16), slotDist = new Float64Array(64), N = 64, full = new Float32Array(SNAP_FLOATS);
   full[SNAP.n] = N; full[SNAP.xMin] = -1; full[SNAP.xMax] = 1; full[SNAP.vDisplayMax] = 1;
@@ -895,21 +889,23 @@ console.log('\n-- spray paint and light trails');
   Object.assign(hw, {
     glView: { look: new Float64Array([0, 0, 0, 0, 0, 1 / 1.2]), roadX0: -0.5, roadW: 1 },
     dist: 0, layout: L, settings: { ...ds, spectrum: 1 }, synthParams: { mapping: 0, output: 0 },
-    soundNotes: new Float64Array(256), soundCount: 0, partials: new Float64Array(128),
+    soundNotes: new Float64Array(5 * 128), soundCount: 0, partials: new Float64Array(128),
     levelsRef: 0.5, levelsE: new Float64Array([0.5, 1.5, 2.6]), levelsP: new Float64Array([0.6, 0.3, 0.2]), levelsN: 3,
     specIdx: -Infinity, specSpan: new Float64Array(2), specRow: new Uint8Array(SPEC_W), specSeen: -Infinity, specEver: false,
-    partialList: new Float64Array(5 * 256), partialInfo: new Float64Array(128),
-    trailKey: new Float64Array(TRAIL_SLOTS).fill(-1), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS),
+    partialList: new Float64Array(8 * 256), partialInfo: new Float64Array(128),
+    trailNote: new Float64Array(TRAIL_SLOTS).fill(-1), trailId: new Float64Array(TRAIL_SLOTS), trailOn: new Float64Array(TRAIL_SLOTS), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS),
     trailSeen: new Uint8Array(TRAIL_SLOTS), trailSlotOf: new Int32Array(256), trailGens: 0, trailIdx: -Infinity, trailSpan: new Float64Array(2),
-    trailRow: new Float32Array(4 * (TRAIL_SLOTS + 1)), trailLit: -Infinity,
+    trailRow: new Float32Array(4 * (1 + 2 * TRAIL_SLOTS)), trailLit: -Infinity,
     scene: {
       writeSpectrum(row, from, to) { for (let i = Math.max(from, to - SPEC_ROWS + 1); i <= to; ++i) paint.set(((i % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, Uint8Array.from(row)); },
       writeTrails(row, from, to) { for (let i = Math.max(from, to - TRAIL_ROWS + 1); i <= to; ++i) trail.set(((i % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, Float32Array.from(row)); },
     },
   });
   const dt = 1 / 60, step = BASE_SPEED * dt;
-  let env = 1;
-  const frame = () => { hw.dist += step; hw.soundCount = env > 0.01 ? 1 : 0; hw.soundNotes[0] = 60; hw.soundNotes[1] = env; hw.updateSpectrum(0, dt); };
+  let env = 1, vel = 0.8, onset = 0, t = 0;
+  // one note sounding: C4 (a white key), its envelope's level, its velocity, its note-on time
+  const frame = () => { t += dt; hw.dist += step; hw.soundCount = env > 0.01 ? 1 : 0; hw.soundNotes.set([60, env, vel, 0, onset]); hw.updateSpectrum(0, dt); };
+  hw.settings = { ...hw.settings, spectrum: 1 };   // the paint is off by default: on for its test
   for (let i = 0; i < 60; ++i) frame();   // a second of C4 at full level
   const before = Math.floor(hw.dist * ROWS_PER_Z) - 5;   // a row laid while it sounded
   const paintBefore = Uint8Array.from(paint.get(before % SPEC_ROWS)), trailBefore = Float32Array.from(trail.get(before % TRAIL_ROWS));
@@ -919,26 +915,40 @@ console.log('\n-- spray paint and light trails');
   const paintAfter = paint.get(before % SPEC_ROWS), trailAfter = trail.get(before % TRAIL_ROWS);
   check(lit > 100 && paintAfter.every((x, i) => x === paintBefore[i]), 'spray paint: after a note-off, a row laid before it is exactly as bright a second later');
   check(hw.glView.specOn === true, 'and the paint stays on with nothing sounding');
-  check(trailBefore[6] > 0.9 && trailAfter.every((x, i) => x === trailBefore[i]), 'light trails: so is a trail\'s row, brightness and height');
+  check(trailBefore[6] > 0.9 && trailBefore[8] > 0 && trailBefore[9] === 0 && trailAfter.every((x, i) => x === trailBefore[i]), 'light trails: so is a trail\'s row, brightness and height');
   // where the trails were laid: the note's three partials at their pitches (C4, its 3rd and 5.2th
   // multiples), the harmonic ones level, the inharmonic one waving at f d times the speed
   const rows = [...trail.keys()].sort((a, b) => a - b);
-  const slots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (trailBefore[4 * (1 + k) + 2] > 0) slots.push(k);
+  const slots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (trailBefore[4 * (1 + 2 * k) + 2] > 0) slots.push(k);
   check(slots.length === 3, `three partials, three trails (${slots.length})`);
   const xOf = (f) => { const p = 69 + 12 * Math.log2(f / 440), kn = Math.round(p), i = kn - L.lo; return (hw.glView.roadX0 + hw.glView.roadW * (L.left[i] + (p - kn + 0.5) * L.width[i])) * 1.2; };
-  const Xs = slots.map((k) => trailBefore[4 * (1 + k)]).sort((a, b) => a - b), f0 = midiFreq(60);
+  const Xs = slots.map((k) => trailBefore[4 * (1 + 2 * k)]).sort((a, b) => a - b), f0 = midiFreq(60);
   check(near(Xs[0], xOf(f0), 1e-5) && near(Xs[1], xOf(3 * f0), 1e-5) && Xs[2] > Xs[1], 'each trail at its partial\'s exact pitch across the lanes (world X: the near edge\'s, times the eye\'s height)');
-  const heights = (k) => rows.map((r) => trail.get(r)).filter((row) => row[4 * (1 + k) + 2] > 0).map((row) => row[4 * (1 + k) + 1]);
-  const byX = (X) => slots.find((k) => near(trailBefore[4 * (1 + k)], X, 1e-5));
+  const heights = (k) => rows.map((r) => trail.get(r)).filter((row) => row[4 * (1 + 2 * k) + 2] > 0).map((row) => row[4 * (1 + 2 * k) + 1]);
+  const byX = (X) => slots.find((k) => near(trailBefore[4 * (1 + 2 * k)], X, 1e-5));
   const hHarm = heights(byX(Xs[0])), hInh = heights(byX(Xs[2]));
   check(hHarm.every((h) => near(h, 0.4 / 1.8, 1e-6)), 'a harmonic partial: a level trail at the base height');
   check(Math.max(...hInh) - Math.min(...hInh) > 0.2 / 1.8, `an inharmonic one (5.2: drift 0.2) waves (spread ${(1.8 * (Math.max(...hInh) - Math.min(...hInh))).toFixed(2)} m)`);
   // a new note-on: its trails start again from phase 0 under a new tag
-  const tags = new Set(slots.map((k) => trailBefore[4 * (1 + k) + 3]));
-  env = 1; frame();
+  const tags = new Set(slots.map((k) => trailBefore[4 * (1 + 2 * k) + 3]));
+  env = 1; onset = t; frame();
   const fresh = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS);
-  const freshSlots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (fresh[4 * (1 + k) + 2] > 0) freshSlots.push(k);
-  check(freshSlots.length === 3 && freshSlots.every((k) => !tags.has(fresh[4 * (1 + k) + 3]) && near(fresh[4 * (1 + k) + 1], 0.4 / 1.8, 1e-6)), 'a new note-on: new trails (new tags), their phase from 0');
+  const freshSlots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (fresh[4 * (1 + 2 * k) + 2] > 0) freshSlots.push(k);
+  check(freshSlots.length === 3 && freshSlots.every((k) => !tags.has(fresh[4 * (1 + 2 * k) + 3]) && near(fresh[4 * (1 + 2 * k) + 1], 0.4 / 1.8, 1e-6)), 'a new note-on: new trails (new tags), their phase from 0');
+  // the same key struck again while its last note still releases: new ribbons of its own,
+  // from phase 0, each stepped once a frame; the releasing note keeps its own
+  for (let i = 0; i < 40; ++i) frame();
+  const oldPh = [...hw.trailPhase], oldTags = new Set(freshSlots.map((k) => hw.trailGen[k]));
+  hw.soundNotes.set([60, 0.3, 0.8, 0, onset, 60, 1, 0.4, 0, t + dt], 0);
+  hw.dist += step; t += dt; hw.soundCount = 2; hw.updateSpectrum(0, dt);
+  const restruck = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS);
+  const live = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (restruck[4 * (1 + 2 * k) + 2] > 0) live.push(k);
+  const kept = live.filter((k) => oldTags.has(restruck[4 * (1 + 2 * k) + 3])), born = live.filter((k) => !oldTags.has(restruck[4 * (1 + 2 * k) + 3]));
+  const stepOk = kept.every((k) => near(hw.trailPhase[k] - oldPh[k], trailPhaseStep(midiFreq(60), hw.partialList[8 * live.indexOf(k) + 2], hw.settings.trailWave, dt), 1e-9));
+  check(live.length === 6 && kept.length === 3 && born.length === 3 && born.every((k) => hw.trailPhase[k] === 0) && stepOk, 'a key struck again while it releases: three new ribbons from phase 0 beside its last note\'s three, each phase stepped once');
+  const wOf = (ks) => ks.map((k) => restruck[4 * (1 + 2 * k) + 4]);
+  check(Math.min(...wOf(kept)) > Math.max(...wOf(born)), 'and each ribbon as wide as its own note\'s velocity (0.8 against 0.4)');
+  onset = t;
   // silent for longer than the ring: no more writes at all
   env = 0;
   const ringZ = Math.max(TRAIL_ROWS, SPEC_ROWS) / ROWS_PER_Z;   // the longer ring, the paint
@@ -951,6 +961,43 @@ console.log('\n-- spray paint and light trails');
   hw.scene.writeTrails = save; hw.scene.writeSpectrum = saveP;
   hw.settings = { ...hw.settings, trails: false, spectrum: 0 };
   check(hw.updateSpectrum(0, dt) === false && hw.glView.trailsOn === false && hw.glView.specOn === false, 'both off: no work');
+}
+
+console.log('\n-- the notes leave no marks in the snow');
+{
+  const d = decodeScene('sMark=40&sMarkMin=3&sTrails=0&sRibbonMax=12');
+  check(d && d.trails === false && d.ribbonMaxCm === 12 && !('markMaxCm' in d) && !('markMinCm' in d), 'an old link with the marks\' depths still loads: those are dropped, the rest applies');
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 8, markMaxCm: 30, markMinCm: 5, sway: 1.3 }));
+  const l = loadSettings(storage);
+  check(!('markMaxCm' in l) && !('markMinCm' in l) && l.sway === 1.3, 'and so does a browser\'s saved marks\' depth');
+  check(!GL_SWITCHES.includes('deform') && GL_SWITCHES.length <= 15, 'no Note marks switch (an old ?gloff=deform names nothing and is ignored)');
+}
+
+console.log('\n-- a tree is its own size, whatever the camera does');
+{
+  // the pine shader's height: set once from the tree's own level and variation, times the
+  // view's scale (uLook2.y), and never changed after (the lanes' band fades it instead)
+  const src = readFileSync(new URL('../gl-scene.js', import.meta.url), 'utf8');
+  const vs = src.slice(src.indexOf('const PINE_VS'), src.indexOf('const PINE_FS'));
+  const hDef = vs.match(/float H = (.*);/);
+  check(hDef && /\* uLook2\.y$/.test(hDef[1]) && !/uRoad|aTree\.x|uMove/.test(hDef[1]) && !/\bH\s*(\*|\/|\+|-)?=(?!=)/.test(vs.replace(hDef[0], '')),
+    'the pine shader sets H once, from the tree alone, times the view\'s scale: nothing (the lanes, the eye) changes it after');
+  // so its true height, H / uLook2.y, is the same at any eye, in the lanes' band or out of it;
+  // what the band changes is how much of it shows
+  const roadX0 = -0.5, roadW = 1;   // the lanes in the view (they follow the eye to stay on the keys)
+  const shaderH = (lv, w, lo, hi, s) => Math.exp(lo + (hi - lo) * lv * lv * (3 - 2 * lv)) * (0.85 + 0.3 * w) * s;   // as PINE_VS
+  let same = true, fadedIn = false, clearOut = true;
+  for (const [X, Zt] of [[0.05, 0.6], [0.1, 1.2], [3, 2], [-6, 9]]) {
+    const hs = [0.4, 1.8, 20].map((eyeM) => { const s = 1.8 / eyeM; return shaderH(0.6, 0.4, Math.log(2 / 1.8), Math.log(15 / 1.8), s) / s; });
+    same &&= hs.every((h) => near(h, hs[0], 1e-12));
+    const inBand = Math.abs(X) < 0.3;
+    if (inBand) fadedIn ||= laneFade(X, Zt, 1, roadX0, roadW) < 0.05;
+    else clearOut &&= [0.4, 1.8, 20].every((eyeM) => laneFade(X, Zt, 1.8 / eyeM, roadX0, roadW) > 0.99 || Math.abs(X * 1.8 / eyeM) < 0.9);
+  }
+  check(same, 'a tree\'s true height is identical with the eye at 0.4, 1.8 and 20 m, inside the lanes\' band and out');
+  check(fadedIn && clearOut && laneFade(0, 10, 1, roadX0, roadW) > 0.99, 'in the band near the keys it fades out (seen through, not smaller); clear of the band, and far down the road, it shows whole');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILED`} (${passes} passed)`);

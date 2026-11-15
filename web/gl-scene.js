@@ -14,17 +14,18 @@
 //   - The snow surface is one mesh of shared vertices: columns vertical on screen, graded
 //     to be densest at the centre, rows uniform in 1 / Z. Its height is the wavefunction's
 //     history (Landscape's RidgeRing, copied into a texture ring a row per 1 / ROWS_PER_Z
-//     of distance): |psi|^2 its height, phase its colour, V its surface (snow, ice, rock);
-//     plus far mountains, drifts, and the notes' marks, read filtered over each vertex's
-//     patch so the distance does not alias.
-//   - The notes' marks: each frame the notes are drawn as instanced quads into a small
-//     texture over (lane fraction u, Z): the snow they push up and their key's tint. The
-//     notes ride with the ground, so a mark keeps its shape as it recedes.
-//   - Energy levels: a row per 1 / ROWS_PER_Z of distance in a texture ring, 8 texels to a
-//     semitone, lit with the partials of every sounding note as the engine plays its energy
-//     levels (levelPartials); each lane reads its key's pitch and the position across it
-//     through a lookup texture built from keyLayout(), so a partial shows at its exact pitch,
-//     faintly, flowing away from the keys.
+//     of distance): |psi|^2 its height; plain snow (the phase's tint and V's ice and rock
+//     only with their settings on); plus far mountains and drifts, read filtered over each
+//     vertex's patch so the distance does not alias.
+//   - Light ribbons: each partial of every sounding note (its energy levels, as the engine
+//     plays them: levelPartials) deposits, a row per 1 / ROWS_PER_Z of distance in a texture
+//     ring, its world X at its exact pitch across the lanes, its height above the snow (a
+//     wave of its drift against the harmonics), brightness, width and tint; nothing deposited
+//     changes after, and the ribbons are drawn between consecutive deposits, receding with
+//     the ground.
+//   - Energy levels on the road (off by default): the same partials sprayed into the snow of
+//     each lane, a ring of rows 8 texels to a semitone read through a lane lookup texture
+//     built from keyLayout(), static once laid.
 //   - Left behind: pines (ten models at random) planted around the packet's <x> (within its
 //     sigma_x, with twins mirrored across the road) while notes sound, as tall as the sound
 //     is loud, leaning with the probability flow; a background forest no signal plants; and
@@ -44,15 +45,7 @@ export { POINTS };
 
 export const SPEC_RATE = 60;      // spectrum rows per second at 1x (ROWS_PER_Z times BASE_SPEED)
 export const SPEC_ROWS = 1024;    // the energy levels' paint: 25.6 units (46 m) of distance, fading out over its last quarter
-// The notes' marks texture is in the world, around the eye (true lengths): across, X =
-// MARK_A sinh(MARK_B s) for s from -1 to 1 (fine by the road, coarse far out, wide enough for
-// marks made with the crane at its highest); along, depth from MARK_Z0 to MARK_Z1 evenly in
-// log (fine near the eye). markUv and markWorld map between the two.
-export const DEF_W = 768;
-export const DEF_H = 768;
-export const MARK_B = 4.6, MARK_A = 15 / Math.sinh(4.6), MARK_Z0 = 0.08, MARK_Z1 = 40;
 export const LANE_W = 2048;       // lane lookup texels over the keyboard's width
-export const MAX_NOTES = 384;     // note instances per frame
 // The ground's world grid (true lengths: the standard eye, 1.8 m, is 1): columns uniform
 // (xs) out to xb either side, then each wider by xr out to reach; rows from the eye each
 // deeper by zr out to reach, and a few behind it (zback apart, nBack of them).
@@ -95,7 +88,7 @@ const CLIP_NEAR = 0.05, CLIP_FAR = 400;
 export const FLAKES = 2000;
 export const SNOW_TILE = 6;       // true lengths: the snowfall's world field repeats this far upwards (the box round the eye)
 export const SKIP_PINES = 16;
-export const SKIP_GROUND = 1, SKIP_SKY = 2, SKIP_SNOW = 4, SKIP_DEFORM = 8;
+export const SKIP_GROUND = 1, SKIP_SKY = 2, SKIP_SNOW = 4;
 
 // ---------------------------------------------------------------- mappings (pure)
 // Screen position (CSS px) of world point (X, Y, Z) seen from a camera whose vanishing
@@ -251,23 +244,13 @@ export function specAdvance(lastIdx, now, rate, rows, out) {
   return out;
 }
 
-// The marks texture's coordinates [u, v] (0..1) of world X and depth Z (true lengths, eye frame), and back.
-export function markUv(X, Z, out = [0, 0]) {
-  out[0] = 0.5 + (0.5 * Math.asinh(X / MARK_A)) / MARK_B;
-  out[1] = Math.log(Math.max(Z, 1e-4) / MARK_Z0) / Math.log(MARK_Z1 / MARK_Z0);
-  return out;
-}
-export function markWorld(u, v, out = [0, 0]) {
-  out[0] = MARK_A * Math.sinh((u * 2 - 1) * MARK_B);
-  out[1] = MARK_Z0 * Math.exp(v * Math.log(MARK_Z1 / MARK_Z0));
-  return out;
-}
-// Where a note's mark lies in the world (true lengths, eye frame) now: each end laid down at
+// Where a note's stretch of road lies in the world (true lengths, eye frame) now (a present
+// that does not fly in appears on it, where its envelope peaked): each end laid down at
 // the near edge (Zn = the eye's height then, c) when it was made, with the lanes' width and
 // place then (the lane's middle laneX and half width laneW in the view's units, times c),
 // and gone back with the ground since (the distance travelled then, d, to now, D).
 // out: [near X, near half width, near depth, far X, far half width, far depth].
-export function markEnds(laneX, laneW, cNear, dNear, cFar, dFar, D, out = new Float64Array(6)) {
+export function noteEnds(laneX, laneW, cNear, dNear, cFar, dFar, D, out = new Float64Array(6)) {
   out[0] = laneX * cNear; out[1] = laneW * cNear; out[2] = cNear + (D - dNear);
   out[3] = laneX * cFar; out[4] = laneW * cFar; out[5] = cFar + (D - dFar);
   return out;
@@ -326,7 +309,7 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
 // grid at f d Hz: its phase turns at that rate times speed (Trail wave speed, slowing it to
 // be seen), and its height swings between min and max with it. A harmonic partial draws a
 // level trail; the more inharmonic, the faster its wave.
-export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512;   // partials at once; rows (12.8 units of distance)
+export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // partials at once; rows (12.8 units of distance)
 export function harmonicDrift(r) { return Number.isFinite(r) ? r - Math.round(r) : 0; }
 export function trailPhaseStep(f, r, speed, dt) { return 2 * Math.PI * f * harmonicDrift(r) * speed * Math.max(0, dt); }
 export function trailHeight(phase, min, max) { return min + (max - min) * (0.5 + 0.5 * Math.sin(phase)); }
@@ -598,6 +581,14 @@ export function levelOf(rms) {
 export function treeHeight(lvl, variation, lo, hi) {
   return inRange(lvl, lo, hi, true) * (0.85 + 0.3 * variation);
 }
+// How much of a tree shows (PINE_VS vClear): 0 with its foot (true X, true depth Zt) in the
+// lanes' band near the keys as the view stands now (s: the view over true lengths, 1 / the
+// eye's height; roadX0, roadW: the lanes in the view), 1 clear of it. Its size never changes.
+export function laneFade(X, Zt, s, roadX0, roadW) {
+  const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const c = roadX0 + 0.5 * roadW, hw = 0.5 * roadW * 1.15;
+  return 1 - (1 - ss(hw, hw + 0.25, Math.abs(X * s - c))) * (1 - ss(1.5, 2.5, Zt * s));
+}
 
 // Where the signal's trees grow: n world X positions drawn from a Gaussian at the packet's
 // mean position meanK with its spread sigmaK (grid points, sigma clamped to 2..P/4), each
@@ -810,26 +801,16 @@ vec3 fogColour(vec2 s) {
 }
 `;
 
-// the marks texture's mapping (markUv): world X across in sinh, depth along in log
-const MARKMAP = `
-const float MK_A = ${MARK_A.toFixed(6)}, MK_B = ${MARK_B.toFixed(4)}, MK_Z0 = ${MARK_Z0.toFixed(4)}, MK_LZ = ${Math.log(MARK_Z1 / MARK_Z0).toFixed(6)};
-vec2 markUv(float X, float Z) { return vec2(0.5 + 0.5 * asinh(X / MK_A) / MK_B, log(max(Z, 1e-4) / MK_Z0) / MK_LZ); }
-vec2 markWorld(vec2 uv) { return vec2(MK_A * sinh((uv.x * 2.0 - 1.0) * MK_B), MK_Z0 * exp(uv.y * MK_LZ)); }
-// how fast the coordinates run per true length there, across and along
-vec2 markRate(float X, float Z) { return vec2(0.5 / (MK_B * sqrt(MK_A * MK_A + X * X)), 1.0 / (max(Z, 1e-4) * MK_LZ)); }
-`;
-
 // The snow surface's height, shared by the ground and the pines standing on it. World
 // units: the camera is 1 above flat ground (Y = -1) and Z = 1 is the near edge.
-const HEIGHT = MARKMAP + `
-uniform vec4 uRoad;    // world X of lane fraction 0, band width (world), band shown (0 or 1), mound height (world)
+const HEIGHT = `
+uniform vec4 uRoad;    // world X of lane fraction 0, band width (world), band shown (0 or 1), 0
 uniform vec4 uRidgeA;  // ring position of the newest row (texture v times rows), rows filled, world X of grid point 0, grid points per world unit
 uniform vec4 uRidgeB;  // rows per unit Z, |psi|^2 height, V height (world), ring rows
 uniform vec4 uMove;    // how far the ground has travelled away (world Z), 0, 0, 0
 uniform vec4 uLook;    // the scene settings' look: band flattening, V's surface, far mountains, drifts
 uniform vec4 uLook2;   // the scene settings' look: fog density, heights' scale (1 / camera height), terrain distance, the camera's rise (world)
 uniform sampler2D uRidge;
-uniform sampler2D uDeform;
 // The ground mesh is fixed in the eye's horizontal frame, in true lengths: columns at
 // fixed X (uniform across the road, graded geometrically beyond it), rows at fixed depths
 // (graded geometrically away from the eye). Neither the eye's height nor the pitch moves a
@@ -885,12 +866,7 @@ vec4 ridgeAt(float X, float Z, float dx, float dz) {
           * smoothstep(-1.0, 28.0, k) * (1.0 - smoothstep(${(POINTS - 29).toFixed(1)}, ${POINTS.toFixed(1)}, k));   // the grid's ends fade over a fifth of it, not in a seam
   return s * w;
 }
-// the marks texture at a view point (X, Z): its marks are in the world, true lengths
-vec2 deformUv(float X, float Z) { return markUv(X / uLook2.y, Z / uLook2.y); }
-bool inside(vec2 uv) { return uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0; }
-// 1 inside the marks' texture, falling smoothly to 0 over its border texels
-float border(vec2 uv) { return smoothstep(0.0, 0.02, uv.x) * (1.0 - smoothstep(0.98, 1.0, uv.x)) * smoothstep(0.0, 0.02, uv.y); }
-float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def);
+float groundAt(float X, float Z, float dx, float dz, out vec4 psi);
 // The land's own level under the road's band at view depth Z (|psi|^2, averaged across the band).
 float bandLevel(float Z) {
   float c = uRoad.x + 0.5 * uRoad.y, Zt = Z / uLook2.y;
@@ -898,20 +874,20 @@ float bandLevel(float Z) {
 }
 // The snow's height at a ground point (true X, Z) as the mesh reads it there (its patch),
 // in the view's units.
-float groundTrue(float Xt, float Zt, out vec4 psi, out vec4 def) {
+float groundTrue(float Xt, float Zt, out vec4 psi) {
   float s = uLook2.y;
-  return groundAt(Xt * s, Zt * s, footX(Xt, Zt) * s, footZ(Zt) * s, psi, def);
+  return groundAt(Xt * s, Zt * s, footX(Xt, Zt) * s, footZ(Zt) * s, psi);
 }
 // The snow's height under something standing at (X, Z) (view units) as the mesh draws it
 // there: the two mesh rows around it, read as the mesh reads them, interpolated as its
 // triangles are, so a thing resting on the snow moves with the drawn surface.
 float seatAt(float X, float Z) {
   float s = uLook2.y, Xt = X / s, r = gridRow(Z / s), r0 = floor(r);
-  vec4 psi, def;
-  float g0 = groundTrue(Xt, gridZ(r0), psi, def), g1 = groundTrue(Xt, gridZ(r0 + 1.0), psi, def);
+  vec4 psi;
+  float g0 = groundTrue(Xt, gridZ(r0), psi), g1 = groundTrue(Xt, gridZ(r0 + 1.0), psi);
   return mix(g0, g1, r - r0);
 }
-float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def) {
+float groundAt(float X, float Z, float dx, float dz, out vec4 psi) {
   psi = ridgeAt(X, Z, dx, dz);
   // the road's band in fixed world lengths (its width at the standard eye), wherever the eye
   // is (the lanes follow the eye to stay on the keys; the land does not)
@@ -922,7 +898,7 @@ float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def)
   float lvlX = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Z / uLook2.y) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : bandLevel(Z);
   float land = psi.x * uRidgeB.y;   // |psi|^2 alone shapes the land (V is its surface)
   float bandLand = lvlX * uRidgeB.y;
-  // within the band the land smooths towards that level (Band flattening), so the marks show
+  // within the band the land smooths towards that level (Band flattening): the ribbons run over an even road
   float m = uRoad.z * (1.0 - smoothstep(0.6 * hw, hw + 0.5, ax));
   float h = mix(land, bandLand, m * uLook.x) - uLook2.w;   // and less the camera's rise over the land at the keys
   // far mountains, still on the horizon, leaving a pass for the band to vanish into
@@ -943,10 +919,7 @@ float groundAt(float X, float Z, float dx, float dz, out vec4 psi, out vec4 def)
   float dzt = dz / uLook2.y, dxt = dx / uLook2.y;
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, dzt * 0.3)) * 0.03 * sin(Xt * 2.1 + w * ${DRIFT_W[0].toFixed(9)}) * sin(Xt * 0.7 - w * ${DRIFT_W[1].toFixed(9)} + 1.0);
   h += ON_DETAIL * uLook.w * (1.0 - smoothstep(0.15, 0.3, max(dzt * 0.8, dxt * 1.4))) * 0.01 * sin(Xt * 9.0 + w * ${DRIFT_W[2].toFixed(9)} + 1.5 * sin(Xt * 1.7 - w * ${DRIFT_W[3].toFixed(9)}));
-  vec2 uv = deformUv(X, Z);
-  vec2 mr = markRate(X / uLook2.y, Z / uLook2.y), dg = ON_FILTER * vec2(dx, dz) / uLook2.y * mr;
-  def = inside(uv) ? textureGrad(uDeform, uv, vec2(dg.x, 0.0), vec2(0.0, dg.y)) * ON_DEFORM * (1.0 - smoothstep(0.88, 1.0, uv.y)) * border(uv) : vec4(0.0);
-  return (h + max(def.r, def.b * 0.7) * uRoad.w) * ON_DISPLACE * uLook2.y;
+  return h * ON_DISPLACE * uLook2.y;
 }
 `;
 
@@ -1004,22 +977,22 @@ out vec3 vPos;
 out vec3 vLit;         // the snow as the moon lights it
 out vec3 vFogC;
 out float vFog;
-out vec3 vHalo;        // the notes' light spilling on the snow
-out float vFresh;      // snow the notes pushed up
+uniform vec4 uLand;    // the land's colour: the phase's tint (Phase colour on the land, 0: plain snow), 0, 0, 0
 void main() {
   float Xt = gridX(aGrid.x), Zt = gridZ(aGrid.y), sc = uLook2.y;
   float X = Xt * sc, Z = Zt * sc;
-  vec4 psi, def, q, qd;
-  float h = groundTrue(Xt, Zt, psi, def);
+  vec4 psi, q;
+  float h = groundTrue(Xt, Zt, psi);
   // normals over the patch, from the same filtered field
   float ex = footX(Xt, Zt), ez = footZ(Zt);
-  float hx = groundTrue(Xt + ex, Zt, q, qd), hz = groundTrue(Xt, Zt + ez, q, qd);
+  float hx = groundTrue(Xt + ex, Zt, q), hz = groundTrue(Xt, Zt + ez, q);
   vec3 N = normalize(vec3(-(hx - h) / (ex * sc), 1.0, -(hz - h) / (ez * sc)));
-  // V is the surface: snow in the well, dark blue ice then wind-scoured rock up its walls
+  // plain snow by default; V can turn it to dark blue ice then wind-scoured rock up its walls
+  // (V surface), and the phase can tint it (Phase colour on the land): both 0 by default
   float mat = smoothstep(0.15, 0.85, psi.w) * uLook.y;
   vec3 alb = mix(SNOW, vec3(0.17, 0.25, 0.42), smoothstep(0.0, 0.6, mat));
   alb = mix(alb, vec3(0.11, 0.12, 0.15), smoothstep(0.6, 1.0, mat));
-  if (psi.x > 0.01) alb = mix(alb, phaseColour(atan(psi.z, psi.y), psi.x), smoothstep(0.02, 0.3, psi.x) * 0.6 * ON_RIDGE);
+  if (psi.x > 0.01) alb = mix(alb, phaseColour(atan(psi.z, psi.y), psi.x), smoothstep(0.02, 0.3, psi.x) * 0.6 * uLand.x * ON_RIDGE);
   vPos = vec3(X, h - 1.0, Z);
   vLit = moonlit(alb, N, Z) + moonSheen(vPos, N, 18.0, vec3(0.04), 0.9, length(vec2(Xt, Zt)));   // snow: broad, faint, brighter grazing
   // the Debug panel's views of the ground
@@ -1033,42 +1006,30 @@ void main() {
   gl_Position = cp;
   vFogC = fogColour(vec2((cp.x / cp.w + 1.0) * 0.5 * uView.x, (1.0 - cp.y / cp.w) * 0.5 * uView.y));
   vFog = max(fogAt(Z), smoothstep(${(0.6 * GRID.reach).toFixed(1)}, ${GRID.reach.toFixed(1)}, max(abs(Xt), Zt)));   // and into the night before the mesh ends
-  vec2 uv = deformUv(X, Z);
-  vec4 hs = inside(uv) ? textureLod(uDeform, uv, 3.5) * (1.0 - smoothstep(0.88, 1.0, uv.y)) : vec4(0.0);
-  vHalo = mix(HOLLY, GOLD, clamp(hs.a / max(hs.g, 0.05), 0.0, 1.0)) * hs.g * 0.9 * ON_DEFORM;
-  vFresh = smoothstep(0.03, 0.35, def.r + 0.5 * def.b);
 }
 `;
 
-const GROUND_FS = COMMON + MARKMAP + `
+const GROUND_FS = COMMON + `
 in vec3 vPos;
 in vec3 vLit;
 in vec3 vFogC;
 in float vFog;
-in vec3 vHalo;
-in float vFresh;
 uniform vec4 uRoad;
 uniform vec4 uRoad2;   // nearest Z of the keys' band (a little under the keys), 0, 0, 0
 uniform vec4 uSpec;    // ring position of the newest row, ring rows, rows per unit of distance, spectrum brightness (0 off)
 uniform vec4 uMove;
-uniform sampler2D uDeform;
 uniform sampler2D uLaneTex;
 uniform sampler2D uSpecTex;
-uniform vec4 uLook2;   // (.y: the view over true lengths, for the marks' world texture)
 uniform vec4 uWire;    // 1: drawing the mesh's edges (the Wireframe setting), in one colour
 out vec4 o;
-const vec3 HOLLY = vec3(0.95, 0.24, 0.30);
-const vec3 GOLD = vec3(0.98, 0.76, 0.34);
 void main() {
   if (uWire.x > 0.0) { o = vec4(mix(vec3(0.15, 1.0, 0.55), vec3(0.05, 0.3, 0.2), vFog), 1.0); return; }
   float X = vPos.x, Z = vPos.z;
   float u = (X - uRoad.x) / uRoad.y;
   // derivatives first, outside any branch
-  vec2 duv = markUv(X / uLook2.y, Z / uLook2.y);
-  vec2 gx = dFdx(duv), gy = dFdy(duv);
   float rowFw = fwidth(max(0.0, Z - 1.0) * uSpec.z), laneFw = fwidth(u) * ${(SPEC_W * 0.6).toFixed(1)};   // the paint's rows and texels a pixel covers
-  vec3 col = vLit * (1.0 + 0.25 * vFresh);
-  vec3 emis = vHalo;
+  vec3 col = vLit;
+  vec3 emis = vec3(0.0);
   // the spectrum, faintly in the snow of each key's lane, flowing away from the keys
   float band = uRoad.z * smoothstep(-0.004, 0.004, u) * smoothstep(-0.004, 0.004, 1.0 - u) * smoothstep(uRoad2.x, 1.0, Z);
   if (band > 0.0 && uSpec.w * ON_SPECTRUM > 0.0) {   // (off by default: uSpec.w 0 skips it all)
@@ -1090,12 +1051,6 @@ void main() {
       emis += mix(vec3(0.02, 0.10, 0.24), vec3(0.20, 0.48, 0.85), e) * e * 0.34 * fade * band * uSpec.w;
     }
   }
-  // the notes: a glow under the snow they push up
-  if (duv.x > 0.0 && duv.x < 1.0 && duv.y > 0.0 && duv.y < 1.0) {
-    vec4 d = textureGrad(uDeform, duv, gx, gy) * ON_DEFORM * (1.0 - smoothstep(0.88, 1.0, duv.y));
-    vec3 kc = mix(mix(HOLLY, GOLD, d.a), vec3(1.0, 0.94, 0.88), smoothstep(0.8, 1.0, d.g) * 0.45);
-    emis += kc * d.g * 0.5;
-  }
   o = vec4(mix(col, vFogC, vFog) + emis * (1.0 - 0.6 * vFog), 1.0);
 }
 `;
@@ -1115,6 +1070,7 @@ uniform sampler2D uSeat;
 out vec3 vCol;
 out vec3 vFogC;
 out float vFog;
+out float vClear;      // how much of it shows (laneFade): 0 in the lanes' band near the keys
 const vec3 PINE = vec3(0.10, 0.22, 0.15);
 void main() {
   float Z = (aTree.y + uMove.x) * uLook2.y;   // planted in true lengths, seen from the eye
@@ -1122,15 +1078,16 @@ void main() {
   // the frame's edges, the near plane clipping the rest), or gone into the fog
   float lv = clamp(aTree.z - 1.0, 0.0, 1.0); lv = lv * lv * (3.0 - 2.0 * lv);   // treeHeight: smoothstep, then log
   float H = exp(mix(log(uTree.x), log(uTree.y), lv)) * (0.85 + 0.3 * aTree.w) * uLook2.y;
-  // the lanes in front of the keys stay clear at any eye height: a tree whose foot is in the
-  // lanes' band (view X, which grows with the eye) near the keys sinks into the snow
+  // its size is its own, never the camera's. The lanes in front of the keys stay clear at
+  // any eye height by seeing through: a tree whose foot is in the lanes' band near the keys,
+  // as the view stands now, fades out (laneFade), dithered, needles, snow and sheen alike
   {
     float xv = aTree.x * uLook2.y, zv = (aTree.y + uMove.x) * uLook2.y, c = uRoad.x + 0.5 * uRoad.y, hw = 0.5 * uRoad.y * 1.15;
-    H *= 1.0 - (1.0 - smoothstep(hw, hw + 0.25, abs(xv - c))) * (1.0 - smoothstep(1.5, 2.5, zv));
+    vClear = 1.0 - (1.0 - smoothstep(hw, hw + 0.25, abs(xv - c))) * (1.0 - smoothstep(1.5, 2.5, zv));
   }
   // kept out to Tree distance, and drawn only while more than a pixel and a half tall
   // (smaller, they have faded into the fog already: see vFog)
-  if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (aTree.z <= 0.0 || Z + 0.6 * H < 0.02 || trueZ(Z) > uTree.w || H * uCam.x < 1.5 * max(Z, 0.05) || vClear < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float X = aTree.x * uLook2.y;
   int slot = (int(uSeatRow.z) + gl_InstanceID) % ${TREE_POOL};   // its pool slot: what it is keeps with it
   float id = float(slot);
@@ -1139,7 +1096,6 @@ void main() {
   float wide = 1.0 + 0.3 * var * (hash12(vec2(id, 3.7)) - 0.5), shade = hash12(vec2(id, 11.3));
   float taper = 1.0 + 0.3 * var * (hash12(vec2(id, 13.1)) - 0.5) * (aPos.y - 0.5);
   float tip = 0.07 * var * hash12(vec2(id, 17.3)), dir = 6.2831853 * hash12(vec2(id, 19.9));
-  vec4 psi, def;
   // the snow as the mesh draws it there: from this frame's seat pass, or worked out here
   float g = uSeatRow.y > 0.5 ? texelFetch(uSeat, ivec2(slot, int(uSeatRow.x)), 0).r : seatAt(X, Z);
   // leaning like a tree in a wind blowing where the particle flowed, about its foot
@@ -1164,8 +1120,8 @@ void main() {
 }
 `;
 
-// The notes' gifts, on top of the snow each note pushed up: a present for a short note, a
-// candy cane for a long one, at the middle of the note's mark; it travels with the ground.
+// The notes' presents: thrown in, tumbling, resting on the snow wherever they land; each
+// travels with the ground.
 const GIFT_VS = COMMON + FOG + HEIGHT + LIGHT + `
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNrm;
@@ -1310,17 +1266,17 @@ layout(location = 0) in vec3 aP;   // true X, true depth, clip x of its output p
 out vec4 vOut;
 void main() {
   float s = uLook2.y;
-  vec4 psi, def;
+  vec4 psi;
   float h, hx, hz, ex, ez;
   if (uProbe.x > 0.5) {
     float X = aP.x * s, Z = aP.y * s, dz = screenRowDepth(Z), dx = 4.0 * Z / uCam.x;
-    h = groundAt(X, Z, dx, dz, psi, def);
+    h = groundAt(X, Z, dx, dz, psi);
     ex = max(0.0035 * Z + 0.002, dx); ez = max(0.008 * Z + 0.004, dz);
-    hx = groundAt(X + ex, Z, dx, dz, psi, def); hz = groundAt(X, Z + ez, dx, dz, psi, def);
+    hx = groundAt(X + ex, Z, dx, dz, psi); hz = groundAt(X, Z + ez, dx, dz, psi);
   } else {
-    h = groundTrue(aP.x, aP.y, psi, def);
+    h = groundTrue(aP.x, aP.y, psi);
     ex = footX(aP.x, aP.y); ez = footZ(aP.y);
-    hx = groundTrue(aP.x + ex, aP.y, psi, def); hz = groundTrue(aP.x, aP.y + ez, psi, def);
+    hx = groundTrue(aP.x + ex, aP.y, psi); hz = groundTrue(aP.x, aP.y + ez, psi);
     ex *= s; ez *= s;
   }
   vOut = vec4(h / s, normalize(vec3(-(hx - h) / ex, 1.0, -(hz - h) / ez)));
@@ -1366,9 +1322,10 @@ out vec4 o;
 void main() { o = vec4(vSeat, 0.0, 0.0, 1.0); }
 `;
 
-// The light trails: a glowing ribbon per partial, each segment between two deposits (rows of
-// the trail texture: texel 0 the eye's height then, texel 1 + k the partial in slot k: world X,
-// height above the snow, brightness, its trail's tag), facing the camera, a few pixels wide.
+// The light ribbons: one per partial, each segment between two deposits (rows of the trail
+// texture: texel 0 the eye's height then; texels 1 + 2k and 2 + 2k the partial in slot k:
+// world X, height above the snow, brightness, its ribbon's tag; its width (true lengths), its
+// key (1 black), its own hue), facing the camera, as wide as its velocity made it.
 const TRAIL_VS = COMMON + FOG + HEIGHT + LIGHT + `
 layout(location = 0) in vec2 aCorner;   // along (0 the newer deposit, 1 the older), across (-1..1)
 uniform sampler2D uTrails;
@@ -1376,21 +1333,22 @@ uniform vec4 uTrail;   // the newest row's ring position (fractional), rows, row
 out float vAcross;
 out float vGlow;
 out float vFog;
+out vec3 vCol;
 float trailGround(float Xt, float Zt) {
-  // the snow under the lanes: the band's level (the band pass's), the marks, less the camera's rise
+  // the snow under the lanes: the band's level (the band pass's), less the camera's rise
   float lvl = uBandOn.x > 0.5 ? texture(uBand, vec2((gridRow(Zt) + GZ_NBACK + 0.5) / GZ_ROWS, 0.5)).r : 0.0;
-  vec2 uv = markUv(Xt, Zt);
-  vec4 d = inside(uv) ? textureLod(uDeform, uv, 0.0) : vec4(0.0);
-  return (lvl * uRidgeB.y * uLook.x - uLook2.w + max(d.r, d.b * 0.7) * uRoad.w) * ON_DISPLACE;
+  return (lvl * uRidgeB.y * uLook.x - uLook2.w) * ON_DISPLACE;
 }
+vec3 hue(float h) { return clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); }
 void main() {
   int k = gl_InstanceID % ${TRAIL_SLOTS}, j = gl_InstanceID / ${TRAIL_SLOTS};
   int rows = int(uTrail.y), newest = int(floor(uTrail.x));
   int rA = ((newest - j) % rows + rows) % rows, rB = ((newest - j - 1) % rows + rows) % rows;
-  vec4 a = texelFetch(uTrails, ivec2(1 + k, rA), 0), b = texelFetch(uTrails, ivec2(1 + k, rB), 0);
+  vec4 a = texelFetch(uTrails, ivec2(1 + 2 * k, rA), 0), b = texelFetch(uTrails, ivec2(1 + 2 * k, rB), 0);
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  vAcross = 0.0; vGlow = 0.0; vFog = 1.0;
+  vAcross = 0.0; vGlow = 0.0; vFog = 1.0; vCol = vec3(0.0);
   if (a.z <= 0.0 || b.z <= 0.0 || a.w != b.w || ON_TRAILS < 0.5) return;
+  vec4 a2 = texelFetch(uTrails, ivec2(2 + 2 * k, rA), 0), b2 = texelFetch(uTrails, ivec2(2 + 2 * k, rB), 0);
   float cA = texelFetch(uTrails, ivec2(0, rA), 0).x, cB = texelFetch(uTrails, ivec2(0, rB), 0).x;
   float fr = uTrail.x - floor(uTrail.x);
   float zA = cA + (float(j) + fr) / uTrail.z, zB = cB + (float(j) + 1.0 + fr) / uTrail.z;   // true depths now
@@ -1403,13 +1361,19 @@ void main() {
   vec2 sA = pA.xy / pA.w * uView.xy, sB = pB.xy / pB.w * uView.xy;
   vec2 dir = sB - sA;
   dir = length(dir) > 1e-4 ? normalize(dir) : vec2(1.0, 0.0);
-  float z = mix(zA, zB, along), w = clamp(0.035 * uCam.x / max(z * s, 0.05), 1.5, 9.0);   // a few cm wide, in px
+  // its width on screen, from its true width at its true depth; under a pixel it stays a
+  // pixel wide and dims instead, so a far ribbon fades rather than thinning to nothing
+  float z = mix(zA, zB, along), wPx = mix(a2.x, b2.x, along) * uCam.x / max(z, 0.02);
+  float w = max(wPx, 0.75);
   p.xy += vec2(-dir.y, dir.x) * aCorner.y * w / uView.xy * p.w * 2.0;
   gl_Position = p;
   vAcross = aCorner.y;
   float back = float(j) + along;
-  vGlow = mix(a.z, b.z, along) * uTrail.w * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back));
+  vGlow = mix(a.z, b.z, along) * uTrail.w * min(1.0, wPx / 0.75) * (1.0 - smoothstep(0.7 * uTrail.y, uTrail.y, back));
   vFog = fogAt(z * s);
+  // its key's colour (a white key's holly red, a black key's gold) with a little of its own hue
+  vec3 key = mix(vec3(1.0, 0.30, 0.26), vec3(1.0, 0.74, 0.30), step(0.5, a2.y));
+  vCol = mix(key, hue(a2.z), 0.15);
 }
 `;
 const TRAIL_FS = `#version 300 es
@@ -1417,10 +1381,13 @@ precision highp float;
 in float vAcross;
 in float vGlow;
 in float vFog;
+in vec3 vCol;
 out vec4 o;
 void main() {
-  float g = exp(-3.0 * vAcross * vAcross) * vGlow * (1.0 - vFog);
-  o = vec4(vec3(0.45, 0.75, 1.0) * g + vec3(0.6, 0.8, 1.0) * g * g * 0.5, 1.0);
+  float x2 = vAcross * vAcross, g = exp(-3.0 * x2) * vGlow * (1.0 - vFog);
+  // a warm white core, the key's colour in its glow
+  vec3 c = mix(vCol, vec3(1.0, 0.95, 0.86), exp(-14.0 * x2) * 0.7);
+  o = vec4(c * g + c * g * g * 0.3, 1.0);
 }
 `;
 
@@ -1429,9 +1396,13 @@ precision mediump float;
 in vec3 vCol;
 in vec3 vFogC;
 in float vFog;
+in float vClear;
 uniform vec4 uWire;    // 1: drawing the edges (the Wireframe switch)
 out vec4 o;
 void main() {
+  // seen through as much as it is cleared (laneFade): a fixed dither, so no sorting
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  if (vClear < 0.999 && vClear <= dither) discard;
   if (uWire.x > 0.0) { o = vec4(mix(vec3(1.0, 0.75, 0.2), vec3(0.3, 0.22, 0.06), vFog), 1.0); return; }
   o = vec4(mix(vCol, vFogC, vFog), 1.0);
 }
@@ -1610,75 +1581,6 @@ void main() {
 }
 `;
 
-const SPREAD = 1.9;   // a mark reaches this many of its lane's widths beyond it either side (a raised cosine 4.8 lanes across)
-// A note's mark in the snow: its footprint across its lane and along the road from where
-// the note started (far end) to where its release tail ended (near end), its height the
-// note's envelope at each point's time, the envelope frozen at the note-on.
-const NOTE_VS = `#version 300 es
-precision highp float;
-` + MARKMAP + `
-layout(location = 0) in vec2 aCorner;
-layout(location = 1) in vec4 aRect;    // near end's X, half width, depth (the tail's end), far end's depth (the note-on); true lengths
-layout(location = 2) in vec4 aInfo;    // height, tint, gold (0 or 1), seconds per unit Z along the mark
-layout(location = 3) in vec4 aEnv;     // attack, decay, sustain, release
-layout(location = 4) in vec4 aHold;    // seconds held (to the note-off, or so far), far end's X, half width, 0
-flat out vec4 vRect;
-flat out vec4 vHold;
-flat out vec4 vInfo;
-flat out vec4 vEnv;
-flat out float vHeld;
-void main() {
-  // its box in the texture (the map runs one way along each axis), a texel to spare
-  float E = ${(1 + 2 * SPREAD).toFixed(3)};   // the snow it pushes aside reaches beyond its lane
-  float x0 = min(aRect.x - aRect.y * E, aHold.y - aHold.z * E), x1 = max(aRect.x + aRect.y * E, aHold.y + aHold.z * E);
-  vec2 lo = markUv(x0, aRect.z) - 1.0 / ${DEF_W.toFixed(1)}, hi = markUv(x1, aRect.w) + 1.0 / ${DEF_W.toFixed(1)};
-  vec2 uv = mix(lo, hi, aCorner);
-  vRect = aRect;
-  vHold = aHold;
-  vInfo = aInfo;
-  vEnv = aEnv;
-  vHeld = aHold.x;
-  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-}
-`;
-const NOTE_FS = `#version 300 es
-precision highp float;
-` + MARKMAP + `
-flat in vec4 vRect;
-flat in vec4 vHold;
-flat in vec4 vInfo;
-flat in vec4 vEnv;
-flat in float vHeld;
-out vec4 o;
-float attackDecay(float x, float a, float d, float s) {
-  return x <= 0.0 ? 0.0 : x < a ? x / a : x < a + d ? max(s, 1.0 - (1.0 - s) * (x - a) / d) : s;
-}
-// gl-scene.js envLevel()
-float envLevel(float tau, float held, vec4 e) {
-  float a = max(e.x, 1e-4), d = max(e.y, 1e-4), s = clamp(e.z, 0.0, 1.0), r = max(e.w, 1e-4);
-  if (tau <= held) return attackDecay(tau, a, d, s);
-  return max(0.0, attackDecay(held, a, d, s) - (tau - held) / r);
-}
-void main() {
-  // this texel's ground (true lengths, eye frame), and where on the mark it is: along from its
-  // near end to its far one, across from its middle there
-  vec2 w = markWorld(gl_FragCoord.xy / vec2(${DEF_W.toFixed(1)}, ${DEF_H.toFixed(1)}));
-  float Z = w.y;
-  if (Z < vRect.z || Z > vRect.w) { o = vec4(0.0); return; }
-  float s = (Z - vRect.z) / max(vRect.w - vRect.z, 1e-6);
-  float xc = mix(vRect.x, vHold.y, s), hw = mix(vRect.y, vHold.z, s) * ${(1 + 2 * SPREAD).toFixed(3)};
-  float xl = (w.x - xc) / max(hw, 1e-6);
-  if (abs(xl) >= 1.0) { o = vec4(0.0); return; }
-  // a raised cosine across: smooth to zero at its edges, no flat top, no crease; marks that
-  // overlap merge by the max blend
-  float across = 0.5 + 0.5 * cos(3.14159265 * xl);
-  float core = across;
-  float tau = (vRect.w - Z) * vInfo.w;   // seconds after the note-on that this ground was at the keys
-  float level = envLevel(tau, vHeld, vEnv);
-  float h = vInfo.x * across * level;
-  o = vec4(h, vInfo.y * core * min(1.0, 2.0 * level), 0.0, vInfo.z * step(0.001, core));
-}
-`;
 
 // ---------------------------------------------------------------- GL plumbing
 function compile(gl, type, src) {
@@ -1696,7 +1598,7 @@ function compile(gl, type, src) {
 // Debug switches (GLScene options.off, the Debug panel, ?gloff=): parts of the scene left
 // out, read by the shaders as uniforms (setOn), so they change live. (15 at most: the
 // fourth uniform's last place is the debug view.)
-export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'ridge', 'deform', 'light', 'snow', 'stars', 'fog', 'pines'];
+export const SWITCHES = ['filter', 'moon', 'mountains', 'gifts', 'spectrum', 'trails', 'detail', 'displace', 'ridge', 'light', 'snow', 'stars', 'fog', 'pines'];
 // The Debug panel's views of the ground (0: the scene as it is).
 export const DEBUG_VIEWS = ['scene', 'lighting only', 'albedo only', 'normals', 'phase colour only', 'V surface only'];
 function switches(off) {
@@ -1741,13 +1643,12 @@ export class GLScene {
     this.off = off;
     this.view = 0;   // the Debug panel's view of the ground (DEBUG_VIEWS)
     const U_VIEW = this.uView = ['uView', 'uCam', 'uTilt', 'uHor'];
-    const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uDeform', 'uMoon'];
-    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
+    const U_HEIGHT = this.uHeight = ['uBandOn', 'uBand', 'uEyeS', 'uRoad', 'uRidgeA', 'uRidgeB', 'uMove', 'uProbe', 'uLook', 'uLook2', 'uLight', 'uRidge', 'uMoon'];
+    this.ground = program(gl, GROUND_VS, GROUND_FS, [...U_VIEW, ...U_HEIGHT, 'uRoad2', 'uLand', 'uSpec', 'uLaneTex', 'uSpecTex', 'uWire'], off);
     this.pine = program(gl, PINE_VS, PINE_FS, [...U_VIEW, ...U_HEIGHT, 'uTree', 'uWire', 'uSeatRow', 'uSeat'], off);
     this.giftProg = program(gl, GIFT_VS, GIFT_FS, [...U_VIEW, ...U_HEIGHT, 'uGift', 'uModel', 'uWire'], off);
     this.sky = program(gl, TRI_VS, SKY_FS, [...U_VIEW, 'uPix', 'uMoon', 'uLight', 'uMount'], off);
     this.snow = program(gl, SNOW_VS, SNOW_FS, [...U_VIEW, 'uSnow', 'uSnow2']);
-    this.noteProg = program(gl, NOTE_VS, NOTE_FS, []);
 
     // ground mesh: the world grid's (column, row) per vertex, triangles between
     const cols = 2 * GRID.nx + 1, nrows = GRID.nBack + GRID.nz + 1;
@@ -1872,7 +1773,7 @@ export class GLScene {
     }
     this.travelEpoch = 0;
     // the light trails: deposits in a float ring, a ribbon segment between neighbours
-    this.trailTex = texture(gl, TRAIL_SLOTS + 1, TRAIL_ROWS, gl.RGBA32F, { filter: gl.NEAREST, wrapT: gl.REPEAT });
+    this.trailTex = texture(gl, TRAIL_W, TRAIL_ROWS, gl.RGBA32F, { filter: gl.NEAREST, wrapT: gl.REPEAT });
     this.trailEver = false;
     this.trailProg = program(gl, TRAIL_VS, TRAIL_FS, [...U_VIEW, ...U_HEIGHT, 'uTrails', 'uTrail'], off);
     this.trailVao = gl.createVertexArray();
@@ -1903,25 +1804,6 @@ export class GLScene {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
 
-    // note instances: a unit quad, and per note its rectangle and look
-    this.noteData = new Float32Array(MAX_NOTES * 16);
-    this.noteCount = 0;
-    this.noteVao = gl.createVertexArray();
-    gl.bindVertexArray(this.noteVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.noteBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.noteBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, this.noteData.byteLength, gl.DYNAMIC_DRAW);
-    for (const [loc, off] of [[1, 0], [2, 16], [3, 32], [4, 48]]) {
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 64, off);
-      gl.vertexAttribDivisor(loc, 1);
-    }
-    gl.bindVertexArray(null);
-
     // textures
     // the ridge ring, mipmapped where 16-bit float textures can be rendered to (generateMipmap needs it)
     this.ridgeMips = !!gl.getExtension('EXT_color_buffer_float');
@@ -1939,27 +1821,9 @@ export class GLScene {
     this.rowSpan = new Float64Array(2);
     this.rowsFilled = 0;
     this.ridgePos = 0;
-    const levels = Math.floor(Math.log2(Math.max(DEF_W, DEF_H))) + 1;
-    this.defTex = [0].map(() => texture(gl, DEF_W, DEF_H, gl.RGBA8, { levels, minFilter: gl.LINEAR_MIPMAP_LINEAR }));
-    this.defFbo = this.defTex.map((t) => {
-      const f = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-      return f;
-    });
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.defHad = false;  // the texture holds notes from the last frame
     this.laneTex = texture(gl, LANE_W, 1, gl.RGBA8, { filter: gl.NEAREST });
     this.laneBytes = new Uint8Array(LANE_W * 4);
     this.specTex = texture(gl, SPEC_W, SPEC_ROWS, gl.R8, { wrapT: gl.REPEAT });
-    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-    if (aniso) {
-      const most = Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
-      for (const t of this.defTex) {   // not the history: its taps are placed by hand (ridgeAt)
-        gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, most);
-      }
-    }
     this.groundUnits = [[2, this.laneTex, this.ground.u.uLaneTex], [3, this.specTex, this.ground.u.uSpecTex]];
 
     // GPU time per frame, when the timer extension is offered
@@ -2051,12 +1915,12 @@ export class GLScene {
 
   // Spectrum rows from ring index `from` to `to` (inclusive, at most SPEC_ROWS), all
   // holding these 128 levels.
-  // The trail ring's rows from..to, each the row of deposits given ((TRAIL_SLOTS + 1) x 4 floats).
+  // The trail ring's rows from..to, each the row of deposits given (TRAIL_W x 4 floats).
   writeTrails(row, from, to) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.trailTex);
     for (let k = Math.max(from, to - TRAIL_ROWS + 1); k <= to; ++k) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, TRAIL_SLOTS + 1, 1, gl.RGBA, gl.FLOAT, row);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, TRAIL_W, 1, gl.RGBA, gl.FLOAT, row);
     }
     this.trailEver = true;
   }
@@ -2070,8 +1934,6 @@ export class GLScene {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, ((k % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, SPEC_W, 1, gl.RED, gl.UNSIGNED_BYTE, row);
     }
   }
-
-  beginNotes() { this.noteCount = 0; }
 
   // Plants a tree: at world X, at ground depth w (its Z less the ground's travel, uMove),
   // level (0..1: quiet to loud, how tall it is between the quietest and the Tallest trees)
@@ -2093,7 +1955,7 @@ export class GLScene {
 
   // Throws a present of model kind (PRESENT_MODELS): launch L and velocity V ([x, y, ground
   // depth], the ground's frame, true lengths; y above the snow), its largest side size (true
-  // lengths, before Present size), gold (unused now: the key colour tints the marks), at
+  // lengths, before Present size), gold (its note's key black: carried, not drawn), at
   // flight clock t0, touching the snow tc s later with its middle rest of its size above it,
   // seed (0..1) choosing its facing, paper, pattern and ribbon. tc 0 places it at L, resting.
   placeGift(kind, L, V, size, gold, t0, tc, rest, seed) {
@@ -2106,25 +1968,6 @@ export class GLScene {
     k.cpu.set(d, slot * 12);
     k.head = (slot + 1) % GIFTS;
     if (k.count < GIFTS) k.count++;
-  }
-
-  // The height of the notes' marks this frame at world X and depth Z (true lengths, eye frame),
-  // as the marks texture holds it (NOTE_FS), for the presents' contact. moundH: their full height.
-  markAt(X, Z, moundH) {
-    const d = this.noteData, E = 1 + 2 * SPREAD;
-    let best = 0;
-    for (let i = 0; i < this.noteCount; ++i) {
-      const o = 16 * i, zn = d[o + 2], zf = d[o + 3];
-      if (Z < zn || Z > zf) continue;
-      const s = (Z - zn) / Math.max(zf - zn, 1e-6), xc = d[o] + (d[o + 13] - d[o]) * s, hw = (d[o + 1] + (d[o + 14] - d[o + 1]) * s) * E;
-      const xl = (X - xc) / Math.max(hw, 1e-6);
-      if (Math.abs(xl) >= 1) continue;
-      const across = 0.5 + 0.5 * Math.cos(Math.PI * xl);
-      const tau = (zf - Z) * d[o + 7];
-      const h = d[o + 4] * across * envLevel(tau, d[o + 12], d[o + 8], d[o + 9], d[o + 10], d[o + 11]);
-      if (h > best) best = h;
-    }
-    return best * moundH;
   }
 
   // The Debug panel's switches and view for program P (this.off: the parts left out; this.view).
@@ -2191,23 +2034,6 @@ export class GLScene {
     }
   }
 
-  // One note's mark: lane fractions u0..u1, world Z from the near end of its release tail
-  // to its note-on, height and key tint (0..1), gold (black key), seconds per unit Z along
-  // it, its envelope ({ attack, decay, sustain, release }) and the seconds it was held.
-  addNote(e, height, tint, gold, secPerZ, env, held) {
-    if (this.noteCount >= MAX_NOTES) return false;
-    const d = this.noteData, o = 16 * this.noteCount++;
-    d[o] = e[0]; d[o + 1] = e[1]; d[o + 2] = e[2]; d[o + 3] = e[5];
-    d[o + 4] = height; d[o + 5] = tint; d[o + 6] = gold; d[o + 7] = secPerZ;
-    d[o + 8] = env.attack; d[o + 9] = env.decay; d[o + 10] = env.sustain; d[o + 11] = env.release;
-    d[o + 12] = held; d[o + 13] = e[3]; d[o + 14] = e[4]; d[o + 15] = 0;
-    return true;
-  }
-
-
-  // Whether the deformation still changes (notes, or a wake relaxing) at time t (s).
-  deforming() { return this.noteCount > 0 || this.defHad; }
-
   // One frame. v: the view (NoteHighway.glView): backing size, CSS size, vanishing point,
   // horizon, focal length, road and textures' ranges, flags. t: seconds (frame clock), dt
   // the frame's length.
@@ -2216,30 +2042,6 @@ export class GLScene {
     if (gl.isContextLost()) return;
     this.pollTimer();
     const q = this.beginTimer();
-
-    // the notes' marks in the snow, where they are now: each rides away with the ground
-    // at the road's speed, so a mark keeps its shape as it recedes
-    if (this.deforming() && !(this.skip & SKIP_DEFORM)) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.defFbo[0]);
-      gl.viewport(0, 0, DEF_W, DEF_H);
-      gl.disable(gl.DEPTH_TEST);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (this.noteCount > 0) {
-        gl.enable(gl.BLEND);
-        gl.blendEquation(gl.MAX);
-        gl.useProgram(this.noteProg.p);
-        gl.bindVertexArray(this.noteVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.noteBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.noteData, 0, this.noteCount * 16);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.noteCount);
-        gl.blendEquation(gl.FUNC_ADD);
-        gl.disable(gl.BLEND);
-      }
-      gl.bindTexture(gl.TEXTURE_2D, this.defTex[0]);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      this.defHad = this.noteCount > 0;
-    }
 
     // the scene
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -2277,6 +2079,7 @@ export class GLScene {
     gl.useProgram(G.p); this.setOn(G);
     this.setHeight(gu, v, zMin, moonX, moonRx, moonRy);
     gl.uniform4f(gu.uRoad2, v.roadZ0, 0, 0, 0);
+    gl.uniform4f(gu.uLand, v.phaseTint || 0, 0, 0, 0);
     gl.uniform4f(gu.uSpec, v.specPos, SPEC_ROWS, ROWS_PER_Z / v.look[5], v.specOn ? v.specGain : 0);
     for (const [i, tex, loc] of this.groundUnits) {
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -2462,14 +2265,14 @@ export class GLScene {
     return out.subarray(0, n * 4);
   }
 
-  // The uniforms and textures of the snow surface's height (HEIGHT), on units 0 and 1.
+  // The uniforms and textures of the snow surface's height (HEIGHT), on units 0 and 6.
   setHeight(u, v, zMin, moonX, moonRx, moonRy) {
     const gl = this.gl;
     gl.uniform4f(u.uView, v.cw, v.ch, v.vx, v.hy);
     gl.uniform4f(u.uCam, v.f, 1 / zMin, 1 / Z_FAR, ROWS - 1);
     gl.uniform4f(u.uTilt, v.pitch, v.roll, v.yaw, v.look[5]);
     gl.uniform4f(u.uHor, v.hy + v.f * Math.tan(v.pitch) / Math.cos(v.roll), -Math.tan(v.roll), v.vx, 0);
-    gl.uniform4f(u.uRoad, v.roadX0, v.roadW, v.roadOk ? 1 : 0, v.moundH);
+    gl.uniform4f(u.uRoad, v.roadX0, v.roadW, v.roadOk ? 1 : 0, 0);
     gl.uniform4f(u.uRidgeA, this.ridgePos, this.rowsFilled, v.gridX0, v.gridPerX);
     gl.uniform4f(u.uRidgeB, v.snapsPerZ, v.psiH, v.vH, this.ridgeRows);
     gl.uniform4f(u.uMove, this.groundTravel(v), 0, 0, 0);
@@ -2484,9 +2287,6 @@ export class GLScene {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.ridgeTex);
     gl.uniform1i(u.uRidge, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.defTex[0]);
-    gl.uniform1i(u.uDeform, 1);
   }
 
   beginTimer() {

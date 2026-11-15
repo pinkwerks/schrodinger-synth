@@ -171,6 +171,7 @@
 
     // timing
     let cpu = [], frames = 0;
+    window.hwHighway = highway;   // for driving it from a test (setLevels, settings)
     window.hwReset = () => { cpu = []; frames = 0; if (highway.scene) Object.assign(highway.scene.stats, { gpuSamples: 0, gpuSum: 0, gpuMax: 0 }); };
     window.hwStats = () => {
       const s = highway.scene && highway.scene.stats;
