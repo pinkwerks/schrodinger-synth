@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, markUv, markWorld, markEnds, MARK_Z1, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_W, DEF_H,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -389,6 +389,12 @@ console.log('\n-- one signal, one job: gifts and the ground');
   }
   check(worst < 1e-6 && !early, `a thrown present stops where it first touches the snow, to within ${worst.toExponential(1)} (the arc is in the ground's frame, so at any travel speed)`);
   check(near(giftPos([0, 1, 0], [0, 0, 0], 1)[1], 1 - GIFT_G / 2), 'it falls under GIFT_G');
+  let outside = true;
+  for (const eye of [0.22, 1, 11.1]) for (const side of [-1, 1]) for (const halfW of [0.6, 1, 1.4]) {
+    const L = presentLaunch(side, eye, halfW);
+    outside &&= Math.abs(L[0]) / L[2] > halfW * 1.2 && Math.sign(L[0]) === side && near(L[1], Math.max(0.05, eye - 0.1)) && L[2] > 0;
+  }
+  check(outside, 'a present leaves from the eye at any crane height, on its note\'s side, just outside the frame');
   let mono = true;
   for (let k = 1; k <= 87; ++k) mono &&= presentLaunchX(k / 87, 2) > presentLaunchX((k - 1) / 87, 2);
   check(mono && presentLaunchX(0, 2) < -2 && presentLaunchX(1, 2) > 2 && presentLaunchX(0.5, 2) === 0,

@@ -49,7 +49,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, DRIFT_W, markEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, tiltPoint, DRIFT_W, markEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D } from './scene-settings.js';
@@ -319,6 +319,7 @@ const EYE_M = 1.8;
 const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
 const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
 const HORIZON_LOW = 0.15;   // ... and this much above the piano's top
+const LAUNCH_PX = 60;       // a present starts this far past the frame's edge (CSS px), the size of a big one up close
 const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
 const MAX_PITCH = 0.65;    // radians: the most the view tilts, pointer, handheld and all (the
 const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
@@ -1062,9 +1063,20 @@ export class NoteHighway {
     const ring = this.background && this.background.ring, p = ring && ring.packetOk ? ring.meanP : 0;
     const heading = presentHeading(u, h(3)), sp = throwSpeed(p, this.pRef, h(5), set.throwMinMs / EYE_M, Math.max(set.throwMinMs, set.throwMaxMs) / EYE_M);
     const apex = (0.5 + 1.5 * h(4)) / EYE_M;
-    // from the snow at the near edge under its note's lane (the keys' top edge on screen), so it
-    // rises from behind the piano into the scene (and scales in over its first moments)
-    const at = presentLaunch((v.roadX0 + v.roadW * u) * ce, ce), L = [at[0], at[1], at[2] - travel0];
+    // from the eye (the back of the sleigh), on its note's side, just outside the frame there,
+    // so it flies into view (the shader grows it in over its first moments, a safety net)
+    const side = u < 0.5 ? -1 : u > 0.5 ? 1 : h(7) < 0.5 ? -1 : 1, halfW = Math.max(v.vx, v.cw - v.vx) / v.f;
+    const at = presentLaunch(side, ce, halfW);
+    // then out along its side until the camera as it is now (its tilt, roll and yaw) puts it
+    // past the frame's edge: it is never first seen inside the frame
+    const s = v.look[5], inFrame = (x) => {
+      const p = tiltPoint([x * s, at[1] * s - 1, at[2] * s], v.pitch, v.roll, v.yaw);
+      if (p[2] <= 0.05) return false;
+      const sx = v.vx + (v.f * p[0]) / p[2], sy = v.hy - (v.f * p[1]) / p[2];
+      return sx > -LAUNCH_PX && sx < v.cw + LAUNCH_PX && sy > -LAUNCH_PX && sy < v.ch + LAUNCH_PX;
+    };
+    for (let i = 0; i < 40 && inFrame(at[0]); ++i) at[0] *= 1.15;
+    const L = [at[0], at[1], at[2] - travel0];
     const V = [sp * Math.sin(heading), Math.sqrt(2 * GIFT_G * apex), sp * Math.cos(heading)];
     // its lowest reach as it tumbles: its model's reach from its middle, of the smallest size
     // the shader draws it at (so it may settle a touch into the snow rather than float)

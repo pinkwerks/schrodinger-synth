@@ -666,9 +666,16 @@ export function giftPos(L, V, t, out = [0, 0, 0]) {
 // Where a present leaves from, in the eye's frame (true lengths: x, height above the snow,
 // depth): the eye (eye above the snow) a little below and to its note's side (u across the
 // keyboard), just in front so it is in view at once: we ride the sleigh and toss it off.
-// Where a present leaves from (true lengths: X, height above the snow, depth): the snow at
-// the near edge (the eye's height out, ahead) under its note's lane (laneX there), just above it.
-export function presentLaunch(laneX, eye) { return [laneX, 0.03, eye]; }
+// Where a present leaves from (true lengths: X, height above the snow, depth): the eye, as
+// if tossed off the back of the sleigh, wherever the crane has it (eye: its height above the
+// snow), on its note's side (side -1 left, 1 right) just past the frame's edge there (halfW:
+// the view's half width over depth, X / Z at the screen's edge), a little ahead and below.
+// Going on into the scene, it flies into view from that edge.
+export const LAUNCH_MARGIN = 1.3;
+export function presentLaunch(side, eye, halfW) {
+  const z = Math.max(0.3, 0.15 * eye);
+  return [side * (z * halfW * LAUNCH_MARGIN + 0.05), Math.max(0.05, eye - 0.1), z];
+}
 export function presentLaunchX(u, halfWidth) { return (2 * Math.min(1, Math.max(0, u)) - 1) * 1.1 * halfWidth; }
 // How fast a present is thrown (true lengths per second): the packet's momentum |<p>| at
 // that moment over a typical one, pRef, from min (a still packet: dropped close by) to max (a
