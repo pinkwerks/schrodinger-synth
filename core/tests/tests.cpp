@@ -478,6 +478,111 @@ static void testVoice() {
     CHECK(gAllocs.load() == 0, "voice allocated on the audio path");
 }
 
+// Live changes on a held note: Field reaches the engine at once, the packet knobs
+// push, kick and stretch the running state, LFOs can move any parameter, and none of
+// it allocates.
+static void testLiveModulation() {
+    std::printf("live modulation: field on a held note, packet knobs, any LFO target\n");
+    auto meanX = [](qs::Engine& e) {
+        const qs::cplx* q = e.psi(); const double* x = e.x(); double m = 0, w = 0;
+        for (int j = 0; j < e.gridSize(); ++j) { m += std::norm(q[j]) * x[j]; w += std::norm(q[j]); }
+        return m / w;
+    };
+    std::vector<float> l(256), r(256);
+    {   // field turned on while a double-well note holds: tunnelling stops from then on
+        auto p = paramsFor(ref::kCases[2]);
+        p.packetPos = -2.0;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(qs::Engine::analyse(p).eRef);
+        e.noteOn(110.0, 1.0f);
+        e.process(l.data(), r.data(), 256);
+        p.field = 0.3;
+        e.setParams(p);
+        double minLeft = 1.0;
+        for (int s = 0; s < 40000; ++s) {
+            e.stepOnce();
+            if (s % 500 == 0) {
+                const qs::cplx* q = e.psi(); const double* x = e.x(); double left = 0, all = 0;
+                for (int j = 0; j < e.gridSize(); ++j) { all += std::norm(q[j]); if (x[j] < 0) left += std::norm(q[j]); }
+                minLeft = std::min(minLeft, left / all);
+            }
+        }
+        std::printf("  field 0.3 set on a held note: lowest left-well probability %.2f (tunnels to ~0.01 without)\n", minLeft);
+        CHECK(minLeft > 0.8, "a field set on a held note did not reach the engine");
+    }
+    {   // momentum kick and push on a held harmonic note
+        auto p = paramsFor(ref::kCases[0]);
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        e.noteOn(110.0, 1.0f);
+        const double e0 = e.energy();  // packet at rest at its turning point
+        p.momentum = 2.0;               // applied at the first control tick: + k^2 / 2m = 2
+        e.setParams(p);
+        e.process(l.data(), r.data(), 64);
+        const double e1 = e.energy();
+        const double x1 = meanX(e);
+        p.packetPos = p.packetPos - 2.0;
+        e.setParams(p);
+        e.process(l.data(), r.data(), 33);
+        const double x2 = meanX(e);
+        std::printf("  kick +2: <H> %.3f -> %.3f;  push -2: <x> moves by %.3f\n", e0, e1, x2 - x1);
+        CHECK(std::abs(e1 - (e0 + 2.0)) < 0.3, "momentum kick of 2 did not add about 2 to the energy");
+        CHECK(x2 - x1 < -1.0, "packet push did not move the state");
+    }
+    {   // an LFO on Probe pos moves the read point
+        auto p = paramsFor(ref::kCases[0]);
+        p.lfoTarget = qs::LfoTarget::ProbePos;
+        p.lfoAmount = 1.0;
+        p.lfoRate = 5.0;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        e.setParams(p);
+        e.setReferenceEnergy(ref::kCases[0].eRef);
+        e.noteOn(110.0, 1.0f);
+        auto* snap = new qs::Snapshot;
+        double lo = 1e9, hi = -1e9;
+        for (int b = 0; b < 100; ++b) {
+            e.process(l.data(), r.data(), 256);
+            e.snapshot(*snap);
+            lo = std::min(lo, snap->probeX);
+            hi = std::max(hi, snap->probeX);
+        }
+        std::printf("  LFO on Probe pos: read point swept %.2f .. %.2f\n", lo, hi);
+        CHECK(hi - lo > 6.0, "LFO did not move the probe");
+        delete snap;
+    }
+    {   // no allocation with every target and moving packet knobs
+        auto p = paramsFor(ref::kCases[3]);
+        p.lfoAmount = 0.5;
+        p.lfo2Amount = 0.5;
+        qs::Engine e;
+        e.prepare(48000.0, 256);
+        gAllocs = 0;
+        gArmed = true;
+        for (int t = 0; t < qs::kLfoTargetCount; ++t) {
+            p.lfoTarget = static_cast<qs::LfoTarget>(t);
+            p.lfo2Target = static_cast<qs::LfoTarget>((t + 7) % qs::kLfoTargetCount);
+            e.setParams(p);
+            e.setReferenceEnergy(0.21);
+            e.noteOn(220.0, 1.0f);
+            for (int b = 0; b < 20; ++b) {
+                p.momentum += 0.01;
+                e.setParams(p);
+                e.process(l.data(), r.data(), 256);
+            }
+        }
+        gArmed = false;
+        bool finite = true;
+        for (float v : l) finite = finite && std::isfinite(v);
+        std::printf("  every LFO target, moving packet knobs: %ld allocations, output finite: %s\n", gAllocs.load(), finite ? "yes" : "NO");
+        CHECK(gAllocs.load() == 0 && finite, "allocation or non-finite output under modulation");
+    }
+}
+
 static void testCost() {
     std::printf("cost: fraction of one core for 1 s of audio\n");
     for (const auto& c : ref::kCases) {
@@ -513,6 +618,7 @@ int main() {
     testBoxWidth();
     testExtraPhysics();
     testVoice();
+    testLiveModulation();
     testCost();
     std::printf(gFailures ? "\n%d FAILURE(S)\n" : "\nall tests passed\n", gFailures);
     return gFailures ? 1 : 0;

@@ -195,6 +195,16 @@ struct Engine::Impl {
 
     // modulation
     real lfoPhase = 0.0, lfoPhase2 = 0.0;
+    // Modulation from both LFOs, recomputed each control tick (see LfoTarget).
+    struct Mod {
+        real depthF = 1, widthF = 1, shift = 0, tilt = 0, massF = 1, box = 0, anh = 0, field = 0, leak = 0,
+             lean = 0, probe = 0, scanF = 1, pos = 0, mom = 0, pwidthF = 1, gainF = 1;
+    } mod;
+    bool anyLfo = false;
+    // Packet knobs act on the running state: the values already applied to it, so a
+    // change (knob or LFO) becomes a push, a kick or a stretch of that size.
+    real posApplied = 0, momApplied = 0, widthApplied = 1;
+    real probeEff = 0, scanSpeedEff = 4, gainEff = 0.5, leakEff = 0;
     int controlCounter = 0;
     int controlInterval = kControlInterval;
 
@@ -237,37 +247,135 @@ struct Engine::Impl {
 
     real lfoHz(bool sync, real ratio, real rate) const { return sync ? ratio * freq : rate; }
 
-    void rebuildPotential() {
-        // static part follows live depth/width/mass; both LFOs on top
-        real depthF = 1.0, widthF = 1.0, shift = 0.0, tilt = 0.0;
+    void computeMod() {
+        mod = Mod{};
+        anyLfo = false;
         auto apply = [&](LfoTarget target, real amount, real phase) {
+            if (amount <= 0.0) return;
+            anyLfo = true;
             const real a = std::clamp(amount, 0.0, 1.0) * std::sin(phase);
             switch (target) {
-                case LfoTarget::Depth: depthF += a; break;
-                case LfoTarget::Width: widthF += 0.5 * a; break;
-                case LfoTarget::Shift: shift += 2.0 * a; break;
-                case LfoTarget::Tilt: tilt += a; break;
+                case LfoTarget::Depth: mod.depthF += a; break;
+                case LfoTarget::Width: mod.widthF += 0.5 * a; break;
+                case LfoTarget::Shift: mod.shift += 2.0 * a; break;
+                case LfoTarget::Tilt: mod.tilt += a; break;
+                case LfoTarget::Mass: mod.massF += 0.8 * a; break;
+                case LfoTarget::BoxWidth: mod.box += 12.0 * a; break;
+                case LfoTarget::Anharmonic: mod.anh += 0.05 * a; break;
+                case LfoTarget::Field: mod.field += a; break;
+                case LfoTarget::Leak: mod.leak += 0.5 * a; break;
+                case LfoTarget::Lean: mod.lean += a; break;
+                case LfoTarget::ProbePos: mod.probe += 6.0 * a; break;
+                case LfoTarget::ScanSpeed: mod.scanF += 0.9 * a; break;
+                case LfoTarget::PacketPos: mod.pos += 4.0 * a; break;
+                case LfoTarget::Momentum: mod.mom += 3.0 * a; break;
+                case LfoTarget::PacketWidth: mod.pwidthF += 0.5 * a; break;
+                case LfoTarget::Gain: mod.gainF += a; break;
             }
         };
         apply(p.lfoTarget, p.lfoAmount, lfoPhase);
         apply(p.lfo2Target, p.lfo2Amount, lfoPhase2);
-        depthF = std::max(depthF, 0.02);
-        widthF = std::max(widthF, 0.1);
-        const real depth = p.depth * depthF, width = p.width * widthF;
-        const real curvature = depthF / (widthF * widthF);  // Harmonic: depth scales, width stretches
-        const real slope = tilt * std::max(eMean, 1e-3) / std::max(0.5 * (xMax - xMin), 1e-6);
-        Params g = noteP;  // potential type and grid fixed at noteOn
-        g.mass = p.mass;
-        g.boxWidth = p.boxWidth;  // the box walls move live on the existing grid
-        g.lean = p.lean;
+        mod.depthF = std::max(mod.depthF, 0.02);
+        mod.widthF = std::max(mod.widthF, 0.1);
+        mod.massF = std::max(mod.massF, 0.1);
+        mod.scanF = std::max(mod.scanF, 0.05);
+        mod.pwidthF = std::max(mod.pwidthF, 0.2);
+        mod.gainF = std::max(mod.gainF, 0.0);
+        probeEff = p.probePos + mod.probe;
+        scanSpeedEff = std::max(p.scanSpeed * mod.scanF, 1e-4);
+        gainEff = p.gain * mod.gainF;
+        leakEff = std::clamp(p.leak + mod.leak, 0.0, 1.0);
+    }
+
+    // Every live parameter (knob value plus LFO) on top of the grid and potential type
+    // fixed at noteOn.
+    Params livePotential() const {
+        Params g = noteP;
+        g.mass = p.mass * mod.massF;
+        g.boxWidth = std::clamp(p.boxWidth + mod.box, 6.0, 30.0);
+        g.anharmonic = std::max(0.0, p.anharmonic + mod.anh);
+        g.field = p.field + mod.field;
+        g.lean = std::clamp(p.lean + mod.lean, -1.0, 1.0);
+        return g;
+    }
+
+    void rebuildPotential() {
+        const Params g = livePotential();
+        const real depth = p.depth * mod.depthF, width = p.width * mod.widthF;
+        const real curvature = mod.depthF / (mod.widthF * mod.widthF);  // Harmonic: depth scales, width stretches
+        const real slope = mod.tilt * std::max(eMean, 1e-3) / std::max(0.5 * (xMax - xMin), 1e-6);
         for (int j = 0; j < n; ++j) {
-            v[j] = potentialAt(g, x[j] - shift, depth, width, curvature) + slope * x[j];
-            absorb[j] = absorberAt(p.leak, x[j], xMin, xMax);
+            v[j] = potentialAt(g, x[j] - mod.shift, depth, width, curvature) + slope * x[j];
+            absorb[j] = absorberAt(leakEff, x[j], xMin, xMax);
         }
-        invMdx2 = 1.0 / (p.mass * dx * dx);
+        invMdx2 = 1.0 / (g.mass * dx * dx);
         offE = -0.5 * invMdx2;
         coefDt = -1.0;  // force coefficient rebuild
         potentialDirty = false;
+    }
+
+    // ---------------------------------------------------------------- packet knobs, live
+    // Cubic (Catmull-Rom) read of the state at fractional grid index u; 0 off the grid.
+    void sampleAt(real u, real& r, real& i) const {
+        const int j = static_cast<int>(std::floor(u));
+        const real f = u - j;
+        auto at = [&](int k, const real* a) { return (k < 0 || k >= n) ? 0.0 : a[k]; };
+        auto cr = [&](const real* a) {
+            const real p0 = at(j - 1, a), p1 = at(j, a), p2 = at(j + 1, a), p3 = at(j + 2, a);
+            return p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+        };
+        r = cr(QR);
+        i = cr(QI);
+    }
+
+    // Push by dxShift, stretch by `stretch` about the mean position, kick by dk; then
+    // re-centre the gauge on the new mean energy so the solver stays accurate.
+    void applyPacketChange(real dxShift, real stretch, real dk) {
+        if (dxShift != 0.0 || stretch != 1.0) {
+            real m = 0.0, w = 0.0;
+            for (int j = 0; j < n; ++j) { const real pr = QR[j] * QR[j] + QI[j] * QI[j]; m += pr * x[j]; w += pr; }
+            const real c = w > 0 ? m / w : 0.0;
+            const real amp = 1.0 / std::sqrt(stretch);
+            for (int j = 0; j < n; ++j) {  // read the old state into the scratch rows
+                const real src = c + (x[j] - dxShift - c) / stretch;
+                sampleAt((src - xMin) / dx, ypr[j], ypi[j]);
+            }
+            for (int j = 0; j < n; ++j) { QR[j] = ypr[j] * amp; QI[j] = ypi[j] * amp; }
+        }
+        if (dk != 0.0) {
+            for (int j = 0; j < n; ++j) {
+                const real c = std::cos(dk * x[j]), s = std::sin(dk * x[j]);
+                const real r = QR[j] * c - QI[j] * s;
+                QI[j] = QR[j] * s + QI[j] * c;
+                QR[j] = r;
+            }
+        }
+        renormalise();
+        // physical psi = q exp(-i eShift t); move eShift to the new mean, keeping psi
+        real mean = 0.0, spread = 0.0;
+        moments(mean, spread);
+        const real c = std::cos(mean * t), s = std::sin(mean * t);  // q' = q exp(+i mean_s t)
+        for (int j = 0; j < n; ++j) {
+            const real r = QR[j] * c - QI[j] * s;
+            QI[j] = QR[j] * s + QI[j] * c;
+            QR[j] = r;
+        }
+        eShift += mean;
+        eSpread = spread;
+        updatePitch();
+        coefDt = -1.0;
+    }
+
+    void applyPacketKnobs() {
+        const real pos = p.packetPos + mod.pos;
+        const real mom = p.momentum + mod.mom;
+        const real width = std::max(p.packetWidth * mod.pwidthF, 0.05);
+        const real dPos = pos - posApplied, dMom = mom - momApplied, ratio = width / widthApplied;
+        if (std::abs(dPos) < 1e-6 && std::abs(dMom) < 1e-6 && std::abs(ratio - 1.0) < 1e-6) return;
+        applyPacketChange(dPos, ratio, dMom);
+        posApplied = pos;
+        momApplied = mom;
+        widthApplied = width;
     }
 
     void rebuildCoefficients() {
@@ -340,7 +448,7 @@ struct Engine::Impl {
         if (p.mapping == Mapping::Probe) {
             tau = 2.0 * kPi * freq / (eRefUsed * sr);
         } else {
-            tau = std::max(p.scanSpeed, 1e-4) * kScanHop / sr;
+            tau = scanSpeedEff * kScanHop / sr;
         }
         const int want = static_cast<int>(std::ceil(3.0 * eSpread * tau / kTheta));
         substeps = std::clamp(want, 1, kMaxSubsteps);
@@ -463,7 +571,11 @@ struct Engine::Impl {
 
     void controlTick() {
         const bool l1 = p.lfoAmount > 0.0, l2 = p.lfo2Amount > 0.0;
+        const real scanBefore = scanSpeedEff;
+        computeMod();
         if (l1 || l2) potentialDirty = true;
+        applyPacketKnobs();
+        if (p.mapping == Mapping::Scan && scanSpeedEff != scanBefore) updatePitch();
         real fastest = 0.0;
         if (l1) fastest = std::max(fastest, lfoHz(p.lfoSync, p.lfoRatio, p.lfoRate));
         if (l2) fastest = std::max(fastest, lfoHz(p.lfo2Sync, p.lfo2Ratio, p.lfo2Rate));
@@ -489,9 +601,14 @@ struct Engine::Impl {
             return;
         }
         const bool probe = p.mapping == Mapping::Probe;
-        const real pos = (p.probePos - xMin) / dx;
-        const int i0 = std::clamp(static_cast<int>(std::floor(pos)), 0, n - 2);
-        const real f = std::clamp(pos - i0, 0.0, 1.0);
+        int i0 = 0;
+        real f = 0.0;
+        auto probeIndex = [&]() {  // the read point can move per control tick (LFO)
+            const real pos = (probeEff - xMin) / dx;
+            i0 = std::clamp(static_cast<int>(std::floor(pos)), 0, n - 2);
+            f = std::clamp(pos - i0, 0.0, 1.0);
+        };
+        probeIndex();
 
         // exp(-i eShift t), advanced by exp(-i eShift tau) per probe sample
         real rotC = std::cos(eShift * t), rotS = -std::sin(eShift * t);
@@ -502,6 +619,7 @@ struct Engine::Impl {
                 controlTick();
                 advanceLfo(controlInterval);
                 controlCounter = controlInterval;
+                probeIndex();
             }
             --controlCounter;
 
@@ -563,7 +681,7 @@ struct Engine::Impl {
             // DC block, envelope, gain, soft clip
             dcyL = outL - dcxL + dcR * dcyL; dcxL = outL;
             dcyR = outR - dcxR + dcR * dcyR; dcxR = outR;
-            const real e = nextEnv() * velGain * p.gain;
+            const real e = nextEnv() * velGain * gainEff;
             left[k] = static_cast<float>(std::tanh(dcyL * e));
             right[k] = static_cast<float>(std::tanh(dcyR * e));
             if (stage == Stage::Idle) {
@@ -572,7 +690,7 @@ struct Engine::Impl {
                 break;
             }
         }
-        if (p.leak <= 0.0) renormalise();  // with a leak the norm is meant to fall
+        if (leakEff <= 0.0 && p.leak <= 0.0) renormalise();  // with a leak the norm is meant to fall
     }
 };
 
@@ -622,6 +740,10 @@ void Engine::noteOn(real freqHz, float velocity) {
     m.eShift = 0.0;
     m.lfoPhase = 0.0;
     m.lfoPhase2 = 0.0;
+    m.computeMod();  // phases at 0: no LFO offset yet, but probe, scan speed and gain set
+    m.posApplied = m.noteP.packetPos;
+    m.momApplied = m.noteP.momentum;
+    m.widthApplied = std::max(m.noteP.packetWidth, 0.05);
     std::copy(m.v0.begin(), m.v0.end(), m.v.begin());
     m.initPacket();
     real mean = 0.0, spread = 0.0;
@@ -677,7 +799,7 @@ void Engine::snapshot(Snapshot& out) const {
     out.time = m.t;
     out.norm = m.normNow();
     out.energy = energy();
-    out.probeX = m.p.probePos;
+    out.probeX = m.probeEff;
     out.scanLo = m.xMin + m.scanLo * m.dx;
     out.scanHi = m.xMin + m.scanHi * m.dx;
     out.substeps = m.substeps;

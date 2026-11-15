@@ -58,7 +58,10 @@ inline const juce::StringArray& outputChoices() {
     return c;
 }
 inline const juce::StringArray& lfoTargetChoices() {
-    static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt"};
+    // Order matches qs::LfoTarget (core/include/qs/engine.h).
+    static const juce::StringArray c{"Depth", "Width", "Shift", "Tilt", "Mass", "Box width", "Anharmonic", "Field",
+                                     "Leak", "Lean", "Probe pos", "Scan speed", "Packet pos", "Momentum",
+                                     "Packet width", "Gain"};
     return c;
 }
 

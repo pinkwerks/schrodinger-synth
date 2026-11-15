@@ -48,14 +48,27 @@ enum class Output : int {
     Mono = 2,  // L = R = Re psi
 };
 
-// Two LFOs move the potential while a note sounds. Their effects add: depth and
-// width factors sum (1 + a1 s1 + a2 s2), shifts and tilts sum.
+// Two LFOs can move any continuous parameter while a note sounds; with s = amount *
+// sin(phase), their effects add. Factors and spans per target:
 enum class LfoTarget : int {
-    Depth = 0,  // depth * (1 + amount * sin); on Harmonic, the curvature
-    Width = 1,  // width * (1 + 0.5 * amount * sin)
-    Shift = 2,  // V(x - 2 * amount * sin): shakes the potential sideways
-    Tilt = 3,   // V + amount * sin * eMean * x / (half grid): a field pushing the particle
+    Depth = 0,        // depth * (1 + s); on Harmonic, the curvature
+    Width = 1,        // width * (1 + 0.5 s)
+    Shift = 2,        // V(x - 2 s): shakes the potential sideways
+    Tilt = 3,         // V + s * eMean * x / (half grid): a field scaled to the packet's energy
+    Mass = 4,         // mass * (1 + 0.8 s)
+    BoxWidth = 5,     // boxWidth + 12 s, within 6..30
+    Anharmonic = 6,   // anharmonic + 0.05 s, at least 0
+    Field = 7,        // field + s
+    Leak = 8,         // leak + 0.5 s, within 0..1
+    Lean = 9,         // lean + s, within -1..1
+    ProbePos = 10,    // probePos + 6 s
+    ScanSpeed = 11,   // scanSpeed * (1 + 0.9 s)
+    PacketPos = 12,   // the state is pushed sideways by the change in 4 s
+    Momentum = 13,    // the state gets a momentum kick of the change in 3 s
+    PacketWidth = 14, // the state is stretched by the change in (1 + 0.5 s)
+    Gain = 15,        // gain * (1 + s), at least 0
 };
+constexpr int kLfoTargetCount = 16;
 
 // All fields are in simulation units. The plugin owns ranges, skew and presets.
 struct Params {
