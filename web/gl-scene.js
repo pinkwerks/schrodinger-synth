@@ -19,8 +19,8 @@
 //     vertex's patch so the distance does not alias.
 //   - Light ribbons: each partial of every sounding note (its energy levels, as the engine
 //     plays them: levelPartials) deposits, a row per 1 / ROWS_PER_Z of distance in a texture
-//     ring, just ahead of the eye: its place in a braid around its note's axis (on its key's
-//     line, Sleigh drop below the eye; spiralOffset), brightness, width and tint; nothing
+//     ring, just ahead of the eye: where it wanders around its note's axis (on its key's
+//     line, Sleigh drop below the eye; wanderOffset), brightness, width and tint; nothing
 //     deposited changes after, and the ribbons are drawn between consecutive deposits,
 //     streaming away from under the sleigh with the ground.
 //   - Energy levels on the road (off by default): the same partials sprayed into the snow of
@@ -320,21 +320,24 @@ export function levelPartials(mapping, output, f, eRef, energy, population, n, o
   return k;
 }
 // The light ribbons stream from under the sleigh (the eye): each sounding note's partials
-// braid around an axis on its key's line, Sleigh drop below the eye. Each partial is a
-// phasor: its offset around the axis, across (sideways) and up, is (Re, Im) of
-// R exp(i theta), R from its population (Spiral radius min..max), theta turning at Spiral
-// speed times its ratio r to the note's frequency, from a start set by its index so a note's
-// partials begin spread around. Harmonic partials turn at whole multiples, so the braid
-// repeats; inharmonic ones never line up.
+// wander around an axis on its key's line, Sleigh drop below the eye. Each partial moves
+// left-right and up-down at its own two rates, both from its ratio r to the note's
+// frequency: across A sin(Omega r t + a), up A v sin(Omega k r t + b) (Omega: Wander speed;
+// k: Vertical rate, about 0.809, so the two never lock into a circle; A from its population,
+// Wander size min..max; v: Up-down size), from phases a, b set by its index so a note's
+// partials start spread. Figure-eights, loops and wandering lines: a harmonic partial's
+// pattern repeats, an inharmonic one's drifts.
 export const TRAIL_SLOTS = 64, TRAIL_ROWS = 512, TRAIL_W = 1 + 2 * TRAIL_SLOTS;   // partials at once; rows (12.8 units of distance)
 export const TRAIL_NEAR = 0.15;   // a deposit's depth (in the view, so times the eye's height in true lengths): just ahead of the eye
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-export function spiralStart(index) { return GOLDEN_ANGLE * index; }
-export function spiralStep(ratio, speed, dt) { return (Number.isFinite(ratio) ? ratio : 0) * speed * Math.max(0, dt); }
-// The offset [across, up] of a partial with population share w (0..1) at angle theta.
-export function spiralOffset(w, theta, rMin, rMax, out = [0, 0]) {
-  const R = inRange(w, Math.min(rMin, rMax), Math.max(rMin, rMax), false);
-  out[0] = R * Math.cos(theta); out[1] = R * Math.sin(theta);
+// The starting phases [across, up] of the partial with this index in its note.
+export function wanderStart(index, out = [0, 0]) { out[0] = GOLDEN_ANGLE * index; out[1] = GOLDEN_ANGLE * (2 * index + 1); return out; }
+// How far a phase turns in dt seconds at speed (radians a second) times rate (the ratio, or k times it).
+export function wanderStep(rate, speed, dt) { return (Number.isFinite(rate) ? rate : 0) * speed * Math.max(0, dt); }
+// The offset [across, up] of a partial with population share w (0..1) at phases px, py.
+export function wanderOffset(w, px, py, aMin, aMax, upDown, out = [0, 0]) {
+  const A = inRange(w, Math.min(aMin, aMax), Math.max(aMin, aMax), false);
+  out[0] = A * Math.sin(px); out[1] = A * upDown * Math.sin(py);
   return out;
 }
 // The axis's height above the snow (true lengths): Sleigh drop below the eye c, never under floor.

@@ -18,14 +18,14 @@
 // In the WebGL scene each signal drives exactly one thing, through one range from a MIN to
 // a MAX setting, smoothly (smoothstep of the normalised signal; in log for sizes, heights and
 // speeds):
-//   Each note leaves a braid of light ribbons, streaming from under the sleigh (Sleigh drop
+//   Each note leaves a bundle of light ribbons, streaming from under the sleigh (Sleigh drop
 //   below the eye), one per partial of its energy levels (the engine's, as it plays them),
 //   and a present: note key -> where its ribbon bundle runs (its key's line, low notes left)
 //   and the side its present leaves from; note pitch -> which partials; each partial's
-//   phasor (Re, Im of R exp(i theta), theta turning at Spiral speed times its ratio to the
-//   note) -> where its ribbon spirals around the bundle's axis (harmonics braid evenly,
-//   inharmonic partials never line up); population -> its spiral radius (Spiral radius
-//   min..max); envelope (times population) -> its brightness as it is laid; velocity -> its
+//   frequency ratio to the note -> how its ribbon wanders around the bundle's axis, left-right
+//   at Wander speed times the ratio and up-down at Vertical rate times that (figure-eights
+//   and loops: a harmonic partial's repeat, an inharmonic one's drift); population -> how far
+//   it wanders (Wander size min..max; Up-down size); envelope (times population) -> its brightness as it is laid; velocity -> its
 //   thickness (Ribbon thickness min..max); key colour -> its tint (a white key's holly red, a
 //   black key's gold, with a little of the partial's own hue). |psi|^2 -> the land's height (0..|psi|² height); V and the
 //   phase -> nothing on the land by default (plain snow; V surface and Phase colour on the
@@ -59,7 +59,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote, START } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, spiralStart, spiralStep, spiralOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, SWITCHES, DEBUG_VIEWS, TRAIL_SLOTS, TRAIL_ROWS, TRAIL_NEAR, wanderStart, wanderStep, wanderOffset, ribbonAxis, tiltPoint, DRIFT_W, noteEnds, levelPartials, lightPartial, scanWeights, SPEC_W, midiFreq as noteHz, DrainMeter, snowCount, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, handheld, HANDHELD_AMP, treeLean, inRange, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, treeHeight, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, throwSpeed, GIFT_G, GIFT_SINK, presentContact, hash01, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { PRESENT_MODELS, presentSizeM } from './present-models.js';
 import { mountSceneSettings, loadSettings, SETTINGS_2D, setSettingCap } from './scene-settings.js';
@@ -399,14 +399,16 @@ export class NoteHighway {
     this.trailId = new Float64Array(TRAIL_SLOTS);
     this.trailOn = new Float64Array(TRAIL_SLOTS);
     this.trailGen = new Float64Array(TRAIL_SLOTS);
-    this.trailPhase = new Float64Array(TRAIL_SLOTS);
+    this.trailPhase = new Float64Array(TRAIL_SLOTS);    // each slot's phase across
+    this.trailPhaseY = new Float64Array(TRAIL_SLOTS);   // ... and up
+    this.wanderOut = [0, 0];
     this.trailSeen = new Uint8Array(TRAIL_SLOTS);
     this.trailSlotOf = new Int32Array(256);
     this.trailGens = 0;
     this.trailIdx = -Infinity;
     this.trailSpan = new Float64Array(2);
     this.trailRow = new Float32Array(4 * (1 + 2 * TRAIL_SLOTS));
-    this.spiralOff = [0, 0];
+    this.wanderOff = [0, 0];
     this.trailLit = -Infinity;
     this.synthParams = START;   // the page's starting preset, until setEnvelope brings the live parameters
     this.specIdx = -Infinity;      // the last spectrum row written
@@ -1061,16 +1063,16 @@ export class NoteHighway {
 
   // The light ribbons, streaming from under the sleigh: each partial of each note keeps its
   // slot while it sounds (a new one at its note's note-on: a key struck again while its last
-  // note still releases starts ribbons of its own). Its angle starts by its index
-  // (spiralStart) and turns at Spiral speed times its ratio to the note (spiralStep). Each
-  // row of distance it deposits, just ahead of the eye: its place around its note's axis
-  // (the axis on its key's line, Sleigh drop below the eye; the offset (Re, Im) of
-  // R exp(i theta), R from its population: spiralOffset), its brightness (population times
+  // note still releases starts ribbons of its own). Its two phases, across and up, start by
+  // its index (wanderStart) and turn at Wander speed times its ratio to the note, the up one
+  // times Vertical rate too (wanderStep). Each row of distance it deposits, just ahead of the
+  // eye: where it has wandered around its note's axis (the axis on its key's line, Sleigh drop
+  // below the eye; A sin of each phase, A from its population: wanderOffset), its brightness (population times
   // envelope), its width (the velocity, Ribbon thickness min..max), its key's colour and its
   // own hue. Nothing deposited changes after: it stays where it was laid and recedes.
   updateTrails(list, n, d, dt) {
     const v = this.glView, set = this.settings, L = this.layout, S = PART_STRIDE;
-    const kNote = this.trailNote, kId = this.trailId, kOn = this.trailOn, gen = this.trailGen, ph = this.trailPhase, seen = this.trailSeen;
+    const kNote = this.trailNote, kId = this.trailId, kOn = this.trailOn, gen = this.trailGen, ph = this.trailPhase, phY = this.trailPhaseY, seen = this.trailSeen;
     const wMax = Math.max(set.ribbonMaxCm, 1e-3), wMin = Math.min(set.ribbonMinCm, wMax);
     seen.fill(0);
     const slotOf = this.trailSlotOf;
@@ -1079,14 +1081,15 @@ export class NoteHighway {
       let k = -1;
       for (let j = 0; j < TRAIL_SLOTS; ++j) if (kNote[j] === note && kId[j] === id && Math.abs(kOn[j] - on0) < 1e-3) { k = j; break; }
       const fresh = k < 0;
-      if (fresh) {   // its note-on: a free slot, a new tag, its starting angle
+      if (fresh) {   // its note-on: a free slot, a new tag, its starting phases
         k = kNote.indexOf(-1);
         if (k < 0) { slotOf[i] = -1; continue; }
-        kNote[k] = note; kId[k] = id; kOn[k] = on0; gen[k] = ++this.trailGens; ph[k] = spiralStart(list[q + 9]);
+        kNote[k] = note; kId[k] = id; kOn[k] = on0; gen[k] = ++this.trailGens;
+        wanderStart(list[q + 9], this.wanderOut); ph[k] = this.wanderOut[0]; phY[k] = this.wanderOut[1];
       }
       seen[k] = 1;
       slotOf[i] = k;
-      if (!fresh) ph[k] += spiralStep(list[q + 2], set.spiralSpeed, dt);
+      if (!fresh) { ph[k] += wanderStep(list[q + 2], set.wanderSpeed, dt); phY[k] += wanderStep(list[q + 2] * set.verticalRate, set.wanderSpeed, dt); }
     }
     for (let k = 0; k < TRAIL_SLOTS; ++k) if (!seen[k]) kNote[k] = -1;   // its partial is gone: free (its ribbon ends)
     const span = specAdvance(this.trailIdx, d, ROWS_PER_Z, TRAIL_ROWS, this.trailSpan);
@@ -1098,15 +1101,15 @@ export class NoteHighway {
     // silent for longer than the ring holds: its rows are all dark already (a row left
     // unwritten would show what was deposited there a lap ago)
     else if (!(d - this.trailLit < TRAIL_ROWS / ROWS_PER_Z || this.trailLit > d)) return false;
-    const row = this.trailRow, ce = 1 / v.look[5], off = this.spiralOff;
-    const axis = ribbonAxis(ce, set.sleighDropM / EYE_M, RIBBON_FLOOR_M / EYE_M), rMin = set.spiralMinM / EYE_M, rMax = set.spiralMaxM / EYE_M;
+    const row = this.trailRow, ce = 1 / v.look[5], off = this.wanderOff;
+    const axis = ribbonAxis(ce, set.sleighDropM / EYE_M, RIBBON_FLOOR_M / EYE_M), aMin = set.wanderMinM / EYE_M, aMax = set.wanderMaxM / EYE_M;
     row.fill(0);
     row[0] = TRAIL_NEAR * ce;   // the depth this row is laid at (true lengths): just ahead of the eye
     for (let i = 0; i < n; ++i) {
       const k = slotOf[i], q = S * i, note = list[q], ki = note - (L ? L.lo : 0);
       if (k < 0 || !L || ki < 0 || note > L.hi) continue;   // no key for it
       const keyX = (v.roadX0 + v.roadW * (L.left[ki] + 0.5 * L.width[ki])) * ce;   // its key's line in the world
-      spiralOffset(list[q + 8], ph[k], rMin, rMax, off);
+      wanderOffset(list[q + 8], ph[k], phY[k], aMin, aMax, set.upDownSize, off);
       const o = 4 * (1 + 2 * k), pitch = 69 + 12 * Math.log2(list[q + 3] / 440);
       row[o] = keyX + off[0]; row[o + 1] = Math.max(axis + off[1], RIBBON_SKIM_M / EYE_M); row[o + 2] = Math.min(1, list[q + 4]); row[o + 3] = gen[k];
       row[o + 4] = inRange(list[q + 5], wMin, wMax, wMin > 0) / 100 / EYE_M;   // its width, true lengths

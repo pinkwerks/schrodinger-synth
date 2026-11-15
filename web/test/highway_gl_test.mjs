@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, noteEnds, nearFade, NEAR_FADE_IN, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, spiralStart, spiralStep, spiralOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_POOL, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunch, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, rollFromSide, rollWithin, toView, GLScene, SCROLL_PERIOD, DRIFT_W, SNOW_TRAVEL, SNOW_CLOCK, moonShare, throwSpeed, THROW_MIN, THROW_MAX, levelPartials, lightPartial, scanWeights, wanderStart, wanderStep, wanderOffset, ribbonAxis, TRAIL_NEAR, GOLDEN_ANGLE, TRAIL_SLOTS, TRAIL_ROWS, ROWS_PER_Z, SWITCHES as GL_SWITCHES, DEBUG_VIEWS, SPEC_W, DrainMeter, snowCount, flakeAt, SNOW_TILE, SNOW_FULL, DRAIN_FULL, DRAIN_GAP, SNOW_FLURRY, FLAKES, GRID, gridX, gridZ, gridRow, cellX, cellZ, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthTime, depthScale, depthX, depthY, noteRect, songNotes,
@@ -915,15 +915,25 @@ console.log('\n-- spray paint and light ribbons');
   check(k === 6 && okPair, 'Prob: each pair\'s identity names both levels, its ratio their difference');
   k = levelPartials(1, 0, 110, 0, null, null, 0, out, null, info);
   check(info[0] === 1 && info[1] === 1 && info[22] === 12 && info[23] === 12, 'Scan: harmonic h, ratio h');
-  // the spiral: each partial a phasor R exp(i theta) around its note's axis
-  const o = spiralOffset(1, 0.7, 0.1, 0.8), o0 = spiralOffset(0, 0.7, 0.1, 0.8);
-  check(near(Math.hypot(o[0], o[1]), 0.8) && near(Math.atan2(o[1], o[0]), 0.7) && near(Math.hypot(o0[0], o0[1]), 0.1), 'a partial\'s offset is (Re, Im) of R exp(i theta): R from Spiral radius min (least populated) to max (most)');
-  check(near(spiralStep(3, 1.5, 0.1), 0.45) && spiralStep(3, 1.5, -1) === 0 && near(spiralStart(2) - spiralStart(1), GOLDEN_ANGLE), 'theta turns at Spiral speed times its ratio to the note, starting spread around by its index');
+  // the wander: each partial moves across and up at its own two rates
+  const o = wanderOffset(1, Math.PI / 2, 0, 0.1, 0.8, 0.5), o0 = wanderOffset(0, Math.PI / 2, Math.PI / 2, 0.1, 0.8, 1);
+  check(near(o[0], 0.8) && near(o[1], 0) && near(o0[0], 0.1) && near(o0[1], 0.1), 'a partial\'s offset: A sin of its phase across, A times Up-down size sin of its phase up; A from Wander size min (least populated) to max (most)');
+  const st = wanderStart(2), st1 = wanderStart(1);
+  check(near(wanderStep(3, 1.5, 0.1), 0.45) && wanderStep(3, 1.5, -1) === 0 && near(st[0] - st1[0], GOLDEN_ANGLE) && near(st[1] - st1[1], 2 * GOLDEN_ANGLE), 'its phases turn at Wander speed times its ratio (the up one times Vertical rate too), starting spread by its index');
   check(near(ribbonAxis(1, 0.5 / 1.8, 0.1 / 1.8), 1 - 0.5 / 1.8) && near(ribbonAxis(0.22, 0.5 / 1.8, 0.1 / 1.8), 0.1 / 1.8), 'the bundle\'s axis: Sleigh drop below the eye, never under 0.1 m above the snow');
   check(GL_SWITCHES.includes('trails') && GL_SWITCHES.length <= 15 && DEBUG_VIEWS[0] === 'scene' && DEBUG_VIEWS.length === 6, 'the debug checks: trails among the ?gloff switches (16 slots, the last the view), six views');
   const ds = defaultSettings();
-  check(ds.trails === true && near(ds.sleighDropM, 0.5) && near(ds.spiralMinM, 0.1) && near(ds.spiralMaxM, 0.8) && ds.spiralSpeed > 0 && LINK_NAMES.trails && LINK_NAMES.sleighDropM && LINK_NAMES.spiralSpeed && !('trailWave' in ds) && !('trailMinM' in ds),
-    'Light trails on by default, 0.5 m below the eye, spirals 0.1 to 0.8 m, all in the link; the old trail heights are gone');
+  check(ds.trails === true && near(ds.sleighDropM, 0.5) && near(ds.wanderMinM, 0.1) && near(ds.wanderMaxM, 0.8) && ds.wanderSpeed > 0 && near(ds.verticalRate, 0.809) && ds.upDownSize === 1 && LINK_NAMES.wanderSpeed && LINK_NAMES.verticalRate && LINK_NAMES.upDownSize && !('spiralSpeed' in ds) && !('trailWave' in ds),
+    'Light trails on by default, 0.5 m below the eye, wandering 0.1 to 0.8 m, up-down at 0.809 the rate, all in the link; the spirals\' and old trail heights\' settings are gone');
+  const sp = decodeScene('sSpiral=3&sSpiralMax=1.2&sSpiralMin=0.2'), both = decodeScene('sSpiral=3&sWander=2');
+  check(sp && sp.wanderSpeed === 3 && near(sp.wanderMaxM, 1.2) && near(sp.wanderMinM, 0.2) && both.wanderSpeed === 2, 'an old link\'s spiral settings load as the wander\'s (a new link\'s own win)');
+  {
+    const store = new Map();
+    const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+    store.set(SETTINGS_KEY, JSON.stringify({ v: 10, spiralSpeed: 2.5, spiralMaxM: 1.1 }));
+    const l = loadSettings(storage);
+    check(l.wanderSpeed === 2.5 && l.wanderMaxM === 1.1 && !('spiralSpeed' in l), 'and so do a browser\'s saved spiral settings');
+  }
   const old = decodeScene('sTrailMin=0.3&sTrailWave=0.1&sDrop=0.7');
   check(old && near(old.sleighDropM, 0.7) && !('trailMinM' in old) && !('trailWave' in old), 'an old link with the trail heights still loads, those dropped');
 
@@ -938,9 +948,9 @@ console.log('\n-- spray paint and light ribbons');
     levelsRef: 0.5, levelsE: new Float64Array([0.5, 1.5, 2.6]), levelsP: new Float64Array([0.6, 0.3, 0.2]), levelsN: 3,
     specIdx: -Infinity, specSpan: new Float64Array(2), specRow: new Uint8Array(SPEC_W), specSeen: -Infinity, specEver: false,
     partialList: new Float64Array(10 * 256), partialInfo: new Float64Array(128),
-    trailNote: new Float64Array(TRAIL_SLOTS).fill(-1), trailId: new Float64Array(TRAIL_SLOTS), trailOn: new Float64Array(TRAIL_SLOTS), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS),
+    trailNote: new Float64Array(TRAIL_SLOTS).fill(-1), trailId: new Float64Array(TRAIL_SLOTS), trailOn: new Float64Array(TRAIL_SLOTS), trailGen: new Float64Array(TRAIL_SLOTS), trailPhase: new Float64Array(TRAIL_SLOTS), trailPhaseY: new Float64Array(TRAIL_SLOTS), wanderOut: [0, 0],
     trailSeen: new Uint8Array(TRAIL_SLOTS), trailSlotOf: new Int32Array(256), trailGens: 0, trailIdx: -Infinity, trailSpan: new Float64Array(2),
-    trailRow: new Float32Array(4 * (1 + 2 * TRAIL_SLOTS)), trailLit: -Infinity, spiralOff: [0, 0],
+    trailRow: new Float32Array(4 * (1 + 2 * TRAIL_SLOTS)), trailLit: -Infinity, wanderOff: [0, 0],
     scene: {
       writeSpectrum(row, from, to) { for (let i = Math.max(from, to - SPEC_ROWS + 1); i <= to; ++i) paint.set(((i % SPEC_ROWS) + SPEC_ROWS) % SPEC_ROWS, Uint8Array.from(row)); },
       writeTrails(row, from, to) { for (let i = Math.max(from, to - TRAIL_ROWS + 1); i <= to; ++i) trail.set(((i % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS, Float32Array.from(row)); },
@@ -949,7 +959,13 @@ console.log('\n-- spray paint and light ribbons');
   const dt = 1 / 60, step = BASE_SPEED * dt;
   let env = 1, vel = 0.8, onset = 0, t = 0;
   // one note sounding: C4 (a white key), its envelope's level, its velocity, its note-on time
-  const frame = () => { t += dt; hw.dist += step; hw.soundCount = env > 0.01 ? 1 : 0; hw.soundNotes.set([60, env, vel, 0, onset]); hw.updateSpectrum(0, dt); };
+  const seen = [];   // each frame: [slot, ratio, phase across, phase up, the row laid]
+  const frame = () => {
+    const idx0 = hw.trailIdx;
+    t += dt; hw.dist += step; hw.soundCount = env > 0.01 ? 1 : 0; hw.soundNotes.set([60, env, vel, 0, onset]); hw.updateSpectrum(0, dt);
+    const r = hw.trailIdx !== idx0 ? trail.get(((hw.trailIdx % TRAIL_ROWS) + TRAIL_ROWS) % TRAIL_ROWS) : null;   // the row this frame laid, if any
+    if (seen.length < 120 && hw.soundCount) seen.push([0, 1, 2].map((i) => { const k = hw.trailSlotOf[i]; return [k, hw.partialList[10 * i + 2], hw.trailPhase[k], hw.trailPhaseY[k], hw.partialList[10 * i + 8], r ? Float32Array.from(r) : null]; }));
+  };
   hw.settings = { ...hw.settings, spectrum: 1 };   // the paint is off by default: on for its test
   for (let i = 0; i < 60; ++i) frame();   // a second of C4 at full level
   const before = Math.floor(hw.dist * ROWS_PER_Z) - 5;   // a row laid while it sounded
@@ -962,37 +978,38 @@ console.log('\n-- spray paint and light ribbons');
   check(hw.glView.specOn === true, 'and the paint stays on with nothing sounding');
   check(trailBefore[6] > 0.9 && trailBefore[8] > 0 && trailBefore[9] === 0 && trailAfter.every((x, i) => x === trailBefore[i]), 'light ribbons: so is a ribbon\'s row, its place, brightness and width');
   // where they were laid: just ahead of the eye, around C4's axis on its key's line, Sleigh
-  // drop below the eye; each partial (C4 itself, 3 and 5.2 times, populations 1, 0.5, 1/3 of
-  // the most) at R exp(i theta) from it, theta turning at Spiral speed times its ratio
-  const rows = [...trail.keys()].sort((a, b) => a - b);
+  // drop below the eye; each partial (C4 itself, 3 and 5.2 times) at A sin of its phases from
+  // it, the phase across turning at Wander speed times its ratio and the one up at Vertical
+  // rate times that
   const slots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (trailBefore[4 * (1 + 2 * k) + 2] > 0) slots.push(k);
   check(slots.length === 3, `three partials, three ribbons (${slots.length})`);
   const c = 1.2, set = hw.settings, ki = 60 - L.lo, keyX = (hw.glView.roadX0 + hw.glView.roadW * (L.left[ki] + 0.5 * L.width[ki])) * c;
   const axis = ribbonAxis(c, set.sleighDropM / 1.8, 0.1 / 1.8);
   check(near(trailBefore[0], TRAIL_NEAR * c, 1e-6), 'each row laid just ahead of the eye (its depth then: TRAIL_NEAR times the eye\'s height)');
-  const ratio = [1, 3, 5.2], share = [1, 0.5, 1 / 3];
-  let helix = true, worst = 0, turned = 0, steps = 0;
-  for (const k of slots) {
-    const dx = trailBefore[4 * (1 + 2 * k)] - keyX, dy = trailBefore[4 * (1 + 2 * k) + 1] - axis, R = Math.hypot(dx, dy);
-    const n = share.findIndex((w) => near(R, Math.hypot(...spiralOffset(w, 0, set.spiralMinM / 1.8, set.spiralMaxM / 1.8)), 1e-5));
-    helix &&= n >= 0;
-    if (n < 0) continue;
-    // its angle from one row to the next: one frame's turn (a row a frame at 1x; a frame that
-    // lays two rows lays the same deposit in both, one that lays none skips its turn)
-    const ang = rows.map((r) => trail.get(r)).filter((row) => row[4 * (1 + 2 * k) + 2] > 0 && row[4 * (1 + 2 * k) + 3] === trailBefore[4 * (1 + 2 * k) + 3])
-      .map((row) => Math.atan2(row[4 * (1 + 2 * k) + 1] - axis, row[4 * (1 + 2 * k)] - keyX));
-    for (let i = 1; i < ang.length; ++i) { const dTh = Math.atan2(Math.sin(ang[i] - ang[i - 1]), Math.cos(ang[i] - ang[i - 1])); const st = spiralStep(ratio[n], set.spiralSpeed, dt); worst = Math.max(worst, Math.min(Math.abs(dTh), Math.abs(dTh - st), Math.abs(dTh - 2 * st))); turned += Math.abs(dTh - st) < 1e-4 ? 1 : 0; steps++; }
+  let placed = true, rates = true, notCircle = true, laid = 0;
+  for (let i = 0; i < 3; ++i) {
+    const off = [0, 0], rr = [];
+    for (let f = 0; f < seen.length; ++f) {
+      const [k, ratio, px, py, w, row] = seen[f][i];
+      wanderOffset(w, px, py, set.wanderMinM / 1.8, set.wanderMaxM / 1.8, set.upDownSize, off);
+      if (row) laid++;
+      if (row) placed &&= near(row[4 * (1 + 2 * k)], keyX + off[0], 1e-5) && near(row[4 * (1 + 2 * k) + 1], Math.max(axis + off[1], 0.03 / 1.8), 1e-5);
+      rr.push(Math.hypot(off[0], off[1]));
+      if (f > 0) { const p = seen[f - 1][i]; rates &&= near(px - p[2], wanderStep(ratio, set.wanderSpeed, dt), 1e-9) && near(py - p[3], wanderStep(ratio * set.verticalRate, set.wanderSpeed, dt), 1e-9); }
+    }
+    notCircle &&= Math.max(...rr) - Math.min(...rr) > 0.3 * Math.max(...rr);   // its distance from the axis swings: not a circle
   }
-  check(helix && worst < 1e-4 && turned > 0.8 * steps, `each ribbon on a helix around its note's axis: radius from its population, angle turning at Spiral speed times its ratio (worst ${worst.toExponential(1)} rad a row)`);
+  check(placed && rates && laid > 100, `each ribbon laid at A sin of its two phases around its note\'s axis, across turning at Wander speed times its ratio and up at Vertical rate times that (${laid} deposits)`);
+  check(notCircle, 'and its path is no circle: its distance from the axis swings as it wanders (figure-eights and loops)');
   // a new note-on: its trails start again from phase 0 under a new tag
   const tags = new Set(slots.map((k) => trailBefore[4 * (1 + 2 * k) + 3]));
   env = 1; onset = t; frame();
   const fresh = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS);
   const freshSlots = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (fresh[4 * (1 + 2 * k) + 2] > 0) freshSlots.push(k);
-  const startOk = freshSlots.every((k) => { const a = Math.atan2(fresh[4 * (1 + 2 * k) + 1] - axis, fresh[4 * (1 + 2 * k)] - keyX); return [0, 1, 2].some((j) => near(Math.cos(a - spiralStart(j)), 1, 1e-6)); });
-  check(freshSlots.length === 3 && freshSlots.every((k) => !tags.has(fresh[4 * (1 + 2 * k) + 3])) && startOk, 'a new note-on: new ribbons (new tags), each from its starting angle');
+  const startOk = freshSlots.every((k) => [0, 1, 2].some((j) => hw.trailPhase[k] === wanderStart(j)[0] && hw.trailPhaseY[k] === wanderStart(j)[1]));
+  check(freshSlots.length === 3 && freshSlots.every((k) => !tags.has(fresh[4 * (1 + 2 * k) + 3])) && startOk, 'a new note-on: new ribbons (new tags), each from its starting phases');
   // the same key struck again while its last note still releases: new ribbons of its own,
-  // from their starting angles, each stepped once a frame; the releasing note keeps its own
+  // from their starting phases, each stepped once a frame; the releasing note keeps its own
   for (let i = 0; i < 40; ++i) frame();
   const oldPh = [...hw.trailPhase], oldTags = new Set(freshSlots.map((k) => hw.trailGen[k]));
   hw.soundNotes.set([60, 0.3, 0.8, 0, onset, 60, 1, 0.4, 0, t + dt], 0);
@@ -1000,18 +1017,18 @@ console.log('\n-- spray paint and light ribbons');
   const restruck = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS);
   const live = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (restruck[4 * (1 + 2 * k) + 2] > 0) live.push(k);
   const kept = live.filter((k) => oldTags.has(restruck[4 * (1 + 2 * k) + 3])), born = live.filter((k) => !oldTags.has(restruck[4 * (1 + 2 * k) + 3]));
-  const stepOk = kept.every((k) => [1, 3, 5.2].some((r) => near(hw.trailPhase[k] - oldPh[k], spiralStep(r, hw.settings.spiralSpeed, dt), 1e-9)));
-  check(live.length === 6 && kept.length === 3 && born.length === 3 && born.every((k) => [0, 1, 2].some((j) => hw.trailPhase[k] === spiralStart(j))) && stepOk, 'a key struck again while it releases: three new ribbons from their starting angles beside its last note\'s three, each turned once');
+  const stepOk = kept.every((k) => [1, 3, 5.2].some((r) => near(hw.trailPhase[k] - oldPh[k], wanderStep(r, hw.settings.wanderSpeed, dt), 1e-9)));
+  check(live.length === 6 && kept.length === 3 && born.length === 3 && born.every((k) => [0, 1, 2].some((j) => hw.trailPhase[k] === wanderStart(j)[0])) && stepOk, 'a key struck again while it releases: three new ribbons from their starting phases beside its last note\'s three, each stepped once');
   const wOf = (ks) => ks.map((k) => restruck[4 * (1 + 2 * k) + 4]);
   check(Math.min(...wOf(kept)) > Math.max(...wOf(born)), 'and each ribbon as wide as its own note\'s velocity (0.8 against 0.4)');
   // two notes: each its own bundle, on its own key's line (a low note's to the left)
   hw.soundNotes.set([40, 1, 0.8, 0, t + dt, 88, 1, 0.8, 0, t + dt], 0);
   hw.dist += step; t += dt; hw.soundCount = 2; hw.updateSpectrum(0, dt);
   const two = trail.get(Math.floor(hw.dist * ROWS_PER_Z) % TRAIL_ROWS), lineOf = (note) => (hw.glView.roadX0 + hw.glView.roadW * (L.left[note - L.lo] + 0.5 * L.width[note - L.lo])) * c;
-  const rMaxT = set.spiralMaxM / 1.8;
+  const rMaxT = set.wanderMaxM / 1.8;
   const xsTwo = []; for (let k = 0; k < TRAIL_SLOTS; ++k) if (two[4 * (1 + 2 * k) + 2] > 0) xsTwo.push(two[4 * (1 + 2 * k)]);
   const nearLow = xsTwo.filter((x) => Math.abs(x - lineOf(40)) <= rMaxT + 1e-6).length, nearHigh = xsTwo.filter((x) => Math.abs(x - lineOf(88)) <= rMaxT + 1e-6).length;
-  check(xsTwo.length === 6 && nearLow === 3 && nearHigh === 3 && lineOf(40) < lineOf(88), 'two notes: each its own braid of three, around its own key\'s line (E2 left of E6)');
+  check(xsTwo.length === 6 && nearLow === 3 && nearHigh === 3 && lineOf(40) < lineOf(88), 'two notes: each its own bundle of three, around its own key\'s line (E2 left of E6)');
   onset = t;
   // silent for longer than the ring: no more writes at all
   env = 0;
