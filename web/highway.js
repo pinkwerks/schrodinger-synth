@@ -40,7 +40,7 @@
 import { keyLayout } from './keyboard.js';
 import { transposeNote } from './params.js';
 import { HORIZON_FRAC, VANISH_X_FRAC, DEPTH_SCALE, depthFactor } from './scene.js';
-import { GLScene, moonDirection, maxPitch, pitchFloor, handheld, HANDHELD_AMP, treeLean, giftYaw, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, levelOf, TREE_MIN_M, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, GIFT_G, GIFT_LAUNCH_Z, GIFT_SINK, presentContact, hash01, DEF_U0, DEF_U1, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
+import { GLScene, moonDirection, maxPitch, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, handheld, HANDHELD_AMP, treeLean, giftYaw, ENV_DEFAULT, envLevel, releaseTime, envPeak, DistanceLog, ROWS_PER_Z, BASE_SPEED, tempoAt, roadSpeed, PLANT_DZ, treeClear, TREE_NEAR, levelOf, TREE_MIN_M, packetSites, backgroundTree, BG_STEP, mirrorX, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, GIFT_G, GIFT_LAUNCH_Z, GIFT_SINK, presentContact, hash01, DEF_U0, DEF_U1, SPEC_RATE, SPEC_ROWS, specAdvance, specPos, noteBinEdges, noteLevels } from './gl-scene.js';
 import { SPAN, HEIGHT_FRAC, SNAP_RATE } from './landscape.js';
 import { mountSceneSettings, loadSettings } from './scene-settings.js';
 
@@ -303,6 +303,7 @@ const CAMERA_RIDE = 1;     // s: the camera follows the land's level this slowly
 const EYE_M = 1.8;
 const SIGNAL_WIDEN = 2.2;  // the signal's forest spreads this much wider than the terrain's grid maps <x>
 const GL_MSAA = typeof location !== 'undefined' && /[?&]glmsaa=1(&|$)/.test(location.search || '');   // ?glmsaa=1: multisampled (smoother tree edges, about 1.4 ms more GPU)
+const HORIZON_LOW = 0.15;   // ... and this much above the piano's top
 const HORIZON_MARGIN = 0.08; // looking down, the horizon stays this much of the canvas below the header
 const MAX_PITCH = 0.65;    // radians: the most the view tilts, pointer, handheld and all (the
 const MAX_ROLL = 0.45;     // scene settings' Tilt and Roll amounts set the pointer's share)
@@ -384,6 +385,8 @@ export class NoteHighway {
     this.bgNext = 0;               // distance at which the next background tree is planted
     this.bgSeq = 0;
     this.bgTree = new Float64Array(3);
+    this.nearTrees = new Float64Array(3 * TREE_NEAR);   // the last trees planted: X, ground depth, height
+    this.nearHead = 0;
     this.rand = (j) => hash01(this.plantSeq * 8 + j);
 
     this.g = null;            // the 2D road's context, once made
@@ -412,11 +415,12 @@ export class NoteHighway {
       gridX0: 0, gridPerX: 1, snapsPerZ: ROWS_PER_Z, psiH: HEIGHT_FRAC, vH: 1.1 * HEIGHT_FRAC,
       defZ0: 0.6, defZ1: 1 + approachDepth(this.travel * MARK_TRAVEL * 1.04, 0, this.travel),
       specPos: 0, roadSpeed: approachDepth(1, 0, this.travel), specOn: false, still: false, snow: false, snowTime: 0,
-      camRise: 0, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
+      camRise: 0, crane: 0, eye: 1.8, treeMin: 2 / 1.8, treeMax: 15 / 1.8, scroll: 0, pitch: 0, roll: 0, yaw: 0, swayPitch: 0, swayRoll: 0, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1, 45]), presentScale: 1, treeVariety: 1, light: [0, 0, 1], audioNow: null, flyNow: 0, giftsOn: true, treesOn: true, specGain: 1,
     };
     // the pointer, for the camera's tilt (CSS px; NaN until it moves)
     this.pointerX = NaN; this.pointerY = NaN;
-    this.pitchSpan = new Float64Array(3);
+    this.pitchSpan = new Float64Array(2);
+    this.pose = [0, 0];
     if (typeof window !== 'undefined') window.qsHighway = this;   // for looking into from the console
     this.bend = 0;
     if (typeof window !== 'undefined' && window.addEventListener) {
@@ -810,8 +814,9 @@ export class NoteHighway {
     const version = this.piano.layoutVersion;
     const hfrac = this.settings.horizon;
     if (cw === this.cw && ch === this.ch && dpr === this.dpr && px === this.px && pw === this.pw && ny === this.ny &&
-        version === this.layoutVersion && hfrac === this.hfrac) return false;
+        version === this.layoutVersion && hfrac === this.hfrac && this.settings.lookDown === this.lookDownSeen) return false;
     this.hfrac = hfrac;
+    this.lookDownSeen = this.settings.lookDown;
     if (version !== this.layoutVersion || !this.layout) {
       this.layout = this.piano.layout || keyLayout(this.piano.lo, this.piano.hi);
       this.scene.setLayout(this.layout);
@@ -821,7 +826,10 @@ export class NoteHighway {
     this.layoutVersion = version;
     const bw = Math.max(1, Math.round(cw * dpr)), bh = Math.max(1, Math.round(ch * dpr));
     if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
-    const hy = ch * hfrac, vx = cw * VANISH_X_FRAC;   // the horizon from the scene settings (scene.js's by default)
+    // the horizon from the scene settings, but low enough below the header (its limit,
+    // HORIZON_MARGIN under it) that the view can still look down most of Look down
+    const hy0 = ch * hfrac, room = this.headerBottom() + HORIZON_MARGIN * ch + 0.6 * Math.max(0, ny - hy0) * Math.tan(this.settings.lookDown);
+    const hy = Math.min(0.45 * ch, Math.max(hy0, room)), vx = cw * VANISH_X_FRAC;
     this.hy = hy; this.vx = vx;
     this.roadOk = pw > 0 && ny - hy >= MIN_ROAD;
     // f: the horizon-to-near-edge distance, the viewport's bottom when the piano is out of reach
@@ -923,8 +931,8 @@ export class NoteHighway {
     let target = 0;
     if (ring && ring.filled > 0) {
       const P = ring.points, base = ring.slot(0) * P;
-      const ce = 1 / v.look[5];   // the grid is in true lengths, the band as seen
-      const k0 = Math.max(0, Math.floor((v.roadX0 * ce - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil(((v.roadX0 + v.roadW) * ce - v.gridX0) * v.gridPerX));
+      // the band in fixed world lengths, as the shader smooths under it
+      const k0 = Math.max(0, Math.floor((v.roadX0 - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil((v.roadX0 + v.roadW - v.gridX0) * v.gridPerX));
       let sum = 0, n = 0;
       for (let k = k0; k <= k1; ++k) { sum += ring.height[base + k]; n++; }
       target = n ? (sum / n) * v.psiH : 0;
@@ -948,7 +956,7 @@ export class NoteHighway {
     // from the right), leaning out that way with some spread, rising first to an apex 0.5 to
     // 2 m above where it left the hand, then falling
     const h = (j) => hash01(n * 7 + j);
-    const u = (X - v.roadX0) / v.roadW, halfW = (0.5 * v.cw) / v.f * ce;   // the view's half width at the near edge, true lengths
+    const u = (X - v.roadX0) / v.roadW, halfW = (0.5 * v.cw) / v.f;   // the view's half width at the near edge at the standard eye (fixed world)
     const heading = presentHeading(u, h(3)), sp = 2.5 + 1.5 * h(5);
     const apex = (0.5 + 1.5 * h(4)) / EYE_M;
     const L = [presentLaunchX(u, halfW), 1.3 + 0.35 * h(2), GIFT_LAUNCH_Z - travel0];
@@ -965,8 +973,7 @@ export class NoteHighway {
   mirrorAt(travel0) {
     const v = this.glView, ring = this.background && this.background.ring;
     const P = ring ? ring.points : 0;
-    const ce = 1 / v.look[5];
-    const c = v.roadX0 + 0.5 * v.roadW, k0 = Math.max(0, Math.floor((v.roadX0 * ce - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil(((v.roadX0 + v.roadW) * ce - v.gridX0) * v.gridPerX));
+    const c = v.roadX0 + 0.5 * v.roadW, k0 = Math.max(0, Math.floor((v.roadX0 - v.gridX0) * v.gridPerX)), k1 = Math.min(P - 1, Math.ceil((v.roadX0 + v.roadW - v.gridX0) * v.gridPerX));
     return { travel0, D0: this.dist, now: this.lastNow, ring, P, c, hw: 0.5 * v.roadW, k0, k1 };
   }
 
@@ -992,9 +999,10 @@ export class NoteHighway {
       const wt = Math.min(1, Math.max(0, (Z0 - 0.72) / 0.28));
       land *= wt * wt * (3 - 2 * wt); band *= wt * wt * (3 - 2 * wt);
     }
-    const Xv = X * ic, ax = Math.abs(Xv - ctx.c), e0 = 0.6 * ctx.hw, e1 = ctx.hw + 0.5;
-    const te = Math.min(1, Math.max(0, (ax - e0) / (e1 - e0)));
-    const m = (this.roadOk ? 1 : 0) * (1 - te * te * (3 - 2 * te));
+    // the band's smoothing as the shader's: in fixed world lengths, the lanes' band only near the keys
+    const Xv = X * ic, e0 = 0.6 * ctx.hw, e1 = ctx.hw + 0.5;
+    const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const m = (this.roadOk ? 1 : 0) * Math.max(1 - ss(e0, e1, Math.abs(X - ctx.c)), (1 - ss(e0, e1, Math.abs(Xv - ctx.c))) * (1 - ss(1.0, 2.5, Z0)));
     let h = land + (band - land) * m * set.bandFlat - v.camRise;
     h += set.detail * (0.03 * Math.sin(X * 2.1 + w * 1.3) * Math.sin(X * 0.7 - w * 1.9 + 1.0)
       + 0.01 * Math.sin(X * 9.0 + w * 5.0 + 1.5 * Math.sin(X * 1.7 - w * 0.6)));
@@ -1037,17 +1045,18 @@ export class NoteHighway {
   plantTrees(t, ring, still) {
     const v = this.glView, set = this.settings, D = this.dist;
     if (still || !set.trees || !this.roadOk) { this.plantNext = D; this.bgNext = D; return; }
-    // in true lengths: the road's band is the view's times the eye (c); planted behind the eye
-    const ce = 1 / v.look[5], behind = -set.treesBehindM / EYE_M, travel = this.scene.groundTravel(v);
-    const pad = 0.12 * v.roadW, bandL = (v.roadX0 - pad) * ce, bandR = (v.roadX0 + v.roadW + pad) * ce, c = (v.roadX0 + 0.5 * v.roadW) * ce;
+    // in fixed world lengths (true): the road's band at the standard eye, whatever the eye's
+    // height now (the lanes follow the eye; the forest does not); planted behind the eye
+    const behind = -set.treesBehindM / EYE_M, travel = this.scene.groundTravel(v);
+    const pad = 0.12 * v.roadW, bandL = v.roadX0 - pad, bandR = v.roadX0 + v.roadW + pad, c = v.roadX0 + 0.5 * v.roadW;
     // ground depth of a tree planted when the travel was dd: behind the viewer then
     const at = (dd) => behind - travel - (D - dd);
     if (D - this.bgNext > 40) this.bgNext = D;      // after a long gap, not a burst
     if (D - this.plantNext > 40) this.plantNext = D;
-    if (set.bgTrees > 0) {
-      const step = BG_STEP / set.bgTrees;
+    if (set.bgTrees > 0 && set.treeDensity > 0) {
+      const step = BG_STEP / (set.bgTrees * set.treeDensity);
       for (let guard = 0; this.bgNext <= D && guard < 256; ++guard) {
-        if (backgroundTree(this.bgSeq++, this.bgNext, bandL, bandR, this.bgTree)) this.scene.plantTree(this.bgTree[0], at(this.bgNext), this.bgTree[1], this.bgTree[2], 0, true);
+        if (backgroundTree(this.bgSeq++, this.bgNext, bandL, bandR, this.bgTree)) this.tryPlant(this.bgTree[0], at(this.bgNext), this.bgTree[1], this.bgTree[2], 0, true);
         this.bgNext += step;
       }
     } else this.bgNext = D;
@@ -1056,7 +1065,7 @@ export class NoteHighway {
     const lvl = this.level();
     for (let guard = 0; this.plantNext <= D && guard < 64; ++guard) {
       const w = at(this.plantNext);
-      this.plantNext += PLANT_DZ;
+      this.plantNext += PLANT_DZ / Math.max(0.05, set.treeDensity);
       if (lvl < 0.05) continue;
       const P = ring.points, base = ring.slot(0) * P;
       this.plantSeq++;
@@ -1064,64 +1073,70 @@ export class NoteHighway {
       for (let j = 0; j < n; ++j) {
         const k = this.treeK[j], X = this.treeX[j];
         const vr = this.rand(10 + j), lean = treeLean(ring.flow[k], ring.height[base + k]);
-        this.scene.plantTree(X, w, lvl, vr, lean);
-        this.scene.plantTree(mirrorX(X, c), w, lvl, vr, -lean);   // its twin across the road, leaning the mirrored way
+        this.tryPlant(X, w, lvl, vr, lean);
+        this.tryPlant(mirrorX(X, c), w, lvl, vr, -lean);   // its twin across the road, leaning the mirrored way
       }
     }
+  }
+
+  // Plants a tree unless it would stand too close to one of the last trees planted
+  // (treeClear); its height is from its level as the shader makes it.
+  tryPlant(X, w, level, variation, lean, background = false) {
+    const v = this.glView, h = (v.treeMin + (v.treeMax - v.treeMin) * level) * (0.85 + 0.3 * variation);
+    if (!treeClear(X, w, h, this.nearTrees, TREE_NEAR)) return false;
+    const j = this.nearHead;
+    this.nearTrees[3 * j] = X; this.nearTrees[3 * j + 1] = w; this.nearTrees[3 * j + 2] = h;
+    this.nearHead = (j + 1) % TREE_NEAR;
+    this.scene.plantTree(X, w, level, variation, lean, background);
+    return true;
   }
 
   // The camera's tilt follows the pointer, smoothed: pitch with its height and roll with
   // its side, pivoting at the near edge (gl-scene.js tilt()), with a handheld drift on top;
   // level under reduced motion. Returns whether the pointer's sway is still settling.
   updateTilt(dt, still) {
-    const v = this.glView;
-    let tp = 0, tr = 0;
+    const v = this.glView, set = this.settings;
+    let crane = 0, tr = 0;
     if (!still && Number.isFinite(this.pointerX) && this.cw > 0 && this.ch > 0) {
       const x = Math.max(-1, Math.min(1, (2 * this.pointerX) / this.cw - 1));
       const y = Math.max(-1, Math.min(1, (2 * this.pointerY) / this.ch - 1));
-      const sway = this.settings.sway;
-      // the pointer's whole height maps onto the pitch the view allows now: the centre
-      // level (or as near as allowed), one edge the most it may look up, the other the most
-      // it may look down (by Look up and Look down, within the geometry: pitchRange)
-      const look = this.settings.invertY ? -y : y;
-      const r = this.pitchRange(sway);
-      tp = look > 0 ? r[1] + look * (r[2] - r[1]) : r[1] + look * (r[1] - r[0]);
-      tr = -this.settings.rollAmt * sway * x;
+      crane = -y;                                   // the pointer high: the crane high
+      tr = -set.rollAmt * set.sway * x;
     }
-    if (!still) tr -= this.settings.rollAmt * this.settings.bendRoll * this.bend;   // leaning into a pitch bend
-    const k = still ? 1 : 1 - Math.exp(-dt / this.settings.swayTau);
-    v.swayPitch += (tp - v.swayPitch) * k;
+    if (!still) tr -= set.rollAmt * set.bendRoll * this.bend;   // leaning into a pitch bend
+    const k = still ? 1 : 1 - Math.exp(-dt / set.swayTau);
+    v.crane += (crane - v.crane) * k;
     v.swayRoll += (tr - v.swayRoll) * k;
-    // the eye drops towards Low camera when looking up as the view tilts up its range, eased
-    const span = this.pitchSpan, upFrac = span[2] > span[1] + 1e-4 ? Math.min(1, Math.max(0, (v.swayPitch - span[1]) / (span[2] - span[1]))) : 0;
-    const ee = upFrac * upFrac * (3 - 2 * upFrac), eset = this.settings;
-    v.eye = still ? eset.eyeM : eset.eyeM + (Math.min(eset.lowEyeM, eset.eyeM) - eset.eyeM) * ee;
+    // the crane: the eye's height and the pitch it asks for, both from the pointer's height
+    const pose = cranePose(v.crane, set.eyeM, Math.min(set.lowEyeM, set.eyeM), Math.max(set.eyeM, set.treeMax + set.highAboveM),
+      set.lookUp * set.sway, set.lookDown * set.sway, this.pose);
+    v.eye = still ? set.eyeM : pose[0];
     // and the handheld drift on top, slow and smooth (the Handheld setting; none for reduced motion)
-    const hand = still ? 0 : this.settings.handheld;
-    const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * this.settings.handheldSpeed;
-    // kept where the ground still covers the window's corners (nearestZ, colHalf)
-    // and, looking down, where the horizon stays on screen below the header (pitchFloor)
-    v.roll = Math.max(-MAX_ROLL, Math.min(MAX_ROLL, v.swayRoll + hand * HANDHELD_AMP[1] * handheld(t, 1)));
+    const hand = still ? 0 : set.handheld;
+    const t = ((typeof performance !== 'undefined' ? performance.now() : 0) / 1000) * set.handheldSpeed;
+    // (rolled no more than lets the tilted horizon fit on screen: rollLimit)
+    const rl = Math.min(MAX_ROLL, rollLimit(v.cw, this.headerBottom() + HORIZON_MARGIN * v.ch, this.ny - HORIZON_LOW * v.ch));
+    v.roll = Math.max(-rl, Math.min(rl, v.swayRoll + hand * HANDHELD_AMP[1] * handheld(t, 1)));
     v.yaw = hand * HANDHELD_AMP[2] * handheld(t, 2);
-    const up = maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH);
-    const down = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch);
-    v.pitch = Math.max(Math.max(-MAX_PITCH, Math.min(down, up)), Math.min(up, v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
-    return Math.abs(tp - v.swayPitch) + Math.abs(tr - v.swayRoll) > 1e-5;
+    // the pitch from the same crane value, on a curve shaped by what the projection allows
+    // now (the horizon between just below the header and above the piano, the ground under
+    // the canvas's bottom corners: pitchRange), leaving room for the handheld drift on top
+    const r = this.pitchRange(), drift = hand * HANDHELD_AMP[0];
+    const lo = Math.min(r[0] + drift, r[1]), hi = Math.max(r[1] - drift, lo);
+    v.swayPitch = still ? cranePitch(0, lo, hi, 0, 0) : cranePitch(v.crane, lo, hi, set.lookUp * set.sway, set.lookDown * set.sway);
+    v.pitch = Math.min(r[1], Math.max(r[0], v.swayPitch + hand * HANDHELD_AMP[0] * handheld(t, 0)));
+    return Math.abs(crane - v.crane) > 1e-4 || Math.abs(tr - v.swayRoll) > 1e-5;
   }
 
-  // The pitch the view allows now: [most down, neutral, most up] in radians. Up: Look up
-  // times sway, no more than keeps ground under the canvas's bottom corners (maxPitch).
-  // Down: Look down times sway, no more than keeps the horizon on screen below the header
-  // (pitchFloor at the current roll). Both leave room for the handheld drift.
-  pitchRange(sway) {
-    const v = this.glView, r = this.pitchSpan, set = this.settings;
-    const drift = set.handheld * HANDHELD_AMP[0];
-    const up = maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH) - drift;
-    const floor = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch) + drift;
-    const mid = Math.min(Math.max(0, floor), up);
-    r[0] = Math.min(mid, Math.max(floor, mid - set.lookDown * sway));
-    r[1] = mid;
-    r[2] = Math.max(mid, Math.min(up, mid + set.lookUp * sway));
+  // The pitch the view may have now, [most down, most up] in radians: the horizon at least
+  // HORIZON_MARGIN of the canvas below the header and HORIZON_LOW above the piano's top
+  // across the canvas at the current roll (pitchFloor, pitchCeil), and the ground under the
+  // canvas's bottom corners (maxPitch).
+  pitchRange() {
+    const v = this.glView, r = this.pitchSpan;
+    const lo = pitchFloor(v.hy, v.f, v.cw, v.vx, v.roll, v.yaw, this.headerBottom() + HORIZON_MARGIN * v.ch);
+    const hi = Math.min(maxPitch(v.f, Math.max(1, v.ch - v.hy), MAX_PITCH), pitchCeil(v.hy, v.f, v.cw, v.vx, v.roll, this.ny - HORIZON_LOW * v.ch));
+    if (lo <= hi) { r[0] = lo; r[1] = hi; } else { r[0] = r[1] = 0.5 * (lo + hi); }
     return r;
   }
 

@@ -31,23 +31,25 @@ export const ADVANCED = {
   mountains: [1, 0, 2],           // the far mountains, times the usual
   detail: [1, 0, 3],              // drifts and sastrugi, times the usual
   fogM: [40, 12, 360],            // how far you see into the night fog, metres (a log slider)
-  eyeM: [1.8, 0.6, 4],            // the camera's height above the snow, metres
-  lowEyeM: [0.4, 0.2, 1.8],       // ... at the look-up extreme, crouching so the trees and sky tower
+  eyeM: [1.8, 0.6, 4],            // the eye's height above the snow with the pointer in the middle, metres
+  lowEyeM: [0.4, 0.2, 1.8],       // ... with the pointer at the bottom (looking up)
+  highAboveM: [5, 0, 30],         // ... with it at the top: this far above the tallest trees (looking down)
   horizon: [0.22, 0.12, 0.35],    // the horizon's height, as a fraction of the window from the top (room to look down below the header)
   lookUp: [0.36, 0, 0.5],         // radians the view tilts up at the window's edge (Camera sway 1)
-  lookDown: [0.14, 0, 0.3],       // radians it tilts down at the other edge (the horizon always stays in view)
+  lookDown: [0.3, 0, 0.6],        // radians it tilts down from high up (the horizon always stays in view)
   rollAmt: [0.14, 0, 0.25],       // radians it rolls at the left or right edge
   swayTau: [0.45, 0.05, 2],       // seconds the sway takes to follow the pointer
   handheldSpeed: [1, 0.25, 3],    // how fast the handheld drift wanders, times the usual
   moonHeight: [9, 2, 60],         // degrees above the horizon: the moon, and the light on the snow
   moonSide: [-35, -80, 80],       // degrees to the side (negative: left)
   terrainM: [81, 15, 90],         // how far out the wavefunction's history reaches, metres (the ring holds 92)
+  treeDensity: [1, 0.25, 2],      // how thick the forests grow, times the default (trees still keep apart)
   treeVariety: [1, 0, 2],         // how much the pines differ: width, taper, a few degrees off upright
   treesBehindM: [7, 2, 15],       // metres behind the viewer trees are planted, to come into view from the edges
 };
-export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow', 'invertY'];
+export const SWITCHES = ['tempo', 'trees', 'gifts', 'giftsFly', 'snow'];
 const LOG = new Set(['speedKmh', 'treeMax', 'presentM', 'fogM']);   // sliders that move in ratios: the input is log2 of the value
-const UNITS = { speedKmh: ' km/h', treeMax: ' m', presentM: ' m', psiM: ' m', markCm: ' cm', fogM: ' m', eyeM: ' m', lowEyeM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
+const UNITS = { speedKmh: ' km/h', treeMax: ' m', presentM: ' m', psiM: ' m', markCm: ' cm', fogM: ' m', eyeM: ' m', lowEyeM: ' m', highAboveM: ' m', terrainM: ' m', treesBehindM: ' m', moonHeight: '°', moonSide: '°' };
 
 export function defaultSettings() {
   const s = {};
@@ -72,13 +74,15 @@ export function clampSettings(x) {
 
 // From a Storage (localStorage), or the defaults when it is missing, empty, unreadable or
 // not JSON.
-export const SETTINGS_VERSION = 3;   // 3: lengths in metres and km/h, under new names (older numbers are dropped)
+export const SETTINGS_VERSION = 4;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane
 export function loadSettings(storage) {
   try {
     const raw = storage ? storage.getItem(SETTINGS_KEY) : null;
     const x = raw ? JSON.parse(raw) : null;
     // version 1 kept the horizon at 0.03, behind the header, leaving no room to look down
     if (x && typeof x === 'object' && x.v !== SETTINGS_VERSION && x.horizon === 0.03) delete x.horizon;
+    // before the crane (version 4), Look down was a pointer tilt of 0.14
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 4) && x.lookDown === 0.14) delete x.lookDown;
     return clampSettings(x);
   } catch {
     return defaultSettings();
@@ -105,9 +109,9 @@ export function saveSettings(storage, s) {
 export const LINK_NAMES = {
   speedKmh: 'sSpeed', tempo: 'sTempo', sway: 'sSway', handheld: 'sHand', bendRoll: 'sBend', treeMax: 'sTree', presentM: 'sGift',
   bgTrees: 'sBg', terrain: 'sTerrain', spectrum: 'sSpec', trees: 'sTrees', gifts: 'sGifts', giftsFly: 'sFly', snow: 'sSnow',
-  invertY: 'sInvY', psiM: 'sPsi', vSurface: 'sV', bandFlat: 'sBand', markCm: 'sMark', mountains: 'sMtn', detail: 'sDrift',
+  highAboveM: 'sHigh', psiM: 'sPsi', vSurface: 'sV', bandFlat: 'sBand', markCm: 'sMark', mountains: 'sMtn', detail: 'sDrift',
   fogM: 'sFog', eyeM: 'sEye', lowEyeM: 'sLow', horizon: 'sHor', lookUp: 'sUp', lookDown: 'sDown', rollAmt: 'sRoll',
-  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety',
+  swayTau: 'sTau', handheldSpeed: 'sHandRate', moonHeight: 'sMoonH', moonSide: 'sMoonS', terrainM: 'sDist', treesBehindM: 'sBehind', treeVariety: 'sVariety', treeDensity: 'sDensity',
 };
 const short = (v) => String(Number.parseFloat(Number(v).toPrecision(5)));
 
@@ -163,9 +167,9 @@ export function applyScene(partial) {
 export function onSceneChange(cb) { listeners.add(cb); return () => listeners.delete(cb); }
 
 const HELP = {
-  invertY: 'Moving the pointer down tilts the view down, raising the horizon (off: it tilts the view up)',
   moonHeight: 'How high the moon hangs: low, it rakes the snow and lights the slopes facing it',
   moonSide: 'Where the moon hangs, left (negative) or right: the snow is lit from there',
+  treeDensity: 'How thick the forests grow, the signal\'s and the background\'s; however thick, no two pines stand on top of each other',
   treeVariety: 'How much each pine differs from the next: its width, its taper, and a few degrees off upright',
   treesBehindM: 'How far behind you the trees are planted, so they are standing long before they come into view',
   terrainM: 'How far out the wavefunction\'s history reaches before it settles into the snowfield',
@@ -180,11 +184,12 @@ const HELP = {
   mountains: 'How tall the far mountains on the horizon stand',
   detail: 'How deep the wind-cut drifts in the snow are',
   fogM: 'How far you see into the night fog',
-  eyeM: 'How high we ride above the snow: higher, and the land lies flatter',
-  lowEyeM: 'How low the view crouches when you look all the way up, so the trees and the sky tower over you',
+  eyeM: 'How high the eye rides above the snow with the pointer in the middle of the window',
+  lowEyeM: 'How low the eye drops, looking up, with the pointer at the bottom: the trees and the sky tower over you',
+  highAboveM: 'How far above the tallest trees the eye rises, looking down over the forest, with the pointer at the top',
   horizon: 'Where the horizon sits, from the window\'s top: lower widens the view down to the keys',
-  lookUp: 'How far the view tilts up after the pointer, showing more sky',
-  lookDown: 'How far the view tilts down after the pointer; the horizon never leaves the window',
+  lookUp: 'How far the view tilts up with the eye low (the pointer at the bottom), showing more sky',
+  lookDown: 'How far the view tilts down with the eye high (the pointer at the top); the horizon never leaves the window',
   rollAmt: 'How far the view rolls after the pointer',
   swayTau: 'How slowly the view follows the pointer, in seconds',
   handheldSpeed: 'How quickly the handheld drift wanders',
@@ -199,8 +204,8 @@ const HELP = {
   giftsFly: 'Presents are thrown in from behind you, tumbling, and land on their marks (otherwise they just appear there)',
   snow: 'Snow falling in the scene, hanging in the air as we pass',
 };
-const LABEL = { treeVariety: 'Tree variety', presentM: 'Present size', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', invertY: 'Invert mouse Y', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', markCm: 'Mark height',
-  mountains: 'Far mountains', detail: 'Drifts', fogM: 'Fog visibility', eyeM: 'Eye height', lowEyeM: 'Low camera when looking up', horizon: 'Horizon height', lookUp: 'Look up', lookDown: 'Look down',
+const LABEL = { treeDensity: 'Tree density', treeVariety: 'Tree variety', presentM: 'Present size', treesBehindM: 'Trees planted behind', treeMax: 'Tallest trees', bgTrees: 'Background trees', moonHeight: 'Moon height', moonSide: 'Moon side', highAboveM: 'High eye height', terrainM: 'Terrain distance', bendRoll: 'Roll with pitch bend', psiM: '|psi|² height', vSurface: 'V surface', bandFlat: 'Band flattening', markCm: 'Mark height',
+  mountains: 'Far mountains', detail: 'Drifts', fogM: 'Fog visibility', eyeM: 'Eye height', lowEyeM: 'Low eye height', horizon: 'Horizon height', lookUp: 'Look up', lookDown: 'Look down',
   rollAmt: 'Roll amount', swayTau: 'Sway smoothing (s)', handheldSpeed: 'Handheld speed', speedKmh: 'Travel speed', tempo: 'Follow the tempo', sway: 'Camera sway', handheld: 'Handheld', terrain: 'Terrain height', spectrum: 'Spectrum on the road', trees: 'Trees', gifts: 'Presents', giftsFly: 'Gifts fly in', snow: 'Falling snow' };
 
 const CSS = `

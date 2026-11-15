@@ -7,7 +7,7 @@
 import {
   projectPoint, worldX, meshRowZ, ridgeRow, specPos, specAdvance, deformCoord, midiFreq,
   noteBinEdges, noteLevels, laneTable, SPEC_RATE, SPEC_ROWS, LANE_W, DEF_U0, DEF_U1,
-  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_FOG, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, toView, handheld, HANDHELD_AMP,
+  tiltPoint, levelOf, treeHeight, packetSites, backgroundTree, mirrorX, BG_WIDTH, BG_DENSITY, SIGNAL_DENSITY, TREES, TREE_FOG, treeClear, TREE_GAP, TREE_NEAR, PRESENT, PRESENT_SIZE, presentLaunchX, presentHeading, giftPos, presentContact, tumbleAt, GIFT_G, vMaterial, P_SCALE, hash01, TREE_MIN_M, DistanceLog, tempoAt, roadSpeed, BASE_SPEED, REFERENCE_QPM, envLevel, releaseTime, envPeak, ENV_DEFAULT, treeLean, giftYaw, LEAN_MAX, nearestZ, maxPitch, skyRay, pitchFloor, pitchCeil, cranePose, cranePitch, rollLimit, toView, handheld, HANDHELD_AMP,
 } from '../gl-scene.js';
 import {
   NoteHighway, NoteLog, LIVE, TRAVEL, approachDepth as depthAt, recedeSpan, depthScale, depthX, depthY, noteRect, songNotes,
@@ -315,7 +315,11 @@ console.log('\n-- the forest: where the trees grow and how tall');
   }
   check(bgOk, 'background trees: off the band, levels and variations in 0..1, the same tree for the same index and distance');
   check(bins[0] < 0.5 * bins[4] && bins[10] > 0.5 * bins[4] && kept > 2000, `a field: thin by the road and filling in further out (${Array.from(bins.slice(0, 12), (x) => x | 0).join(' ')} per unit from the band)`);
-  check(TREES >= (SIGNAL_DENSITY + 2 * BG_DENSITY) * (TREE_FOG[1] + 8) * 0.9, `the pool (${TREES}) holds every tree the fullest forest plants out to the fog, planted 8 behind`);
+  check(TREES >= (2 * SIGNAL_DENSITY + 4 * BG_DENSITY) * (TREE_FOG[1] + 8), `the pool (${TREES}) holds every tree the thickest forest (Tree density 2, Background trees 2) plants out to the fog, planted 8 behind`);
+  // trees keep apart
+  const nr = new Float64Array(3 * 4); nr.set([0, 0, 4, 10, 10, 2]);
+  check(!treeClear(0.5, 0.5, 4, nr, 4) && treeClear(1.7, 0, 4, nr, 4) && !treeClear(10.5, 10, 2, nr, 4) && treeClear(10, 11.2, 2, nr, 4) && TREE_NEAR >= 32,
+    `a new pine stands at least ${TREE_GAP} times the mean of its and its neighbour's heights from the last trees planted`);
 }
 
 console.log('\n-- the packet: <x>, sigma_x, <p>');
@@ -389,8 +393,8 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
 console.log('\n-- scene settings: the Advanced constants');
 {
   const d = defaultSettings();
-  check(d.psiM === 0.5 && d.markCm === 15 && d.fogM === 40 && d.eyeM === 1.8 && d.lowEyeM === 0.4 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.14 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
-    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, marks 15 cm, fog 40 m, eye 1.8 m crouching to 0.4 m), travel 9.7 km/h');
+  check(d.psiM === 0.5 && d.markCm === 15 && d.fogM === 40 && d.eyeM === 1.8 && d.lowEyeM === 0.4 && d.terrainM === 81 && d.speedKmh === 9.7 && d.horizon === 0.22 && d.lookUp === 0.36 && d.lookDown === 0.3 && d.highAboveM === 5 && d.rollAmt === 0.14 && d.swayTau === 0.45 && d.bendRoll === 1,
+    'the Advanced defaults: lengths in metres (|psi|² 0.5 m, marks 15 cm, fog 40 m, eye 1.8 m, 0.4 m low, 5 m over the trees high), travel 9.7 km/h');
   const c = clampSettings({ fogM: 5000, horizon: -1, eyeM: 0.1, rollAmt: 9, swayTau: 0, markCm: 'x' });
   check(c.fogM === ADVANCED.fogM[2] && c.horizon === 0.12 && c.eyeM === 0.6 && c.rollAmt === 0.25 && c.swayTau === 0.05 && c.markCm === 15,
     'each is clamped to a range that keeps the scene whole; junk falls back to the default');
@@ -540,7 +544,7 @@ console.log('\n-- a real camera height: the eye moves, the world keeps its size'
   const V = { cw: 1600, ch: 1000, vx: 800, hy: 220, f: 700 };
   const proj = (p) => [V.vx + (V.f * p[0]) / p[2], V.hy - (V.f * p[1]) / p[2]];
   let worst = 0, lanes = 0;
-  for (const eye of [0.25, 0.6, 1, 1.7]) {
+  for (const eye of [0.22, 0.6, 1, 1.7, 11.1]) {
     // a pine 4 units tall standing 6 out, its foot on the snow (Y = -eye from the eye)
     const foot = proj(toView([1.5, -eye, 6], eye)), top = proj(toView([1.5, -eye + 4, 6], eye));
     worst = Math.max(worst, Math.abs(foot[1] - top[1] - (V.f * 4) / 6));
@@ -549,6 +553,94 @@ console.log('\n-- a real camera height: the eye moves, the world keeps its size'
   }
   check(worst < 1e-9, 'a tree keeps its true height at any eye height: on screen it is f H / Z, perspective alone');
   check(lanes < 1e-9, 'and the snow meets the piano on the near edge at any eye height, the lanes at their keys');
+}
+
+console.log('\n-- the eye moves: the land keeps its heights in true lengths');
+{
+  // the CPU mirror of the snow (what thrown presents land on) at fixed ground points, the eye at 1.8 m and at 0.4 m
+  const ring = new RidgeRing(8, 128), N = 256, full = new Float32Array(SNAP_FLOATS);
+  full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
+  for (let i = 0; i < N; ++i) { const x = -10 + (20 * i) / (N - 1), a = Math.exp(-((x - 3) ** 2)); full[SNAP_HEADER + i] = a; full[SNAP_HEADER + 2 * N + i] = a * a; }
+  for (let j = 0; j < 8; ++j) ring.push(full);
+  const log = new DistanceLog(64);
+  for (let i = 0; i <= 60; ++i) log.record(100 + i / 30, 1.5 * (i / 30));
+  const heightAt = (eyeM, X, w) => {
+    const me = {
+      glView: { psiH: 0.3, look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), gridX0: -6, gridPerX: 10, roadX0: -1, roadW: 2, camRise: 0.02, moundH: 0.08 },
+      settings: { bandFlat: 0.6, detail: 1 }, distLog: log, roadOk: true, dist: 3, lastNow: 102, background: { ring },
+      scene: { markAt: () => 0 },
+    };
+    const ctx = NoteHighway.prototype.mirrorAt.call(me, 1.7);
+    return NoteHighway.prototype.groundMirror.call(me, X, w, ctx);
+  };
+  let worst = 0;
+  for (const [X, w] of [[-4.5, 1.2], [-3.1, 2.5], [4.4, 0.9], [5.2, 3.3], [0.2, 4.5], [-0.6, 6]]) worst = Math.max(worst, Math.abs(heightAt(1.8, X, w) - heightAt(0.4, X, w)));
+  // (with the eye at 20 m the near edge is 11 units out: compare ground beyond it, as the view shows)
+  for (const [X, w] of [[0.2, 27], [-3.1, 30], [4.4, 33]]) worst = Math.max(worst, Math.abs(heightAt(1.8, X, w) - heightAt(20, X, w)));
+  check(worst < 1e-12, `the snow's height at a fixed ground point (off the band) does not change with the eye at 0.4, 1.8 or 20 m, on the band too away from the keys (${worst.toExponential(1)})`);
+}
+
+console.log('\n-- the crane: low and looking up, high and looking down, the horizon always in view');
+{
+  let mono = true, prev = null;
+  for (let i = 0; i <= 40; ++i) {
+    const a = -1 + i / 20, p = cranePose(a, 1.8, 0.4, 20, 0.36, 0.3);
+    if (prev) mono &&= p[0] > prev[0] && p[1] < prev[1];
+    prev = p.slice();
+  }
+  const lo = cranePose(-1, 1.8, 0.4, 20, 0.36, 0.3), mid = cranePose(0, 1.8, 0.4, 20, 0.36, 0.3), hi = cranePose(1, 1.8, 0.4, 20, 0.36, 0.3);
+  check(mono && near(lo[0], 0.4) && near(mid[0], 1.8) && mid[1] === 0 && near(hi[0], 20) && near(lo[1], 0.36) && near(hi[1], -0.3),
+    'eye height rises and pitch falls with the pointer: 0.4 m looking up at the bottom, 1.8 m level in the middle, 20 m looking down at the top');
+  // the horizon between 8% below the header and 15% above the piano, at every pointer height and roll
+  let ok = true, worst = Infinity;
+  for (const [cw, ch, header, pianoTop] of [[1600, 1000, 50, 780], [1920, 1080, 50, 860], [900, 700, 90, 600]]) {
+    const hy = 0.22 * ch, f = pianoTop - hy, vx = cw / 2, top = header + 0.08 * ch, bottom = pianoTop - 0.15 * ch;
+    const rl = rollLimit(cw, top, bottom);
+    for (const want0 of [-0.3, 0, 0.14]) for (let i = 0; i <= 20; ++i) {
+      const roll = Math.max(-rl, Math.min(rl, want0));
+      let l = pitchFloor(hy, f, cw, vx, roll, 0, top), h = Math.min(maxPitch(f, ch - hy), pitchCeil(hy, f, cw, vx, roll, bottom));
+      if (l > h) l = h = 0.5 * (l + h);
+      const p = cranePitch(-1 + i / 10, l, h, 0.36, 0.3);
+      for (const x of [0, cw / 2, cw]) {
+        const y = hy + (f * Math.tan(p)) / Math.cos(roll) + (x - vx) * -Math.tan(roll);
+        worst = Math.min(worst, y - top, bottom - y);
+        ok &&= y >= top - 1e-6 && y <= bottom + 1e-6;
+      }
+    }
+  }
+  check(ok, `the horizon stays between just below the header and above the piano at every pointer height, roll and window (margin ${worst.toFixed(1)} px)`);
+  // one motion: pitch falls as the eye rises over the whole travel, both ending together
+  let together = true;
+  for (let i = 1; i <= 40; ++i) {
+    const a0 = -1 + (i - 1) / 20, a1 = -1 + i / 20;
+    together &&= cranePitch(a1, -0.15, 0.4, 0.36, 0.3) < cranePitch(a0, -0.15, 0.4, 0.36, 0.3) && cranePose(a1, 1.8, 0.4, 20, 0.36, 0.3)[0] > cranePose(a0, 1.8, 0.4, 20, 0.36, 0.3)[0];
+  }
+  check(together && near(cranePitch(1, -0.15, 0.4, 0.36, 0.3), -0.15) && near(cranePitch(-1, -0.15, 0.4, 0.36, 0.3), 0.36) && cranePitch(0, -0.15, 0.4, 0.36, 0.3) === 0,
+    'height and pitch move as one: both change at every step of the crane and reach their ends together, the pitch never cut short');
+}
+
+console.log('\n-- the forest and the land stay put in the world, whatever the eye');
+{
+  // plantTrees as the highway runs it, the same state and signal, the eye at 0.4, 1.8 and 20 m
+  const ring = new RidgeRing(8, 128), N = 256, full = new Float32Array(SNAP_FLOATS);
+  full[SNAP.n] = N; full[SNAP.xMin] = -10; full[SNAP.xMax] = 10; full[SNAP.vDisplayMax] = 1;
+  for (let i = 0; i < N; ++i) { const x = -10 + (20 * i) / (N - 1), a = Math.exp(-((x + 4) ** 2)); full[SNAP_HEADER + i] = a * Math.cos(2 * x); full[SNAP_HEADER + N + i] = a * Math.sin(2 * x); full[SNAP_HEADER + 2 * N + i] = a * a; }
+  for (let j = 0; j < 8; ++j) ring.push(full);
+  const plant = (eyeM) => {
+    const xs = [];
+    const me = {
+      glView: { look: new Float32Array([0.6, 1, 1, 1, 0.045, 1.8 / eyeM, 45]), roadX0: -1, roadW: 2, gridX0: -6, gridPerX: 10, treeMin: 2 / 1.8, treeMax: 15 / 1.8, psiH: 0.3 },
+      settings: { trees: true, bgTrees: 1, treeDensity: 1, treesBehindM: 7 },
+      scene: { groundTravel: () => 0.7, plantTree: (X) => xs.push(+X.toFixed(9)) },
+      roadOk: true, dist: 30, plantNext: 0, bgNext: 0, bgSeq: 0, plantSeq: 0, bgTree: new Float64Array(3), treeX: new Float64Array(3), treeK: new Int32Array(3),
+      nearTrees: new Float64Array(3 * TREE_NEAR), nearHead: 0, rand: (j) => hash01(j * 13 + 5), level: () => 0.8,
+      tryPlant: NoteHighway.prototype.tryPlant,
+    };
+    NoteHighway.prototype.plantTrees.call(me, 0, ring, false);
+    return xs.join(',');
+  };
+  const a = plant(0.4), b = plant(1.8), c = plant(20);
+  check(a.length > 0 && a === b && b === c, `every tree's world X is the same with the eye at 0.4, 1.8 and 20 m (${b.split(',').length} trees)`);
 }
 
 console.log('\n-- the handheld drift: slow and smooth');
