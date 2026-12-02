@@ -141,9 +141,9 @@ int main(int argc, char** argv) {
         double c[kFields];
         for (int k = 0; k < kFields; ++k) c[k] = ctl[f0 * kFields + k] * (1 - w) + ctl[(f0 + 1) * kFields + k] * w;
         const double noise = gauss(rng);
-        double v = c[8] * src[i] + c[9] * 0.25 * noise;
+        double v = c[8] * src[i] + c[9] * 0.125 * noise;  // qs::Voice::kAspirationGain
         for (int r = 0; r < 4; ++r) v = cascade[r].run(v, c[r], c[4 + r], T);
-        const double fr = c[10] * fric.run(noise, c[11], c[12], T) * 0.12;
+        const double fr = c[10] * fric.run(noise, c[11], c[12], T) * 0.06;  // qs::Voice::kFricationGain
         double y = v + fr;
         dcy = y - dcx + dcR * dcy;  // DC blocker: the cascade passes the source's DC at unity
         dcx = y;

@@ -92,6 +92,11 @@ private:
     // Brings the cascade's gain (unity at DC, large at the formant peaks) back to about
     // the engine's level; measured in core/tests/tests.cpp against the dry sound.
     static constexpr double kMakeup = 0.85;
+    // The consonant noise at full aspiration or frication, as gains on unit-variance noise
+    // (tools/choir_filter.cpp uses the same). Set by ear in the browser, 2026-12-01: at
+    // 0.25 and 0.12 every sung word's first consonant came out as a hiss.
+    static constexpr double kAspirationGain = 0.125;
+    static constexpr double kFricationGain = 0.06;
 
     struct Resonator {
         double y1 = 0, y2 = 0;
@@ -141,9 +146,9 @@ private:
 
     double sample(Channel& ch, double in, double noise) {
         const VoiceFrame& c = cur_;
-        double v = c[8] * in + c[9] * 0.25 * noise;
+        double v = c[8] * in + c[9] * kAspirationGain * noise;
         for (int r = 0; r < 4; ++r) v = ch.cascade[r].run(v, c[r], c[4 + r], T_);
-        const double y = (v + c[10] * 0.12 * ch.fric.run(noise, c[11], c[12], T_)) * kMakeup;
+        const double y = (v + c[10] * kFricationGain * ch.fric.run(noise, c[11], c[12], T_)) * kMakeup;
         ch.dcy = y - ch.dcx + dcR_ * ch.dcy;
         ch.dcx = y;
         return std::tanh(ch.dcy);
