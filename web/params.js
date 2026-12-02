@@ -176,46 +176,55 @@ const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'widt
 export const PRESETS = [
   {
     name: 'Harmonic',
+    help: 'A parabolic bowl with the packet started off to one side: it rocks back and forth, and the evenly spaced levels give a clean tone of harmonic partials.',
     physicsOnly: true,
     values: { potential: 0, mapping: 0, output: 0, mass: 1.0, packetPos: 3.0, momentum: 0.0, packetWidth: 0.707, probePos: 3.0 },
   },
   {
     name: 'Square well',
+    help: 'A flat box with steep walls: the packet bounces between them, and the levels spread as n squared, a hollow, glassy tone.',
     physicsOnly: true,
     values: { potential: 1, depth: 30.0, width: 10.0, packetPos: -2.0, momentum: 1.5, packetWidth: 0.7, probePos: 1.3, output: 0 },
   },
   {
     name: 'Double well',
+    help: 'Two dips with a barrier between them: the packet starts in one and tunnels to the other and back, heard as slow beats.',
     physicsOnly: true,
     values: { potential: 2, depth: 3.0, width: 4.0, packetPos: -2.6, momentum: 0.0, packetWidth: 0.45, probePos: -2.0, output: 1 },
   },
   {
     name: 'Barrier box',
+    help: 'How the page opens: a long box with one bump that the moving packet splits on, part reflected and part let through, read as a wavetable (Scan) so you hear its shape change.',
     physicsOnly: true,
     values: { potential: 3, depth: 2.2, width: 3.0, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, mapping: 1, scanSpeed: 4.0, output: 0 },
   },
   {
     name: 'Lattice',
+    help: 'Five equal barriers in the box, a small crystal: each partial becomes a cluster of close partials that beat against each other, a chorus made by the physics.',
     physicsOnly: true,
     values: { potential: 3, mapping: 0, output: 0, barriers: 5, depth: 10.0, width: 0.5, boxWidth: 30.0, packetPos: -7.6, momentum: 2.0, packetWidth: 1.0, probePos: 2.5 },
   },
   {
-    name: 'Rabi',  // Drive to: 1 up, the default
+    name: 'Rabi',
+    help: 'A slightly uneven bowl with the Drive on: the probability swings between the lowest level and the next one up, so the tone slowly breathes, about 1.6 times a second at A3.',  // Drive to: 1 up, the default
     physicsOnly: true,
     values: { potential: 0, mapping: 0, output: 0, anharmonic: 0.02, packetPos: 0.0, momentum: 0.0, packetWidth: 0.707, probePos: 1.0, driveAmount: 0.03 },
   },
   {
     name: 'Tunnel pan',
+    help: 'The double well with an ear in each dip (Position output): as the packet tunnels, the sound moves from one side to the other and back.',
     physicsOnly: true,
     values: { potential: 2, mapping: 0, output: 3, depth: 3.0, width: 4.0, packetPos: -2.0, momentum: 0.0, packetWidth: 0.5, probePos: 2.0 },
   },
   {
     name: 'Split',
+    help: 'The barrier box in Direction output: what gets through the bump goes to the right ear, what bounces off goes to the left.',
     physicsOnly: true,
     values: { potential: 3, mapping: 1, output: 4, depth: 2.2, width: 0.6, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, scanSpeed: 4.0 },
   },
   {
     name: 'Follow',
+    help: 'A packet held in one well of a wide double well, with the listening point riding on it (Follow packet): push it with Packet pos or an LFO on Shift and the sound stays with it.',
     physicsOnly: true,
     values: { potential: 2, mapping: 0, output: 0, depth: 4.0, width: 8.0, packetPos: -4.0, momentum: 0.0, packetWidth: 0.54, probePos: 0.0, probeFollow: 1 },
   },

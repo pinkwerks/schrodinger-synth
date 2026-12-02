@@ -186,7 +186,7 @@ function buildControls() {
   PRESETS.forEach((pr, i) => {
     const b = document.createElement('button');
     b.textContent = pr.name;
-    b.title = 'Sets the potential, packet and readout; keeps LFO, gain and envelope';
+    b.title = `${pr.help}\n\nSets the potential, packet and readout; keeps LFO, gain and envelope.`;
     b.addEventListener('click', () => {
       lastPreset = i;
       params = applyPreset(params, i);
