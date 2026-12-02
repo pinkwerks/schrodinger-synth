@@ -277,7 +277,7 @@ async function copyLink() {
 function loadFromLink() {
   applyScene(decodeScene(location.hash));  // only when the link carries scene settings
   const v = decodeVoices(location.hash);
-  if (v !== null) setVoices(v);  // only when the link carries voices; used and remembered
+  if (v !== null) setVoices(v);  // only when the link carries voices
   const p = decodeParams(location.hash);
   if (!p) return false;
   params = p;
@@ -653,13 +653,13 @@ function onMidiMessage(e) {
 const CHOIR_MIX_DEFAULT = 0.5;
 const CHOIR_OCTAVES = [[-1, '-1'], [0, 'Unison'], [1, '+1'], [2, '+2']];
 const CHOIR_OCTAVE_DEFAULT = 1;
+// The choir starts off on every load (not remembered); Vowel, Mix and Octave are.
 let choir = false;
 let vowel = 0;
 let choirMix = CHOIR_MIX_DEFAULT;
 let choirOctave = CHOIR_OCTAVE_DEFAULT;
+try { localStorage.removeItem('choir'); } catch { /* no storage */ }  // remembered by earlier versions
 try {
-  const c = localStorage.getItem('choir');
-  if (c === '1' || c === '0') choir = c === '1';
   const v = localStorage.getItem('vowel');
   if (v !== null && /^[0-9]$/.test(v) && +v < VOWELS.length) vowel = +v;
   const m = localStorage.getItem('choirMix');
@@ -691,7 +691,6 @@ showChoirControls();
 let voicesBeforeChoir = null;
 $('choir').addEventListener('change', () => {
   choir = !!$('choir').checked;
-  try { localStorage.setItem('choir', choir ? '1' : '0'); } catch { /* no storage */ }
   sendChoir();
   showChoirControls();
   if (choir && voices !== 1) {
@@ -741,17 +740,14 @@ $('vowel').addEventListener('change', () => {
 // ---------------------------------------------------------------- voices
 // How many notes sound at once (the plugin's Voices): Mono, the one engine with last-note
 // priority, or 2 to 8 poly voices, where every part of a song plays (worklet.js, "Voices").
-// Remembered in this browser; a link carries it when it is not the default.
+// Every load starts at VOICES_DEFAULT (not remembered); a link carries it when it is not
+// the default.
 let voices = VOICES_DEFAULT;
-try {
-  const v = localStorage.getItem('voices');
-  if (v !== null && /^[1-8]$/.test(v)) voices = +v;
-} catch { /* no storage */ }
+try { localStorage.removeItem('voices'); } catch { /* no storage */ }  // remembered by earlier versions
 function sendVoices() { if (node) node.port.postMessage({ type: 'voices', value: voices }); }
 function setVoices(v) {
   voices = clampVoices(v);
   $('voices').value = String(voices);
-  try { localStorage.setItem('voices', String(voices)); } catch { /* no storage */ }
   sendVoices();
 }
 VOICE_CHOICES.forEach((name, i) => $('voices').add(new Option(name, String(i + 1))));
@@ -978,7 +974,7 @@ buildControls();
   const linked = decodeParams(location.hash);
   if (linked) params = linked;
   const linkedVoices = decodeVoices(location.hash);
-  if (linkedVoices !== null) setVoices(linkedVoices);  // a link's voices, used and remembered; otherwise the viewer's own stay
+  if (linkedVoices !== null) setVoices(linkedVoices);  // a link's voices; otherwise the default
   setTranspose(decodeTranspose(location.hash));
   applyScene(decodeScene(location.hash));  // a link's scene settings, if it has any; otherwise the viewer's own stay
   onSceneChange(scheduleLinkUpdate);

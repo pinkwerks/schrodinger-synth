@@ -11,10 +11,10 @@
 //   - an unplugged MIDI input releases its notes; the song controls give focus back;
 //   - the song mode (Once / Loop song / Play all) defaults to Play all, is remembered,
 //     and decides what happens at a song's end;
-//   - the Choir toggle (off by default), Vowel, Mix (0.5) and Octave (+1) are remembered
+//   - the Choir toggle (off on every load), Vowel, Mix (0.5) and Octave (+1); the last three are remembered
 //     and reach the worklet, Mix and Octave dimmed while the choir is off; a song posts its choir timeline at its own times, untouched by
 //     transposition, and Stop sends voiceClear;
-//   - Voices (Mono, 2 to 8, default 4) has the plugin's hover help, is remembered, reaches the
+//   - Voices (Mono, 2 to 8, 6 on every load) has the plugin's hover help, reaches the
 //     worklet, and travels in the link when it is not the default; a link's voices are used.
 //
 //   Further runs of this file (SMOKE_STORED) boot with Mix, Octave and Voices already in
@@ -163,7 +163,7 @@ const midiModule = await import('../midi.js');
 const stored = new Map();
 Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
-  value: { getItem: (k) => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => { stored.set(k, String(v)); } },
+  value: { getItem: (k) => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => { stored.set(k, String(v)); }, removeItem: (k) => { stored.delete(k); } },
 });
 // a run that boots with these already stored: { stored: {key: value}, mix, octave } (what the page should end up with)
 const preStored = process.env.SMOKE_STORED ? JSON.parse(process.env.SMOKE_STORED) : null;
@@ -192,7 +192,7 @@ check(document.getElementById('presets').children.length === 9, 'nine preset but
 const $ = (id) => document.getElementById(id);
 if (preStored) {
   const { mix, octave, voices = 6 } = preStored;
-  check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave) && $('voices').value === String(voices),
+  check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave) && $('voices').value === String(voices) && $('choir').checked !== true,
     `stored ${JSON.stringify(preStored.stored)}: the controls open on Mix ${$('choirMix').value}, Octave ${$('choirOctave').value} and Voices ${$('voices').value} (want ${mix}, ${octave}, ${voices})`);
   await fire($('audio'), 'click');
   for (let i = 0; i < 50 && !nodePort; ++i) await tick();
@@ -459,7 +459,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   $('choir').checked = true;
   await fire($('choir'), 'change');
   const monoSent = nodeMessages.slice(at).map((x) => x.m).some((m) => m.type === 'voices' && m.value === 1);
-  check(voicesBefore !== '1' && $('voices').value === '1' && stored.get('voices') === '1' && monoSent,
+  check(voicesBefore !== '1' && $('voices').value === '1' && !stored.has('voices') && monoSent,
     `Choir on switches Voices from ${voicesBefore} to Mono, so every note sings`);
   for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
   check(!/voices=/.test(String(location.hash)), `the choir's Mono stays out of the link (${location.hash})`);
@@ -474,9 +474,9 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   $('choirOctave').value = '-1';
   await fire($('choirOctave'), 'change');
   const sent = nodeMessages.slice(at).map((x) => x.m);
-  check(stored.get('choir') === '1' && stored.get('vowel') === '2' && sent.some((m) => m.type === 'choir' && m.on === true) &&
+  check(!stored.has('choir') && stored.get('vowel') === '2' && sent.some((m) => m.type === 'choir' && m.on === true) &&
     sent.some((m) => m.type === 'voiceVowel' && m.index === 2) && $('choir').blurs >= 1 && $('vowel').blurs >= 1,
-    'Choir on and Vowel ee are remembered, sent to the worklet, and give the keys back');
+    'Choir on and Vowel ee are sent to the worklet and give the keys back; Vowel is remembered, Choir is not');
   check(lit && live.length === 1 && live[0].value === 0.8 && unstored && stored.get('choirMix') === '0.8' && stored.get('choirOctave') === '-1' &&
     sent.some((m) => m.type === 'choirOctave' && m.value === -1) && $('choirMix').blurs >= 1 && $('choirOctave').blurs >= 1 &&
     !/choir|mix/i.test(String(location.hash)),
@@ -511,9 +511,9 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('transposeReset'), 'click');
   $('choir').checked = false;
   await fire($('choir'), 'change');
-  check(stored.get('choir') === '0' && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
-    'Choir off is remembered, and Mix and Octave are dimmed again');
-  check($('voices').value === voicesBefore && stored.get('voices') === voicesBefore, `Choir off gives Voices back (${voicesBefore})`);
+  check(!stored.has('choir') && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
+    'Choir off: Mix and Octave are dimmed again');
+  check($('voices').value === voicesBefore, `Choir off gives Voices back (${voicesBefore})`);
   // Voices picked by hand while the choir is on stays when the choir goes off
   $('choir').checked = true;
   await fire($('choir'), 'change');
@@ -580,25 +580,25 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('play'), 'click');  // Stop
 }
 
-// ---- Voices: remembered, sent, in the link only when not the default; a link's voices are used
+// ---- Voices: sent, never remembered, in the link only when not the default; a link's voices are used
 {
   let at = nodeMessages.length;
   $('voices').value = '8';
   await fire($('voices'), 'change');
   for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
   const sent = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'voices');
-  check(stored.get('voices') === '8' && sent.length === 1 && sent[0].value === 8 && $('voices').blurs >= 1 && /(^|&|#)voices=8(&|$)/.test(String(location.hash)),
-    `Voices 8 is remembered, sent to the worklet, gives the keys back and is in the link (${location.hash})`);
+  check(!stored.has('voices') && sent.length === 1 && sent[0].value === 8 && $('voices').blurs >= 1 && /(^|&|#)voices=8(&|$)/.test(String(location.hash)),
+    `Voices 8 is sent to the worklet (not remembered), gives the keys back and is in the link (${location.hash})`);
   $('voices').value = '6';
   await fire($('voices'), 'change');
   for (let i = 0; i < 70; ++i) await tick();
-  check(stored.get('voices') === '6' && !/voices=/.test(String(location.hash)), 'back at the default (6), the link leaves Voices out');
+  check(!stored.has('voices') && !/voices=/.test(String(location.hash)), 'back at the default (6), the link leaves Voices out');
   at = nodeMessages.length;
   location.hash = '#v=2&voices=1';
   for (const fn of winListeners.hashchange || []) fn();
   const fromLink = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'voices');
-  check($('voices').value === '1' && stored.get('voices') === '1' && fromLink.length === 1 && fromLink[0].value === 1,
-    "a link carrying voices=1 sets Mono, remembers it and sends it");
+  check($('voices').value === '1' && !stored.has('voices') && fromLink.length === 1 && fromLink[0].value === 1,
+    "a link carrying voices=1 sets Mono and sends it");
 }
 
 // ---- previous and next song, then Reset all
@@ -641,8 +641,8 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
     'Reset all also restores the choir (Mix 0.5, Octave +1, Vowel ah), the plot fade and the hidden synth panel');
 }
 
-// ---- Mix, Octave and Voices read back from storage at load: valid values, then junk (the defaults)
-for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1', voices: '1' }, mix: 0.3, octave: -1, voices: 1 },
+// ---- Mix and Octave read back from storage at load (valid values, then junk: the defaults); a Voices or Choir stored by an earlier version is ignored
+for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1', voices: '1', choir: '1' }, mix: 0.3, octave: -1, voices: 6 },
   { stored: { choirMix: '7', choirOctave: 'abc', voices: '9' }, mix: 0.5, octave: 1, voices: 6 },
   { stored: { choirMix: 'abc', choirOctave: '7', voices: 'x' }, mix: 0.5, octave: 1, voices: 6 }]) {
   let out = '', ok = true;

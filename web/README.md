@@ -71,8 +71,8 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   its choir's second engine included (see Choir). Scan presets are not capped. A
   change of Voices applies at once: notes keep sounding where they started, leaving poly
   fades its voices out over 5 ms, and Mono is then bit for bit what it always was. The plot
-  shows the melody while it sounds, otherwise the newest poly voice. Voices is remembered in
-  this browser, and a link carries it (`voices=`) when it is not the default.
+  shows the melody while it sounds, otherwise the newest poly voice. Every load starts at
+  6 voices, and a link carries Voices (`voices=`) when it is not the default.
   Cost, in microseconds per 128-sample quantum (2667 is real time at 48 kHz), Harmonic, the
   whole worklet on the development laptop (2026-11-15, load average 8 to 20 from other
   work), mean over 1 to 4 s, Node 24 and Chrome 157 headless (an OfflineAudioContext, no
@@ -130,8 +130,8 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   fades out across the gap. The consonant noise follows Gain (at full level from the
   default 0.5 up). Transposition leaves the formants where they are. Turning the choir
   on or off fades over one 128-sample block.
-  All four settings are remembered in this browser and are not part of the link.
-  The choir is off by default: on the default Harmonic preset (Re / Im) the vowels hardly
+  Vowel, Mix and Octave are remembered in this browser; the choir itself starts off on every
+  load. None of the four is part of the link. The choir is off by default: on the default Harmonic preset (Re / Im) the vowels hardly
   differ (power 300-600 Hz over 800-1100 Hz, ee against ah, is 1.0 to 1.2 times, against
   280 to 9600 times on Square well, Double well and Barrier box), and on those four presets the choir alone
   (Mix 1) moves by -13 to +15 dB with the vowel and the note, with 14% of samples in the
