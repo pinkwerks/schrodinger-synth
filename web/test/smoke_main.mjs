@@ -619,6 +619,12 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('keyUp'), 'click');
   $('voices').value = '3';
   await fire($('voices'), 'change');
+  $('choirMix').value = '0.9';
+  await fire($('choirMix'), 'change');
+  $('plotFade').checked = false;
+  await fire($('plotFade'), 'change');
+  await fire($('synthToggle'), 'click');  // hides the synth panel
+  const hidden = document.body.classList.contains('synth-hidden');
   at = nodeMessages.length;
   await fire($('resetAll'), 'click');
   for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
@@ -627,6 +633,10 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   check($('play').textContent === 'Play' && $('transposeReset').textContent === 'Key 0, Oct 0' && $('voices').value === '6' &&
     pm && pm.values[0] === 3 && pm.values[1] === 1 && !/v=/.test(String(location.hash)) && $('resetAll').blurs >= 1,
     `Reset all stops the song and goes back to the Barrier box, Key 0, Voices 6 and an address with no settings (${location.hash})`);
+  check(hidden && !document.body.classList.contains('synth-hidden') && $('plotFade').checked === true && stored.get('plotFade') === '1' &&
+    $('choirMix').value === '0.5' && stored.get('choirMix') === '0.5' && sent.some((m) => m.type === 'choirMix' && m.value === 0.5) &&
+    $('choirOctave').value === '1' && $('vowel').value === '0',
+    'Reset all also restores the choir (Mix 0.5, Octave +1, Vowel ah), the plot fade and the hidden synth panel');
 }
 
 // ---- Mix, Octave and Voices read back from storage at load: valid values, then junk (the defaults)

@@ -207,23 +207,29 @@ function buildControls() {
 
 // ---------------------------------------------------------------- layer toggles
 // Synth hides the panel (the piano stays), Scene hides the background canvas. Each is
-// remembered in this browser and is not part of the link.
+// remembered in this browser and is not part of the link. showLayers() shows both (Reset all).
+const layerSetters = [];
 for (const [id, cls] of [['synthToggle', 'synth-hidden'], ['sceneToggle', 'scene-hidden']]) {
   const btn = $(id);
-  const show = (on) => {
+  let on = true;
+  const show = (v) => {
+    on = v;
     document.body.classList.toggle(cls, !on);
     btn.setAttribute('aria-pressed', String(on));
   };
-  let on = true;
   try { on = localStorage.getItem(id) !== '0'; } catch { /* no storage */ }
   show(on);
-  btn.addEventListener('click', () => {
-    on = !on;
-    show(on);
+  const set = (v) => {
+    show(v);
     try { localStorage.setItem(id, on ? '1' : '0'); } catch { /* no storage */ }
+  };
+  layerSetters.push(set);
+  btn.addEventListener('click', () => {
+    set(!on);
     btn.blur();  // give the keys back to play
   });
 }
+const showLayers = () => { for (const set of layerSetters) set(true); };
 
 // ---------------------------------------------------------------- shareable link
 // The settings live in the URL fragment (see encodeParams in params.js): kept up to
@@ -443,11 +449,15 @@ const plot = new PlotView($('plot'));
   plot.fade = on;
   $('plotFade').checked = on;
   $('plotFade').addEventListener('change', () => {
-    plot.fade = $('plotFade').checked;
-    try { localStorage.setItem('plotFade', plot.fade ? '1' : '0'); } catch { /* no storage */ }
-    plotDirty = true;
+    setPlotFade($('plotFade').checked);
     $('plotFade').blur();  // give the keys back to play
   });
+}
+function setPlotFade(on) {
+  plot.fade = on;
+  $('plotFade').checked = on;
+  try { localStorage.setItem('plotFade', on ? '1' : '0'); } catch { /* no storage */ }
+  plotDirty = true;
 }
 // the background scenery, drawn by the highway under its road (one animated background
 // layer); its near edge is the piano's top, as the road's
@@ -896,11 +906,12 @@ for (const [id, d] of [['prevSong', -1], ['nextSong', 1]]) {
   $(id).addEventListener('click', () => { stepSong(d); $(id).blur(); });  // give the keys back to play
 }
 
-// Reset all: what a fresh page with no link opens on. The sound (START), transposition,
-// Voices and the scene go back to their defaults, the song and every note stop, and the
-// address loses its fragment. What is remembered in this browser and never in a link
-// (Choir, Vowel, Mix, Octave, the song mode, the layer toggles) stays; with the choir on,
-// Voices stays Mono and gives back the default when the choir goes off.
+// Reset all: the sound (START), transposition, Voices, the choir's Mix, Octave and Vowel,
+// and every visual setting (the scene, the plot's fade, both layers shown, the WebGL
+// renderer) go back to their defaults, the song and every note stop, and the address loses
+// its fragment. Choir on or off and the song mode stay; with the choir on, Voices stays
+// Mono and gives back the default when the choir goes off. Leaving the 2D renderer needs
+// a fresh canvas, so from there Reset all reloads the page.
 $('resetAll').addEventListener('click', () => {
   if (player.playing) { player.stop(); songStopped(); }
   allNotesOff();
@@ -908,10 +919,31 @@ $('resetAll').addEventListener('click', () => {
   params = { ...START };
   setTranspose({ key: 0, oct: 0 });
   if (choir) { setVoices(1); voicesBeforeChoir = VOICES_DEFAULT; } else { setVoices(VOICES_DEFAULT); voicesBeforeChoir = null; }
+  setChoirMix(CHOIR_MIX_DEFAULT);
+  $('choirMix').value = String(CHOIR_MIX_DEFAULT);
+  choirOctave = CHOIR_OCTAVE_DEFAULT;
+  $('choirOctave').value = String(choirOctave);
+  sendChoirOctave();
+  vowel = 0;
+  $('vowel').value = '0';
+  sendVowel();
+  try {
+    localStorage.setItem('choirMix', String(choirMix));
+    localStorage.setItem('choirOctave', String(choirOctave));
+    localStorage.setItem('vowel', String(vowel));
+  } catch { /* no storage */ }
   applyScene(defaultSettings());
+  setPlotFade(true);
+  showLayers();
   refreshControls();
   paramsChanged();  // rewrites the address: no fragment, as everything in it is back at its default
   $('resetAll').blur();
+  if (renderer2d) {
+    try { localStorage.setItem(RENDERER_KEY, 'auto'); } catch { return; }
+    if (linkTimer !== null) { clearTimeout(linkTimer); linkTimer = null; }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* sandboxed frame */ }
+    location.reload();
+  }
 });
 
 // Space plays or stops the selected song, wherever the focus is, except while typing
