@@ -2,7 +2,8 @@
 // without a browser. Not a rendering test: canvases are stubs. It checks that:
 //   - main.js and every module it imports load and boot;
 //   - qs.wasm is fetched and the analysis worker protocol publishes an eRef;
-//   - Start audio builds the worklet node and sends params + eRef;
+//   - the first click anywhere builds the worklet node and sends params + eRef, and
+//     shows the pause button;
 //   - a computer-keyboard key sends noteOn / noteOff with a velocity;
 //   - a preset button changes params and re-runs analysis (0 published first);
 //   - a snapshot from the real engine goes through the frame loop and is recycled;
@@ -95,6 +96,7 @@ globalThis.location = { hash: '#v=1&potential=3&mapping=1&depth=2.2&lfoSync=1&lf
 globalThis.history = { replaceState: (_s, _t, url) => { globalThis.location.hash = String(url); } };
 const winListeners = {};
 globalThis.addEventListener = (type, fn) => { (winListeners[type] ??= []).push(fn); };
+globalThis.removeEventListener = (type, fn) => { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); };
 globalThis.document = {
   getElementById: (id) => { if (!byId.has(id)) byId.set(id, fakeElement(id)); return byId.get(id); },
   createElement: () => fakeElement(),
@@ -217,9 +219,11 @@ check($('choirMix').value === '0.5' && $('choirOctave').value === '1' && $('choi
     "Voices offers Mono and 2 to 8 and defaults to 4, with the plugin's hover help and a line on what it means for songs");
 }
 
-await fire(document.getElementById('audio'), 'click');
+// the first pointerdown anywhere on the page starts audio (main.js unlockAudio)
+for (const fn of [...(winListeners.pointerdown || [])]) fn({ target: {}, preventDefault() {} });
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
-check(nodePort !== null, 'Start audio creates the worklet node');
+check(nodePort !== null && document.getElementById('audio').hidden === false,
+  'the first click anywhere creates the worklet node and shows the pause button');
 const types = nodeMessages.map((x) => x.m.type);
 check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
 check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
