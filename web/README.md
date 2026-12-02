@@ -140,7 +140,9 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   so on Probe presets the two engines together take at most 6 steps per sample, what the
   dearest single note takes: where the chosen octave would pass that, the choir sings
   the nearest octave towards unison that fits (on Harmonic, +2 sings +1 from E4 up, +1
-  and +2 sing in unison from E5 up, and -1 from E6 up). With Voices 2 to 8 the choir sings
+  and +2 sing in unison from E5 up, and -1 from E6 up). Turning the choir on switches
+  Voices to Mono, where every note sings, and turning it off gives back the count it
+  replaced, unless Voices was changed in between. With Voices 2 to 8 the choir sings
   a built-in song's melody only (its own voice: the other parts, the keys, the piano and
   MIDI play plain), and the melody and the second engine together take at most 3 steps
   (the melody's cap), the second engine never capped: on Harmonic, +1 and +2 sing +1 up to

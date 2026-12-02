@@ -672,11 +672,24 @@ $('choirMix').value = String(choirMix);
 $('choirOctave').value = String(choirOctave);
 $('choir').checked = choir;
 showChoirControls();
+// The choir sings only what the mono engine plays: with 2 to 8 voices that is a song's
+// melody, and the keys, piano and MIDI play plain. So turning the choir on switches to
+// Mono, where every note sings, and turning it off gives back the voices it replaced,
+// unless Voices was changed in between.
+let voicesBeforeChoir = null;
 $('choir').addEventListener('change', () => {
   choir = !!$('choir').checked;
   try { localStorage.setItem('choir', choir ? '1' : '0'); } catch { /* no storage */ }
   sendChoir();
   showChoirControls();
+  if (choir && voices !== 1) {
+    voicesBeforeChoir = voices;
+    setVoices(1);
+    scheduleLinkUpdate();
+  } else if (!choir && voicesBeforeChoir !== null) {
+    if (voices === 1) { setVoices(voicesBeforeChoir); scheduleLinkUpdate(); }
+    voicesBeforeChoir = null;
+  }
   $('choir').blur();  // give the keys back to play
 });
 function setChoirMix(v) {
@@ -736,6 +749,7 @@ $('voicesLabel').title = `${helpFor('voices')}\n\nSongs: in Mono only the melody
 $('voices').addEventListener('change', () => {
   const v = +$('voices').value;
   if (v >= 1 && v <= VOICE_CHOICES.length) {
+    voicesBeforeChoir = null;  // chosen by hand: turning the choir off leaves it
     setVoices(v);
     scheduleLinkUpdate();
   }

@@ -450,8 +450,12 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   const { decodeVoice } = await import('../voice.js');
   const tl = decodeVoice(SONGS[0].voice, VOICE_PALETTE, VOICE_TICK);
   const at = nodeMessages.length;
+  const voicesBefore = $('voices').value;
   $('choir').checked = true;
   await fire($('choir'), 'change');
+  const monoSent = nodeMessages.slice(at).map((x) => x.m).some((m) => m.type === 'voices' && m.value === 1);
+  check(voicesBefore !== '1' && $('voices').value === '1' && stored.get('voices') === '1' && monoSent,
+    `Choir on switches Voices from ${voicesBefore} to Mono, so every note sings`);
   $('vowel').value = '2';
   await fire($('vowel'), 'change');
   const lit = !$('choirMixLabel').classList.contains('inactive') && !$('choirOctaveLabel').classList.contains('inactive');
@@ -502,6 +506,17 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   await fire($('choir'), 'change');
   check(stored.get('choir') === '0' && $('choirMixLabel').classList.contains('inactive') && $('choirOctaveLabel').classList.contains('inactive'),
     'Choir off is remembered, and Mix and Octave are dimmed again');
+  check($('voices').value === voicesBefore && stored.get('voices') === voicesBefore, `Choir off gives Voices back (${voicesBefore})`);
+  // Voices picked by hand while the choir is on stays when the choir goes off
+  $('choir').checked = true;
+  await fire($('choir'), 'change');
+  $('voices').value = '3';
+  await fire($('voices'), 'change');
+  $('choir').checked = false;
+  await fire($('choir'), 'change');
+  check($('voices').value === '3', 'Voices chosen while the choir is on stays when it goes off');
+  $('voices').value = voicesBefore;
+  await fire($('voices'), 'change');
 }
 
 // ---- song mode: what happens at the end of a song
