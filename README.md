@@ -170,8 +170,8 @@ scan by a second reader, and each part against the scan. Greensleeves is the mel
 | Shchedryk (Leontovych) | the whole piece, all four voices; the source of Carol of the Bells | https://imslp.org/wiki/Special:ReverseLookup/304704 |
 | Greensleeves | the early Folger lute version, not the tune as usually sung | https://imslp.org/wiki/Special:ReverseLookup/895787 |
 
-Jingle Bells (chorus and full) is the tune as usually sung today, written from memory.
-The scans are not redistributed here.
+`scores/` also keeps Jingle Bells (chorus and full), the tune as usually sung today, written
+from memory; it is not among the built-in songs. The scans are not redistributed here.
 
 ## Licence
 

@@ -321,11 +321,16 @@ check(!!scenery && scenery.version > sceneryVersion && hwImages[0] === scenery.c
   frame(6 + TRAVEL + 0.1);
   check(bars().length === 0, 'and is gone after it has travelled to the far end');
 
-  // Play the first song (index 0 is selected at boot)
+  // The list opens on One Horse Open Sleigh. These checks play Greensleeves, one
+  // part, so the notes posted match the file's note-ons one to one.
+  check(document.getElementById('song').value === '0' && SONGS[0].file.endsWith('/one_horse_open_sleigh.mid'),
+    `the song list opens on One Horse Open Sleigh (${SONGS[0].title})`);
+  const ONE_PART = SONGS.findIndex((x) => x.file.endsWith('/greensleeves_familiar.mid'));
+  document.getElementById('song').value = String(ONE_PART);
   const t0 = audioCtx.currentTime + 0.1;  // SongPlayer's default start delay
   await fire(document.getElementById('play'), 'click');
-  const evOn = parseMidi(base64ToBytes(SONGS[0].b64)).events.filter((e) => e.type === 'noteOn');
-  const sn = songNotes(parseMidi(base64ToBytes(SONGS[0].b64)));
+  const evOn = parseMidi(base64ToBytes(SONGS[ONE_PART].b64)).events.filter((e) => e.type === 'noteOn');
+  const sn = songNotes(parseMidi(base64ToBytes(SONGS[ONE_PART].b64)));
   frame(t0 - 0.05);
   const ahead = (now) => { let n = 0; for (let i = 0; i < sn.count; ++i) if (t0 + sn.end[i] > now && t0 + sn.start[i] < now + TRAVEL) n++; return n; };
   // everything is left behind: a song note appears at its key when it sounds and travels away

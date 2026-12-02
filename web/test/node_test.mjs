@@ -655,7 +655,7 @@ console.log('\n-- note highway (approach and recede mappings, song window, loop 
   // Against the real scheduler: every note it posts (loop pass 2 included) is on the
   // road 2 s before its time, far beyond the 0.3 s scheduling lookahead, reaches the
   // near edge exactly at its time, and is not shown more than TRAVEL s ahead.
-  for (const s of SONGS.filter((x) => /jingle_bells\.mid|one_horse/.test(x.file))) {
+  for (const s of SONGS.filter((x) => /greensleeves_familiar\.mid|one_horse/.test(x.file))) {
     const song = parseMidi(base64ToBytes(s.b64));
     const notes = songNotes(song);
     let t = 10, timerFn = null;
@@ -1570,7 +1570,7 @@ console.log('\n-- choir: embedded timelines, qs::Voice wasm vs native, worklet t
 
   // ---- the player posts the timeline with the notes: same t0, same pass offsets
   {
-    for (const name of ['o_holy_night', 'jingle_bells']) {
+    for (const name of ['o_holy_night', 'greensleeves_familiar']) {
       const s = SONGS.find((x) => x.file === `songs/${name}.mid`);
       const song = parseMidi(base64ToBytes(s.b64));
       song.voice = decodeVoice(s.voice, VOICE_PALETTE, VOICE_TICK);
