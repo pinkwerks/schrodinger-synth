@@ -238,8 +238,10 @@ let lastPreset = START_PRESET;  // the preset Reset returns to
 let linkTimer = null;
 // The page's own address with the settings' fragment; no fragment at all for the
 // opening settings (START, no transposition), so Reset leaves a clean address.
+// While the choir is on, Voices is its Mono and stays out of the link: the choir is not in
+// the link, so voices=1 would only open the sound in Mono without it.
 function linkUrl() {
-  const q = new URLSearchParams(encodeLink(params, transpose, voices));
+  const q = new URLSearchParams(encodeLink(params, transpose, choir ? VOICES_DEFAULT : voices));
   for (const [k, v] of encodeScene(highway.settings)) q.set(k, v);  // the scene's look, what differs from its defaults
   const frag = q.toString();
   return frag === `v=${LINK_VERSION}` ? location.pathname + location.search : '#' + frag;
@@ -695,11 +697,11 @@ $('choir').addEventListener('change', () => {
   if (choir && voices !== 1) {
     voicesBeforeChoir = voices;
     setVoices(1);
-    scheduleLinkUpdate();
   } else if (!choir && voicesBeforeChoir !== null) {
-    if (voices === 1) { setVoices(voicesBeforeChoir); scheduleLinkUpdate(); }
+    if (voices === 1) setVoices(voicesBeforeChoir);
     voicesBeforeChoir = null;
   }
+  scheduleLinkUpdate();  // Voices leaves or rejoins the link with the choir
   $('choir').blur();  // give the keys back to play
 });
 function setChoirMix(v) {

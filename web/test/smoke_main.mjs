@@ -461,6 +461,8 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   const monoSent = nodeMessages.slice(at).map((x) => x.m).some((m) => m.type === 'voices' && m.value === 1);
   check(voicesBefore !== '1' && $('voices').value === '1' && stored.get('voices') === '1' && monoSent,
     `Choir on switches Voices from ${voicesBefore} to Mono, so every note sings`);
+  for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
+  check(!/voices=/.test(String(location.hash)), `the choir's Mono stays out of the link (${location.hash})`);
   $('vowel').value = '2';
   await fire($('vowel'), 'change');
   const lit = !$('choirMixLabel').classList.contains('inactive') && !$('choirOctaveLabel').classList.contains('inactive');
