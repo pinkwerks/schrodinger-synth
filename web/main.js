@@ -5,8 +5,8 @@
 import {
   PRESETS, DEFAULTS, FLOATS, BOOLS, CHOICES, CHOICE_NAMES, RATIOS, LFO_RATIOS, LFO_RATIO_LABELS, GROUPS,
   STEPS, DRIVE_STEPS, DRIVE_STEP_LABELS, TARGETS, LFO_TARGETS, LFO_TARGET_IDS,
-  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, resetPreset, decodeParams, SHOWN_WHEN, TARGET_SHOWN_WHEN,
-  TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, START_PRESET, LINK_VERSION,
+  toNormalised, fromNormalised, ratioIndex, roundParam, applyPreset, decodeParams, SHOWN_WHEN, TARGET_SHOWN_WHEN,
+  TRANSPOSE, clampTranspose, transposeSemitones, transposeNote, encodeLink, decodeTranspose, START, LINK_VERSION,
   VOICE_CHOICES, VOICES_DEFAULT, clampVoices, decodeVoices,
 } from './params.js';
 import { packParams } from './qs-api.js';
@@ -188,7 +188,6 @@ function buildControls() {
     b.textContent = pr.name;
     b.title = `${pr.help}\n\nSets the potential, packet and readout; keeps LFO, gain and envelope.`;
     b.addEventListener('click', () => {
-      lastPreset = i;
       params = applyPreset(params, i);
       refreshControls();
       paramsChanged();
@@ -196,12 +195,6 @@ function buildControls() {
     presetHost.appendChild(b);
   });
 
-  $('reset').addEventListener('click', () => {
-    params = resetPreset(lastPreset);
-    refreshControls();
-    paramsChanged();
-    $('reset').blur();
-  });
   $('share').addEventListener('click', copyLink);
 }
 
@@ -234,10 +227,9 @@ const showLayers = () => { for (const set of layerSetters) set(true); };
 // ---------------------------------------------------------------- shareable link
 // The settings live in the URL fragment (see encodeParams in params.js): kept up to
 // date as you play, so the address bar is always a link to the current sound.
-let lastPreset = START_PRESET;  // the preset Reset returns to
 let linkTimer = null;
 // The page's own address with the settings' fragment; no fragment at all for the
-// opening settings (START, no transposition), so Reset leaves a clean address.
+// opening settings (START, no transposition), so Reset all leaves a clean address.
 // While the choir is on, Voices is its Mono and stays out of the link: the choir is not in
 // the link, so voices=1 would only open the sound in Mono without it.
 function linkUrl() {
@@ -913,7 +905,6 @@ for (const [id, d] of [['prevSong', -1], ['nextSong', 1]]) {
 $('resetAll').addEventListener('click', () => {
   if (player.playing) { player.stop(); songStopped(); }
   allNotesOff();
-  lastPreset = START_PRESET;
   params = { ...START };
   setTranspose({ key: 0, oct: 0 });
   if (choir) { setVoices(1); voicesBeforeChoir = VOICES_DEFAULT; } else { setVoices(VOICES_DEFAULT); voicesBeforeChoir = null; }

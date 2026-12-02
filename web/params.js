@@ -172,7 +172,7 @@ const PHYSICS_FIELDS = ['potential', 'mapping', 'output', 'mass', 'depth', 'widt
 
 // The plugin presets set only the physics fields, starting from the engine
 // defaults, and leave the LFO, gain and envelope as they are (applyPreset).
-// resetPreset() is the web version's Reset: the preset plus defaults everywhere else.
+// resetPreset() is the preset plus defaults everywhere else (START, and Reset all).
 export const PRESETS = [
   {
     name: 'Harmonic',
@@ -230,14 +230,14 @@ export const PRESETS = [
   },
 ];
 
-// Reset: every parameter back to its default, then preset `index` (or none, -1).
+// Every parameter back to its default, then preset `index` (or none, -1).
 export function resetPreset(index) {
   const base = Object.fromEntries(Object.entries(DEFAULTS).map(([k, v]) => [k, roundParam(k, v)]));
   return index >= 0 && index < PRESETS.length ? applyPreset(base, index) : base;
 }
 
-// The page opens on this preset, and Reset returns to it until another preset is
-// picked. Links store only what differs from START, so the opening sound is no fragment.
+// The page opens on this preset, and Reset all returns to it. Links store only what
+// differs from START, so the opening sound is no fragment.
 export const START_PRESET = 3;  // Barrier box, as the plugin's uiDefaults()
 
 // Returns the full parameter set after applying preset `index` to `current`.
