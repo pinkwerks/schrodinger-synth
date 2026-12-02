@@ -359,9 +359,12 @@ console.log('\n-- scene settings: stored, clamped, defaulted');
   store.set(SETTINGS_KEY, '{not json');
   check(JSON.stringify(loadSettings(storage)) === JSON.stringify(d), 'unreadable storage gives the defaults');
   store.set(SETTINGS_KEY, JSON.stringify({ v: 14, craneTau: 1.5 }));
+  const olderDefault = loadSettings(storage).craneTau;
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 15, craneTau: 0.8 }));
   const oldDefault = loadSettings(storage).craneTau;
-  store.set(SETTINGS_KEY, JSON.stringify({ v: 14, craneTau: 2.5 }));
-  check(d.craneTau === 0.8 && oldDefault === 0.8 && loadSettings(storage).craneTau === 2.5, 'Crane smoothing: 0.8 s by default; one saved at the old default 1.5 s gives way to it, one the user set stays');
+  store.set(SETTINGS_KEY, JSON.stringify({ v: 15, craneTau: 2.5 }));
+  check(d.craneTau === 3 && olderDefault === 3 && oldDefault === 3 && loadSettings(storage).craneTau === 2.5,
+    'Crane smoothing: 3 s by default; one saved at an old default (1.5 s, 0.8 s) gives way to it, one the user set stays');
   const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
   check(saveSettings(broken, d) === false && loadSettings(broken).sway === 1, 'storage that throws (private mode) is survived');
 }
@@ -1120,7 +1123,7 @@ console.log('\n-- the crane follows the notes');
   const L = keyLayout(36, 96);
   const me = Object.create(NoteHighway.prototype);
   Object.assign(me, {
-    settings: { ...defaultSettings(), handheld: 0, craneNotes: true }, layout: L, soundNotes: new Float64Array(5 * 128), soundCount: 0,
+    settings: { ...defaultSettings(), handheld: 0, craneNotes: true, craneTau: 0.8 /* the timings below are at 0.8 s */ }, layout: L, soundNotes: new Float64Array(5 * 128), soundCount: 0,
     craneHold: 0.5, craneState: [0.5, 0], pose: [0, 0], pitchSpan: new Float64Array(2), bend: 0, cw: 1280, ch: 800, ny: 545, pointerX: 640, pointerY: 0,
     glView: { crane: 0.5, side: 0.5, swayBend: 0, eye: 1.8, vx: 640, hy: 176, f: 369, cw: 1280, ch: 800, roll: 0, yaw: 0, pitch: 0, swayPitch: 0, roadOk: true },
     headerBottom: () => 50,

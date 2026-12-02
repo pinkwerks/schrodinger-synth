@@ -53,7 +53,7 @@ export const ADVANCED = {
   lookUpDeg: [12, 0, 40],         // degrees the view tilts up with the crane at its bottom (Camera sway 1; the window may cap it: tiltCap)
   lookDownDeg: [11, 0, 34],       // degrees it tilts down with the eye high (the horizon always stays in view)
   swayTau: [0.45, 0.05, 2],       // seconds the sway takes to follow the pointer
-  craneTau: [0.8, 0.2, 6],        // seconds the crane takes to glide to the notes' pitch (Crane follows the notes)
+  craneTau: [3, 0.2, 6],        // seconds the crane takes to glide to the notes' pitch (Crane follows the notes)
   handheldSpeed: [1, 0.25, 3],    // how fast the handheld drift wanders, times the usual
   moonHeight: [9, 2, 60],         // degrees above the horizon: the moon, and the light on the snow
   moonSide: [-8, -180, 180],      // degrees to the side (negative: left; 180 behind)
@@ -103,7 +103,7 @@ const RADIAN_KEYS = [['lookUp', 'lookUpDeg', 0.36], ['lookDown', 'lookDownDeg', 
 
 // From a Storage (localStorage), or the defaults when it is missing, empty, unreadable or
 // not JSON.
-export const SETTINGS_VERSION = 15;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
+export const SETTINGS_VERSION = 16;   // 3: lengths in metres and km/h, under new names (older numbers are dropped); 4: the crane; 5: the spectrum off
 export function loadSettings(storage) {
   try {
     const raw = storage ? storage.getItem(SETTINGS_KEY) : null;
@@ -147,6 +147,9 @@ export function loadSettings(storage) {
     }
     if (x && typeof x === 'object' && (x.v === undefined || x.v < 15) && x.craneTau === 1.5) {
       delete x.craneTau;   // 15: Crane smoothing 0.8 s by default (still the old default: the new one)
+    }
+    if (x && typeof x === 'object' && (x.v === undefined || x.v < 16) && x.craneTau === 0.8) {
+      delete x.craneTau;   // 16: Crane smoothing 3 s by default (still the old default: the new one)
     }
     return clampSettings(x);
   } catch {
