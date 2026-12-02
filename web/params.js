@@ -192,7 +192,7 @@ export const PRESETS = [
   {
     name: 'Barrier box',
     physicsOnly: true,
-    values: { potential: 3, depth: 2.2, width: 0.6, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, mapping: 1, scanSpeed: 4.0, output: 0 },
+    values: { potential: 3, depth: 2.2, width: 3.0, packetPos: -8.0, momentum: 2.0, packetWidth: 1.5, mapping: 1, scanSpeed: 4.0, output: 0 },
   },
   {
     name: 'Lattice',
@@ -245,15 +245,15 @@ export function applyPreset(current, index) {
 // ---------------------------------------------------------------- shareable links
 // Settings travel in the URL fragment as key=value pairs, only for parameters that
 // differ from the page's opening settings (START), e.g. #v=2&depth=3&lfoSync=1&lfoRatio=2.
-// Version 1 links stored differences from the engine defaults (DEFAULTS) and still
-// open as they were made. A key a link lacks takes the base's value, so a link made before
+// Version 1 links stored differences from the engine defaults (DEFAULTS), and version 2
+// from the Barrier box when its Width was 0.6; both still open as they were made. A key a link lacks takes the base's value, so a link made before
 // a parameter existed opens with it at its default, which leaves the sound as it was.
 // The fragment never reaches a server. Decoding is defensive: unknown keys are
 // ignored, numbers are clamped to their ranges, choices, ratios and steps are snapped to
 // valid values, so a hand-edited or truncated link still opens.
-export const LINK_VERSION = 2;
+export const LINK_VERSION = 3;
 export const START = resetPreset(START_PRESET);
-const linkBase = (version) => (version === 1 ? resetPreset(-1) : START);
+const linkBase = (version) => (version === 1 ? resetPreset(-1) : version === 2 ? { ...START, width: roundParam('width', 0.6) } : START);
 
 function short(v) { return String(Number.parseFloat(Number(v).toPrecision(7))); }
 

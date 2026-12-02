@@ -420,7 +420,7 @@ void SchrodingerAudioProcessor::applyPreset(int index) {
         case 3:  // Barrier box
             v[id::potential] = choice(qs::Potential::BarrierBox);
             v[id::depth] = 2.2f;
-            v[id::width] = 0.6f;
+            v[id::width] = 3.0f;
             v[id::packetPos] = -8.0f;
             v[id::momentum] = 2.0f;
             v[id::packetWidth] = 1.5f;

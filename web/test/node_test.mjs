@@ -351,8 +351,9 @@ console.log('\n-- presets and ranges vs plugin/Source');
       encodeParams(START) === `v=${LINK_VERSION}` && encodeLink(START, { key: 0, oct: 0 }) === `v=${LINK_VERSION}`,
       'the opening settings (Barrier box, after Reset) encode to no settings at all');
     const v2 = decodeParams('#v=2&depth=3');
-    check(v2.potential === 3 && v2.depth === Math.fround(3) && v2.mapping === 1 && v2.packetWidth === Math.fround(1.5),
-      'a version 2 link is read against the opening settings');
+    check(v2.potential === 3 && v2.depth === Math.fround(3) && v2.mapping === 1 && v2.packetWidth === Math.fround(1.5) &&
+      v2.width === roundParam('width', 0.6) && START.width === roundParam('width', 3.0),
+      'a version 2 link is read against the Barrier box it was made with (Width 0.6, now 3)');
     const v1 = decodeParams('#v=1&packetWidth=0.707');
     const harmonic = resetPreset(0);
     check(PARAM_FIELDS.every((k) => v1[k] === harmonic[k]), 'a version 1 link still opens as made (against the engine defaults)');

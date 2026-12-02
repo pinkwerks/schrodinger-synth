@@ -93,7 +93,7 @@ inline qs::Params uiDefaults() {
     d.mapping = qs::Mapping::Scan;
     d.output = qs::Output::ReIm;
     d.depth = 2.2;
-    d.width = 0.6;
+    d.width = 3.0;
     d.packetPos = -8.0;
     d.momentum = 2.0;
     d.packetWidth = 1.5;
