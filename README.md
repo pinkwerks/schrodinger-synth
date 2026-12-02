@@ -3,7 +3,7 @@
 A synthesizer whose sound is read out of a live simulation of the 1D time-dependent
 Schrodinger equation. It comes as a VST3 plugin and standalone app (JUCE), and as a
 browser version (WebAssembly + WebGL2) that runs from GitHub Pages:
-https://pinkwerks.github.io/schrodinger-synth/ (live once the repository is public).
+https://pinkwerks.github.io/schrodinger-synth/
 
 ## Layout
 

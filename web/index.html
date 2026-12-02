@@ -14,13 +14,13 @@
   <canvas id="highway" aria-hidden="true"></canvas>
   <header>
     <h1><span class="holly">❄</span> Schrödinger synth <span class="sub">a quantum sleigh ride</span></h1>
-    <button id="audio" class="primary">Start audio</button>
+    <button id="audio" class="primary" hidden>Pause audio</button>
     <span id="audioInfo" class="muted"></span>
     <label class="volume">Volume
       <input id="volume" type="range" min="0" max="1" step="0.01">
       <span id="volumeValue" class="mono"></span>
     </label>
-    <span id="midi" class="muted">MIDI: enabled with audio</span>
+    <span id="midi" class="muted">MIDI: on after your first click or key</span>
     <span id="status" class="muted">loading qs.wasm ...</span>
     <button id="synthToggle" class="layer" aria-pressed="true" title="Show or hide the synth panel: knobs, plot, presets and songs (the piano stays, at the bottom)">🎛 Synth</button>
     <button id="sceneToggle" class="layer" aria-pressed="true" title="Show or hide the background scene: the road, its notes and the wavefunction scenery">🏔 Scene</button>

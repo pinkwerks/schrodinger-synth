@@ -380,9 +380,12 @@ async function startAudio() {
   }
 }
 
+// The button only pauses and resumes: it stays hidden until the first click or key
+// press anywhere has started the audio (see unlockAudio).
 function updateAudioButton() {
   const b = $('audio');
-  if (!ctx) { b.textContent = 'Start audio'; return; }
+  b.hidden = !ctx;
+  if (!ctx) return;
   b.textContent = ctx.state === 'running' ? 'Pause audio' : 'Resume audio';
   $('audioInfo').textContent = `${ctx.sampleRate} Hz, ${ctx.state}` +
     (ctx.baseLatency ? `, base latency ${(ctx.baseLatency * 1000).toFixed(1)} ms` : '');
@@ -392,6 +395,21 @@ $('audio').addEventListener('click', async () => {
   if (ctx && ctx.state === 'running') { userPaused = true; await ctx.suspend(); updateAudioButton(); return; }
   await startAudio();
 });
+
+// Browsers let a page start audio only inside a user gesture, so the first click, tap
+// or key press anywhere starts it. pointerdown and keydown come first; a touch or pen
+// tap is only granted at pointerup, so that resumes the context pointerdown made. The
+// pause button is skipped, or its own click would pause what this just started.
+const UNLOCK_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
+function unlockAudio(e) {
+  if (ctx && ctx.state === 'running') {
+    for (const type of UNLOCK_EVENTS) window.removeEventListener(type, unlockAudio, true);
+    return;
+  }
+  if (!wasmBytes || e.target?.closest?.('#audio')) return;
+  if (audioWanted()) startAudio();
+}
+for (const type of UNLOCK_EVENTS) window.addEventListener(type, unlockAudio, true);
 
 $('volume').value = String(volume);
 $('volume').addEventListener('input', () => {
@@ -877,7 +895,7 @@ window.addEventListener('drop', (e) => {
 buildControls();
 {
   // A shared link opens with its settings. Applied before the engine exists, so it
-  // only sets params; Start audio and the first analysis pick them up.
+  // only sets params; starting the audio and the first analysis pick them up.
   const linked = decodeParams(location.hash);
   if (linked) params = linked;
   const linkedVoices = decodeVoices(location.hash);
@@ -896,7 +914,7 @@ loadWasm().then((bytes) => {
   wasmBytes = bytes;
   analysisWorker.postMessage({ type: 'init', bytes: bytes.slice(0) });
   analysis.update(params);
-  setStatus('ready: press Start audio, a key, or Play');
+  setStatus('ready: play a key or press Play');
 }).catch((err) => {
   setStatus(`${err.message}. Serve web/ over http (see README), not file://`, true);
 });

@@ -34,14 +34,15 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
 
 ## Play
 
-- **Start audio** first (browsers only start audio after a click or key press). Pressing a
-  key or Play also starts it, and a key resumes audio the browser left suspended (on touch
-  and pen, the tap's release does), but not audio paused with **Pause audio**. A tap
-  shorter than 30 ms, or one made while audio is starting, still sounds for 30 ms.
+- Audio starts with the first click, tap or key press anywhere on the page (browsers only
+  start audio inside a user gesture). After that the **Pause audio** button appears; a key
+  resumes audio the browser left suspended (on touch and pen, the tap's release does), but
+  not audio paused with the button. A tap shorter than 30 ms, or one made while audio is
+  starting, still sounds for 30 ms.
 - On-screen keyboard: mouse, pen or touch; drag across keys to glide.
 - Computer keyboard, by physical key position: `A W S E D F T G Y H U J K` play C to C,
   `Z` / `X` move an octave down / up.
-- Web MIDI input is enabled with audio where the browser has it (not Safari). Unplugging a
+- Web MIDI input is enabled when audio starts, where the browser has it (not Safari). Unplugging a
   controller releases the notes it was holding.
 - Songs: pick one and press Play. At a song's end, **Once** stops, **Loop song** plays it
   again and **Play all** (the default) plays the next one in the list after 1.5 s, wrapping
@@ -157,7 +158,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   Probe point not in Position output). **Drive to** is dimmed while the analysis finds no
   level the drive can reach. Once audio has started, the plot follows the knobs with no
   note held: it shows the landscape and, faint and marked `[preview]`, the packet the next
-  note starts from. Before Start audio there is no engine, so the plot waits.
+  note starts from. Before audio has started there is no engine, so the plot waits.
 - The note highway is the page's background: a road from the horizon down to the
   piano, continuing under its see-through keys. A song's notes come down it as snowy
   mountains (3.5 s ahead) and reach their keys as they sound; notes you play grow from
