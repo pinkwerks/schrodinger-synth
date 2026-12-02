@@ -1653,6 +1653,8 @@ void Engine::snapshot(Snapshot& out) const {
     out.probeWidth = m.winOn ? m.widthEff : 0.0;
     out.meanX = m.meanPosition();
     out.driveGap = m.driving ? std::abs(m.driveTo - m.driveFrom) : 0.0;
+    out.driveAmp = m.driving ? m.driveA : 0.0;
+    out.driveField = m.driving ? m.driveA * std::sin(m.drivePhase0 + m.driveOmega * (m.t - m.driveT0)) : 0.0;
     out.preview = false;
 }
 
@@ -1682,6 +1684,8 @@ void Engine::previewSnapshot(Snapshot& out) const {
     out.meanX = m.pvMeanX;
     out.envelope = 0.0;
     out.driveGap = 0.0;
+    out.driveField = 0.0;
+    out.driveAmp = 0.0;
     out.preview = true;
 }
 

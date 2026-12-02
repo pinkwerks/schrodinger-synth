@@ -26,6 +26,8 @@ export const SNAP = {
   meanX: 18,       // <x> of the state shown
   driveGap: 19,    // the level gap the drive runs at, 0 = no drive
   preview: 20,     // 1: no note sounds, and this shows the landscape and packet the next note starts from
+  driveField: 21,  // the drive's field D now: the state feels V(x) + D x
+  driveAmp: 22,    // its amplitude A: D swings between -A and A (0 = no drive)
 };
 export const MAX_GRID = 1024;
 export const VOICE_FIELDS = 13;  // qs::kVoiceFields: F1-F4, B1-B4, voiced, aspiration, frication, fricF, fricB

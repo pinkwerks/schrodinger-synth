@@ -217,6 +217,8 @@ struct Snapshot {
     real probeWidth = 0;         // the listening window in use (Probe), 0 = a point
     real meanX = 0;              // <x> of the state shown
     real driveGap = 0;           // |driveTo - driveFrom| of the drive in use, 0 = no drive
+    real driveField = 0;         // the drive's field D at `time`: the state feels V(x) + D x
+    real driveAmp = 0;           // the field's amplitude A (D swings between -A and A), 0 = no drive
     // While no note sounds and a parameter that shapes the landscape has changed since the
     // last note started: the grid, V, scan band and probe that a note started now would
     // have, and its starting packet (re, im, prob at t = 0). active is false.

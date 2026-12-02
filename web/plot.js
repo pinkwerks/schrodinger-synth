@@ -4,7 +4,8 @@
 // packet's mean position when the probe follows it) or the scanned band, Re and Im as
 // thin lines about a baseline, |psi|^2 as a thick line rising from it, and the grid ends
 // as axis labels. With no note sounding, a preview snapshot shows the landscape and the
-// packet the next note starts from, drawn faint.
+// packet the next note starts from, drawn faint. With the drive on, the floor it tilts:
+// a band over the range of the tilt and, while it is slow enough to follow, the tilted V.
 import { SNAP, SNAP_HEADER } from './qs-api.js';
 
 // Christmas palette: pine potential, holly-red Re, ribbon-gold Im, snow-white |psi|^2
@@ -19,7 +20,15 @@ const C = {
   bandEdge: 'rgba(242, 195, 91, 0.45)',
   baseline: 'rgba(255, 255, 255, 0.12)',
   axis: '#a7b8a4',
+  driveBand: 'rgba(170, 200, 255, 0.16)',
+  drive: 'rgba(190, 215, 255, 0.85)',
 };
+
+// The tilted floor is drawn while the drive's phase moves less than this (radians) from one
+// snapshot to the next, so it visibly rocks (Scan, where simulated time runs slowly). In
+// Probe the drive runs at the note's own frequencies and would only flicker: the band
+// alone shows it there.
+const DRIVE_FOLLOW = 0.6;
 
 const PREVIEW_ALPHA = 0.45;  // as the plugin's WavefunctionView
 
@@ -31,11 +40,21 @@ export class PlotView {
     this.probScale = 0;
     this.snap = null;
     this.fade = true;   // fade the wavefunction's curves with the envelope (snapshot SNAP.env)
+    this.driveT = null;      // simulated time of the last snapshot with the drive on
+    this.driveSlow = false;  // the drive's phase moved less than DRIVE_FOLLOW since then
   }
 
   // Peak-hold with a slow decay keeps the scale steady while the packet breathes.
   setSnapshot(snap) {
     this.snap = snap;
+    if (snap[SNAP.driveAmp] > 0) {
+      const t = snap[SNAP.time];
+      this.driveSlow = this.driveT !== null && snap[SNAP.driveGap] * Math.abs(t - this.driveT) < DRIVE_FOLLOW;
+      this.driveT = t;
+    } else {
+      this.driveT = null;
+      this.driveSlow = false;
+    }
     const n = snap[SNAP.n] | 0;
     const re = snap.subarray(SNAP_HEADER, SNAP_HEADER + n);
     const im = snap.subarray(SNAP_HEADER + n, SNAP_HEADER + 2 * n);
@@ -111,6 +130,27 @@ export class PlotView {
     g.closePath();
     g.fillStyle = C.potential;
     g.fill();
+
+    // the drive: the state feels V(x) + D x, D swinging between -A and A
+    const A = s[SNAP.driveAmp];
+    if (A > 0) {
+      const xAt = (i) => xMin + (i / (n - 1)) * (xMax - xMin);
+      const yAt = (val) => bottom - Math.min(1, Math.max(0, val / vMax)) * ph;
+      g.beginPath();
+      for (let i = 0; i < n; ++i) { const y = yAt(v[i] + A * xAt(i)); if (i === 0) g.moveTo(iToPx(i), y); else g.lineTo(iToPx(i), y); }
+      for (let i = n - 1; i >= 0; --i) g.lineTo(iToPx(i), yAt(v[i] - A * xAt(i)));
+      g.closePath();
+      g.fillStyle = C.driveBand;
+      g.fill();
+      if (this.driveSlow) {
+        const D = s[SNAP.driveField];
+        g.beginPath();
+        for (let i = 0; i < n; ++i) { const y = yAt(v[i] + D * xAt(i)); if (i === 0) g.moveTo(iToPx(i), y); else g.lineTo(iToPx(i), y); }
+        g.strokeStyle = C.drive;
+        g.lineWidth = 1.5;
+        g.stroke();
+      }
+    }
 
     g.save();
     g.beginPath();

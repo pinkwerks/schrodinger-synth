@@ -1937,6 +1937,9 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
     check(an.driveValid && dl.snap[SNAP.driveGap] > 0 && Math.abs(dl.snap[SNAP.driveGap] - Math.abs(an.drive[1] - an.drive[0])) < 1e-5 * Math.abs(an.drive[1] - an.drive[0]) &&
       dl.snap[SNAP.probeWidth] > 0 && still.snap[SNAP.driveGap] === 0 && sameOut(dl, still) > 0.01,
       `wasm poly: the drive pair reaches the voices (snapshot gap ${dl.snap[SNAP.driveGap].toFixed(4)}, analysed ${Math.abs(an.drive[1] - an.drive[0]).toFixed(4)}; without it 0, output moved by ${sameOut(dl, still).toFixed(3)})`);
+    check(dl.snap[SNAP.driveAmp] > 0 && Math.abs(dl.snap[SNAP.driveField]) <= dl.snap[SNAP.driveAmp] * (1 + 1e-6) &&
+      still.snap[SNAP.driveAmp] === 0 && still.snap[SNAP.driveField] === 0,
+      `wasm poly: the snapshot carries the drive's field ${dl.snap[SNAP.driveField].toExponential(3)} within its amplitude ${dl.snap[SNAP.driveAmp].toExponential(3)} (for the plot's tilted V); without the drive both 0`);
     check(sameOut(dc, df) === 0 && dc.residual > 0 && sameOut(dl, df) < 2.5e-7 && peakOf(df) > 0.05,
       `wasm poly with the drive, Follow, a window and Direction: checked lanes equal the fused sweep, SIMD128 lanes within ${sameOut(dl, df).toExponential(2)} of it`);
     x.qs_free(pfPtr);

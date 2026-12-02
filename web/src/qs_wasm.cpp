@@ -29,7 +29,7 @@
 //   12 active (0/1) 13 serial (low 24 bits exact)
 //   14 envelope (the ADSR's level 0..1, before velocity and gain; 0 when idle)  15 reserved (0)
 //   16 probeX2     17 probeWidth  18 meanX       19 driveGap
-//   20 preview (0/1)  21 .. 23 reserved (0)
+//   20 preview (0/1)  21 driveField (D now)  22 driveAmp (A)  23 reserved (0)
 //
 // Analysis buffer (qs_analyse): QS_ANALYSIS_COUNT doubles
 //    0 valid (0/1)  1 eRef  2 eMean  3 eSpread  4 eClassical  5 levels (n, at most 64)
@@ -146,7 +146,9 @@ int writeSnapshot(const qs::Snapshot& s, float* out) {
     out[18] = static_cast<float>(s.meanX);
     out[19] = static_cast<float>(s.driveGap);
     out[20] = s.preview ? 1.0f : 0.0f;
-    out[21] = out[22] = out[23] = 0.0f;
+    out[21] = static_cast<float>(s.driveField);
+    out[22] = static_cast<float>(s.driveAmp);
+    out[23] = 0.0f;
     float* re = out + kSnapHeader;
     float* im = re + n;
     float* prob = im + n;
