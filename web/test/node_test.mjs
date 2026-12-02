@@ -2216,7 +2216,7 @@ console.log('\n-- poly: qs::PolyEngine in wasm (SIMD128 lanes), and the worklet 
     console.log(`poly cost, Harmonic, us per quantum mean/worst (budget ${budget.toFixed(0)}; mono A6 at 6 steps ${mono.mean.toFixed(0)}/${mono.worst.toFixed(0)}):\n  ${rows.join('\n  ')}`);
     // about 0.45x and 0.85x on a quiet machine (web/README.md); the bounds leave room for load
     check(dear4 < 0.8 * mono.mean && dear4Choir < 1.5 * mono.mean,
-      `the default 4 voices at C5..E7 cost ${(dear4 / mono.mean).toFixed(2)}x the dearest mono note, ${(dear4Choir / mono.mean).toFixed(2)}x with a melody and the choir`);
+      `4 voices at C5..E7 cost ${(dear4 / mono.mean).toFixed(2)}x the dearest mono note, ${(dear4Choir / mono.mean).toFixed(2)}x with a melody and the choir`);
   }
 }
 

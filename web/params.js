@@ -304,11 +304,11 @@ export function decodeParams(fragment) {
 // i + 1 voices): how many notes sound at once, 1 (Mono) to 8. Not an engine parameter:
 // never in DEFAULTS or the packed params; worklet.js takes it as { type: 'voices', value }.
 // The page remembers it in this browser, and a link carries it as voices=<count> when it
-// differs from VOICES_DEFAULT (the plugin's own default is 8). The default is what the
-// browser kept in real time on the densest song on the development laptop, with little to
-// spare; 5 voices and more underran there (web/README.md, "Voices").
+// differs from VOICES_DEFAULT (the plugin's own default is 8). The default plays every
+// part of every built-in song but One Horse Open Sleigh's last; on that song, on Harmonic,
+// the development laptop underran with 6 and kept up with 4 (web/README.md, "Voices").
 export const VOICE_CHOICES = ['Mono', '2', '3', '4', '5', '6', '7', '8'];
-export const VOICES_DEFAULT = 4;
+export const VOICES_DEFAULT = 6;
 
 export function clampVoices(v) {
   const n = Math.round(Number(v));

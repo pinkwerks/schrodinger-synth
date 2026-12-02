@@ -52,7 +52,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   Where a pitch is struck again on the tick its previous note in the same track ends, the
   parser puts the note-off first, so it sounds twice.
 - **Voices** (next to Choir) is the plugin's Voices: Mono, or 2 to 8 notes at once, each
-  its own simulation; the default is 4. In Mono the one engine plays with last-note
+  its own simulation; the default is 6. In Mono the one engine plays with last-note
   priority, as in the plugin, so overlapping notes glide; a built-in song plays its melody
   alone (its first track; the road still shows the other parts), and a loaded `.mid`, which
   names no melody, plays every track into that one voice. With 2 to 8, every note gets a
@@ -90,7 +90,8 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   0.63); with 7 325, 3.5 s; with 6 86, 0.9 s; with 5 100, 1.1 s; with 4 none (up to 0.95,
   mean 0.54), and none with the key moved +2 and an octave up mid-song (up to 0.997); in
   Mono none (up to 0.81, mean 0.30). So 5 voices and more can underrun on a dense song, and
-  4 kept up with little to spare. On Scan presets such as the Barrier box (the page opens
+  4 kept up with little to spare; the default of 6 trades that for every part of the
+  carols. On Scan presets such as the Barrier box (the page opens
   on it) a voice steps once per 64-sample hop: 4 voices cost about 160 and 8 about 330, with
   a sung melody and the choir at +1 about 260 and 440 (Node, load average 7).
 - **Choir** (next to the song controls) sings with the note: a formant voice
