@@ -25,6 +25,7 @@
     <button id="synthToggle" class="layer" aria-pressed="true" title="Show or hide the synth panel: knobs, plot, presets and songs (the piano stays, at the bottom)">🎛 Synth</button>
     <button id="sceneToggle" class="layer" aria-pressed="true" title="Show or hide the background scene: the road, its notes and the wavefunction scenery">🏔 Scene</button>
     <button id="rendererToggle" class="layer">▭ Use 2D</button>
+    <button id="resetAll" class="layer" title="Start over: the opening sound (Barrier box), no transposition, the default Voices and scene, the song stopped, and a clean address. Choir, Vowel, Mix and the song mode stay">↺ Reset all</button>
   </header>
 
   <main>
@@ -51,7 +52,9 @@
       <div class="songs">
         <span class="section-title">Song</span>
         <select id="song" aria-label="Song"></select>
+        <button id="prevSong" title="The previous song (while one plays, it starts at once)" aria-label="Previous song">⏮</button>
         <button id="play">Play</button>
+        <button id="nextSong" title="The next song (while one plays, it starts at once)" aria-label="Next song">⏭</button>
         <span class="song-mode" role="radiogroup" aria-label="At the end of a song">
           <label title="Stop at the end of the song"><input id="modeOnce" type="radio" name="songMode" value="once"> Once</label>
           <label title="Repeat the song"><input id="modeLoop" type="radio" name="songMode" value="loop"> Loop song</label>

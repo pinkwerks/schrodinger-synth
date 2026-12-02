@@ -92,7 +92,7 @@ const fire = (el, type, ev = {}) => Promise.all(((listeners.get(el) || {})[type]
 globalThis.window = globalThis;
 globalThis.devicePixelRatio = 1;
 // A shared link: the page must boot with these settings (checked below).
-globalThis.location = { hash: '#v=1&potential=3&mapping=1&depth=2.2&lfoSync=1&lfoRatio=2', href: 'http://localhost:8765/#v=1' };
+globalThis.location = { hash: '#v=1&potential=3&mapping=1&depth=2.2&lfoSync=1&lfoRatio=2', href: 'http://localhost:8765/#v=1', pathname: '', search: '' };
 globalThis.history = { replaceState: (_s, _t, url) => { globalThis.location.hash = String(url); } };
 const winListeners = {};
 globalThis.addEventListener = (type, fn) => { (winListeners[type] ??= []).push(fn); };
@@ -597,6 +597,36 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   const fromLink = nodeMessages.slice(at).map((x) => x.m).filter((m) => m.type === 'voices');
   check($('voices').value === '1' && stored.get('voices') === '1' && fromLink.length === 1 && fromLink[0].value === 1,
     "a link carrying voices=1 sets Mono, remembers it and sends it");
+}
+
+// ---- previous and next song, then Reset all
+{
+  const { SONGS } = await import('../songs.js');
+  $('song').value = '0';
+  await fire($('prevSong'), 'click');
+  const wrapped = $('song').value === String(SONGS.length - 1);
+  await fire($('nextSong'), 'click');
+  await fire($('nextSong'), 'click');
+  check(wrapped && $('song').value === '1' && $('play').textContent === 'Play' && $('nextSong').blurs >= 1,
+    `Previous from the first song wraps to the last, Next steps on, neither starts a song (song ${$('song').value})`);
+  audioCtx.currentTime = 900;
+  await fire($('play'), 'click');
+  let at = nodeMessages.length;
+  await fire($('nextSong'), 'click');
+  const restart = nodeMessages.slice(at).map((x) => x.m.type);
+  check($('song').value === '2' && $('play').textContent === 'Stop' && restart.includes('voiceClear') && restart.includes('noteOn'),
+    `while a song plays, Next starts the next one at once (${restart.slice(0, 4).join(',')}...)`);
+  await fire($('keyUp'), 'click');
+  $('voices').value = '3';
+  await fire($('voices'), 'change');
+  at = nodeMessages.length;
+  await fire($('resetAll'), 'click');
+  for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
+  const sent = nodeMessages.slice(at).map((x) => x.m);
+  const pm = sent.filter((m) => m.type === 'params').at(-1);
+  check($('play').textContent === 'Play' && $('transposeReset').textContent === 'Key 0, Oct 0' && $('voices').value === '6' &&
+    pm && pm.values[0] === 3 && pm.values[1] === 1 && !/v=/.test(String(location.hash)) && $('resetAll').blurs >= 1,
+    `Reset all stops the song and goes back to the Barrier box, Key 0, Voices 6 and an address with no settings (${location.hash})`);
 }
 
 // ---- Mix, Octave and Voices read back from storage at load: valid values, then junk (the defaults)

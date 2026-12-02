@@ -20,7 +20,7 @@ import { helpFor } from './help.js';
 import { Landscape } from './landscape.js';
 import { PianoKeyboard, ComputerKeyboard, noteName } from './keyboard.js';
 import { NoteHighway } from './highway.js';
-import { encodeScene, decodeScene, applyScene, onSceneChange } from './scene-settings.js';
+import { encodeScene, decodeScene, applyScene, onSceneChange, defaultSettings } from './scene-settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -881,6 +881,37 @@ $('play').addEventListener('click', async () => {
   await startAudio();
   if (!ctx) return;
   startSong(+$('song').value);
+});
+
+// Previous and next select the song before or after, wrapping round; while a song plays,
+// the new one starts at once.
+function stepSong(d) {
+  if (songList.length === 0) return;
+  const i = (+$('song').value + d + songList.length) % songList.length;
+  $('song').value = String(i);
+  describeSong();
+  if (player.playing) { player.stop(); songStopped(); startSong(i); }
+}
+for (const [id, d] of [['prevSong', -1], ['nextSong', 1]]) {
+  $(id).addEventListener('click', () => { stepSong(d); $(id).blur(); });  // give the keys back to play
+}
+
+// Reset all: what a fresh page with no link opens on. The sound (START), transposition,
+// Voices and the scene go back to their defaults, the song and every note stop, and the
+// address loses its fragment. What is remembered in this browser and never in a link
+// (Choir, Vowel, Mix, Octave, the song mode, the layer toggles) stays; with the choir on,
+// Voices stays Mono and gives back the default when the choir goes off.
+$('resetAll').addEventListener('click', () => {
+  if (player.playing) { player.stop(); songStopped(); }
+  allNotesOff();
+  lastPreset = START_PRESET;
+  params = { ...START };
+  setTranspose({ key: 0, oct: 0 });
+  if (choir) { setVoices(1); voicesBeforeChoir = VOICES_DEFAULT; } else { setVoices(VOICES_DEFAULT); voicesBeforeChoir = null; }
+  applyScene(defaultSettings());
+  refreshControls();
+  paramsChanged();  // rewrites the address: no fragment, as everything in it is back at its default
+  $('resetAll').blur();
 });
 
 // Space plays or stops the selected song, wherever the focus is, except while typing
