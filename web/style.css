@@ -23,6 +23,14 @@
 
 * { box-sizing: border-box; }
 
+/* The page is an instrument, not a document. A double tap does not zoom (tapping ⏭ twice
+   skips two songs), while pinch zoom and browser zoom still work. Text does not select
+   when a slider drag ends past its end or a finger rests on a button; the fields you
+   type in, and the status line where an error appears, still select and copy. */
+html { touch-action: manipulation; }
+body { user-select: none; -webkit-user-select: none; }
+input[type="text"], input[type="number"], textarea, #status, .error { user-select: text; -webkit-user-select: text; }
+
 body {
   margin: 0;
   background:
