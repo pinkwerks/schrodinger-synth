@@ -76,6 +76,10 @@ button, select, input[type="text"] {
   font: inherit;
 }
 button { cursor: pointer; }
+/* A dropdown is as wide as its longest option; on a phone the song titles are wider than
+   the screen. Capped at its container, a long choice ends in an ellipsis instead of
+   pushing the page sideways. */
+select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 button:hover { background: var(--button-hover); border-color: var(--gold); }
 button.primary { background: #7a1e2a; border-color: var(--gold); color: #fff8ea; }
 button.primary:hover { background: #932534; }
@@ -128,11 +132,11 @@ header, .view, .group, .row, .keys-bar {
 
 .row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
 .section-title { color: var(--muted); margin-right: 6px; }
-.presets, .songs, .transpose { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.presets, .songs, .transpose { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .song-mode { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .song-mode label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .song-mode input { accent-color: var(--accent); margin: 0; }
-.choir { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.choir { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
 .choir label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .choir input { accent-color: var(--accent); margin: 0; }
 .choir input[type="range"] { width: 80px; }
