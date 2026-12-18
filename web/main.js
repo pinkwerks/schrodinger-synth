@@ -740,6 +740,11 @@ const isPhone = (() => {
   try { return Math.min(screen.width, screen.height) < 600; } catch { return false; }
 })();
 const voicesDefault = isPhone ? 1 : VOICES_DEFAULT;
+// The bar over the piano is for a computer keyboard (A..K, Z / X, Space, dropping a file),
+// so a phone does without it. Its All notes off goes too: a touch on the piano releases
+// itself (keyboard.js, pointercancel), Stop ends a song, and a MIDI controller's own
+// All Notes Off (CC 120 / 123) still works.
+$('keysBar').hidden = isPhone;
 let voices = voicesDefault;
 try { localStorage.removeItem('voices'); } catch { /* no storage */ }  // remembered by earlier versions
 function sendVoices() { if (node) node.port.postMessage({ type: 'voices', value: voices }); }

@@ -203,6 +203,8 @@ if (preStored) {
   const m = sent.find((x) => x.type === 'choirMix'), o = sent.find((x) => x.type === 'choirOctave'), v = sent.find((x) => x.type === 'voices');
   check(m && m.value === mix && o && o.value === octave && v && v.value === voices,
     `stored ${JSON.stringify(preStored.stored)}: Start audio sends Mix ${m && m.value}, Octave ${o && o.value} and Voices ${v && v.value}`);
+  check($('keysBar').hidden === !!preStored.phone,
+    `stored ${JSON.stringify(preStored.stored)}: the keyboard help bar is ${preStored.phone ? 'hidden on a phone' : 'shown'}`);
   console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);
   process.exit(failures === 0 ? 0 : 1);
 }
@@ -655,7 +657,7 @@ for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1', voices: '1', 
   } catch (e) { out = String(e.stdout || e.message); ok = false; }
   const lines = out.split('\n').filter((l) => /^(PASS|FAIL) {2}smoke: stored/.test(l));
   for (const l of lines) console.log(l);
-  check(ok && lines.length === 2 && lines.every((l) => l.startsWith('PASS')), `a page loaded with ${JSON.stringify(pre.stored)} stored restores and sends Mix ${pre.mix}, Octave ${pre.octave} and Voices ${pre.voices}`);
+  check(ok && lines.length === 3 && lines.every((l) => l.startsWith('PASS')), `a page loaded with ${JSON.stringify(pre.stored)} stored restores and sends Mix ${pre.mix}, Octave ${pre.octave} and Voices ${pre.voices}`);
 }
 
 console.log(failures === 0 ? 'SMOKE PASS' : `SMOKE ${failures} FAILURE(S)`);
