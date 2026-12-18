@@ -18,7 +18,8 @@
 //     worklet, and travels in the link when it is not the default; a link's voices are used.
 //
 //   Further runs of this file (SMOKE_STORED) boot with Mix, Octave and Voices already in
-//   storage, valid and invalid, and check what the controls and the worklet get.
+//   storage, valid and invalid, or as a phone (Voices starts at Mono), and check what the
+//   controls and the worklet get.
 //
 //   node web/test/smoke_main.mjs      (run by node_test.mjs)
 import { execFileSync } from 'node:child_process';
@@ -168,6 +169,11 @@ Object.defineProperty(globalThis, 'localStorage', {
 // a run that boots with these already stored: { stored: {key: value}, mix, octave } (what the page should end up with)
 const preStored = process.env.SMOKE_STORED ? JSON.parse(process.env.SMOKE_STORED) : null;
 if (preStored) for (const [k, v] of Object.entries(preStored.stored)) stored.set(k, v);
+// a phone: a touch-only pointer on a 390 x 844 screen (main.js starts it in Mono)
+if (preStored && preStored.phone) {
+  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' });
+  globalThis.screen = { width: 390, height: 844 };
+}
 // Web MIDI: two inputs
 const midiInputs = new Map([['a', { id: 'a', name: 'Pad A' }], ['b', { id: 'b', name: 'Pad B' }]]);
 let midiAccess = null;
@@ -644,7 +650,8 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
 // ---- Mix and Octave read back from storage at load (valid values, then junk: the defaults); a Voices or Choir stored by an earlier version is ignored
 for (const pre of [{ stored: { choirMix: '0.3', choirOctave: '-1', voices: '1', choir: '1' }, mix: 0.3, octave: -1, voices: 6 },
   { stored: { choirMix: '7', choirOctave: 'abc', voices: '9' }, mix: 0.5, octave: 1, voices: 6 },
-  { stored: { choirMix: 'abc', choirOctave: '7', voices: 'x' }, mix: 0.5, octave: 1, voices: 6 }]) {
+  { stored: { choirMix: 'abc', choirOctave: '7', voices: 'x' }, mix: 0.5, octave: 1, voices: 6 },
+  { stored: {}, phone: true, mix: 0.5, octave: 1, voices: 1 }]) {
   let out = '', ok = true;
   try {
     out = execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, SMOKE_STORED: JSON.stringify(pre) }, stdio: 'pipe', timeout: 60000 }).toString();

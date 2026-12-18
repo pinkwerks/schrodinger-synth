@@ -312,9 +312,9 @@ export function decodeParams(fragment) {
 // The plugin's "voices" parameter (Parameters.h voicesChoices(): index 0 Mono, index i is
 // i + 1 voices): how many notes sound at once, 1 (Mono) to 8. Not an engine parameter:
 // never in DEFAULTS or the packed params; worklet.js takes it as { type: 'voices', value }.
-// The page remembers it in this browser, and a link carries it as voices=<count> when it
-// differs from VOICES_DEFAULT (the plugin's own default is 8). The default plays every
-// part of every built-in song but One Horse Open Sleigh's last; on that song, on Harmonic,
+// Every load starts at the page's default, VOICES_DEFAULT or Mono on a phone (main.js), and
+// a link carries it as voices=<count> when it differs from that default (the plugin's own
+// default is 8). VOICES_DEFAULT plays every part of every built-in song but One Horse Open Sleigh's last; on that song, on Harmonic,
 // the development laptop underran with 6 and kept up with 4 (web/README.md, "Voices").
 export const VOICE_CHOICES = ['Mono', '2', '3', '4', '5', '6', '7', '8'];
 export const VOICES_DEFAULT = 6;
@@ -354,12 +354,13 @@ export function transposeNote(note, semitones) {
   return Math.min(127, Math.max(0, note + semitones));
 }
 
-// encodeParams plus the transposition keys and the voices (when not the default).
-export function encodeLink(p, t, voices = VOICES_DEFAULT) {
+// encodeParams plus the transposition keys and the voices (when not dflt, the page's
+// default for this device).
+export function encodeLink(p, t, voices = VOICES_DEFAULT, dflt = VOICES_DEFAULT) {
   const q = new URLSearchParams(encodeParams(p));
   if (t && t.key) q.set('tk', String(t.key));
   if (t && t.oct) q.set('to', String(t.oct));
-  if (clampVoices(voices) !== VOICES_DEFAULT) q.set('voices', String(clampVoices(voices)));
+  if (clampVoices(voices) !== clampVoices(dflt)) q.set('voices', String(clampVoices(voices)));
   return q.toString();
 }
 

@@ -233,7 +233,7 @@ let linkTimer = null;
 // While the choir is on, Voices is its Mono and stays out of the link: the choir is not in
 // the link, so voices=1 would only open the sound in Mono without it.
 function linkUrl() {
-  const q = new URLSearchParams(encodeLink(params, transpose, choir ? VOICES_DEFAULT : voices));
+  const q = new URLSearchParams(encodeLink(params, transpose, choir ? voicesDefault : voices, voicesDefault));
   for (const [k, v] of encodeScene(highway.settings)) q.set(k, v);  // the scene's look, what differs from its defaults
   const frag = q.toString();
   return frag === `v=${LINK_VERSION}` ? location.pathname + location.search : '#' + frag;
@@ -732,9 +732,15 @@ $('vowel').addEventListener('change', () => {
 // ---------------------------------------------------------------- voices
 // How many notes sound at once (the plugin's Voices): Mono, the one engine with last-note
 // priority, or 2 to 8 poly voices, where every part of a song plays (worklet.js, "Voices").
-// Every load starts at VOICES_DEFAULT (not remembered); a link carries it when it is not
-// the default.
-let voices = VOICES_DEFAULT;
+// Every load starts at the device's default (not remembered): Mono on a phone, which has
+// no CPU for poly voices, otherwise VOICES_DEFAULT. A phone is a touch-only pointer on a
+// screen whose short side is under 600 CSS px, so tablets and touch laptops keep the
+// default. A link carries Voices when it is not the opener's default.
+const isPhone = (() => {
+  try { return matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600; } catch { return false; }
+})();
+const voicesDefault = isPhone ? 1 : VOICES_DEFAULT;
+let voices = voicesDefault;
 try { localStorage.removeItem('voices'); } catch { /* no storage */ }  // remembered by earlier versions
 function sendVoices() { if (node) node.port.postMessage({ type: 'voices', value: voices }); }
 function setVoices(v) {
@@ -907,7 +913,7 @@ $('resetAll').addEventListener('click', () => {
   allNotesOff();
   params = { ...START };
   setTranspose({ key: 0, oct: 0 });
-  if (choir) { setVoices(1); voicesBeforeChoir = VOICES_DEFAULT; } else { setVoices(VOICES_DEFAULT); voicesBeforeChoir = null; }
+  if (choir) { setVoices(1); voicesBeforeChoir = voicesDefault; } else { setVoices(voicesDefault); voicesBeforeChoir = null; }
   setChoirMix(CHOIR_MIX_DEFAULT);
   $('choirMix').value = String(CHOIR_MIX_DEFAULT);
   choirOctave = CHOIR_OCTAVE_DEFAULT;
