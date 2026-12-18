@@ -72,8 +72,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   change of Voices applies at once: notes keep sounding where they started, leaving poly
   fades its voices out over 5 ms, and Mono is then bit for bit what it always was. The plot
   shows the melody while it sounds, otherwise the newest poly voice. Every load starts at
-  6 voices, or Mono on a phone (a touch-only pointer on a screen whose short side is under
-  600 px), and a link carries Voices (`voices=`) when it is not the opener's default.
+  6 voices, or Mono on a phone (a screen whose short side is under 600 px), and a link carries Voices (`voices=`) when it is not the opener's default.
   Cost, in microseconds per 128-sample quantum (2667 is real time at 48 kHz), Harmonic, the
   whole worklet on the development laptop (2026-11-15, load average 8 to 20 from other
   work), mean over 1 to 4 s, Node 24 and Chrome 157 headless (an OfflineAudioContext, no

@@ -733,11 +733,11 @@ $('vowel').addEventListener('change', () => {
 // How many notes sound at once (the plugin's Voices): Mono, the one engine with last-note
 // priority, or 2 to 8 poly voices, where every part of a song plays (worklet.js, "Voices").
 // Every load starts at the device's default (not remembered): Mono on a phone, which has
-// no CPU for poly voices, otherwise VOICES_DEFAULT. A phone is a touch-only pointer on a
-// screen whose short side is under 600 CSS px, so tablets and touch laptops keep the
-// default. A link carries Voices when it is not the opener's default.
+// no CPU for poly voices, otherwise VOICES_DEFAULT. A phone is a screen whose short side
+// is under 600 CSS px (the screen, not the window, so a small desktop window keeps the
+// default). A link carries Voices when it is not the opener's default.
 const isPhone = (() => {
-  try { return matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600; } catch { return false; }
+  try { return Math.min(screen.width, screen.height) < 600; } catch { return false; }
 })();
 const voicesDefault = isPhone ? 1 : VOICES_DEFAULT;
 let voices = voicesDefault;

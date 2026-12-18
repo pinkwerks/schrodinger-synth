@@ -169,11 +169,8 @@ Object.defineProperty(globalThis, 'localStorage', {
 // a run that boots with these already stored: { stored: {key: value}, mix, octave } (what the page should end up with)
 const preStored = process.env.SMOKE_STORED ? JSON.parse(process.env.SMOKE_STORED) : null;
 if (preStored) for (const [k, v] of Object.entries(preStored.stored)) stored.set(k, v);
-// a phone: a touch-only pointer on a 390 x 844 screen (main.js starts it in Mono)
-if (preStored && preStored.phone) {
-  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: coarse)' });
-  globalThis.screen = { width: 390, height: 844 };
-}
+// a phone: a 390 x 844 screen (main.js starts it in Mono)
+if (preStored && preStored.phone) globalThis.screen = { width: 390, height: 844 };
 // Web MIDI: two inputs
 const midiInputs = new Map([['a', { id: 'a', name: 'Pad A' }], ['b', { id: 'b', name: 'Pad B' }]]);
 let midiAccess = null;
