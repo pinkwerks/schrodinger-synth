@@ -35,16 +35,17 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
 ## Play
 
 - Audio starts with the first click, tap or key press anywhere on the page (browsers only
-  start audio inside a user gesture). After that the **Pause audio** button appears; a key
-  resumes audio the browser left suspended (on touch and pen, the tap's release does), but
-  not audio paused with the button. A tap shorter than 30 ms, or one made while audio is
+  start audio inside a user gesture), and has no button of its own. A key resumes audio
+  the browser left suspended (on touch and pen, the tap's release does). A tap shorter than 30 ms, or one made while audio is
   starting, still sounds for 30 ms.
 - On-screen keyboard: mouse, pen or touch; drag across keys to glide.
 - Computer keyboard, by physical key position: `A W S E D F T G Y H U J K` play C to C,
   `Z` / `X` move an octave down / up.
 - Web MIDI input is enabled when audio starts, where the browser has it (not Safari). Unplugging a
   controller releases the notes it was holding.
-- Songs: pick one and press Play. At a song's end, **Once** stops, **Loop song** plays it
+- Songs: pick one and press **Play**; **Pause** stops it at once and Play picks it up where
+  it was (another song, All notes off or Reset all start over). Only the song pauses: the
+  keys, the piano and MIDI play on. At a song's end, **Once** stops, **Loop song** plays it
   again and **Play all** (the default) plays the next one in the list after 1.5 s, wrapping
   round. A change of mode during a song applies at its end; the page remembers the mode in
   this browser. Load a `.mid` with the file picker or drop it anywhere on the page.
@@ -124,7 +125,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   its lyrics, from the phoneme timeline in `songs/voice/<name>.json` on the clock of its
   `.mid`; keys, the piano, MIDI input and a loaded `.mid` hold the **Vowel** (ah, eh, ee,
   oh, oo). A new vowel glides in over 20 ms, or after the song when one is singing.
-  Stop and the end of a song silence the choir over 20 ms (voicing and noise off, the
+  Pause and the end of a song silence the choir over 20 ms (voicing and noise off, the
   song's last formants kept), so the release does not turn into the vowel; the vowel
   returns once the sound has ended, or at once with a key played. A song's first
   consonant starts with its first note; in **Loop song** the noise of the song's end

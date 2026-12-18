@@ -577,6 +577,30 @@ console.log('\n-- MIDI parser edge cases and loop switch-off');
     check(ons === song.noteCount && ended !== null && ended - due < 0.05 && !pl.playing,
       `Loop off ${before > 0 ? `${before} s before the end` : `${-before} s into the gap`}: one pass of ${song.noteCount} notes (posted ${ons}), stops ${ended !== null ? (ended - due).toFixed(3) : 'never'} s after ${before > 0 ? "the song's end" : 'the switch'}`);
   }
+
+  // Pause and resume: start({ from }) picks the song up where it was stopped, every note
+  // from there on at its place, none before it, the choir from the frame it was on
+  {
+    const voiced = SONGS.find((x) => x.voice);
+    const vs = parseMidi(base64ToBytes(voiced.b64));
+    const { decodeVoice } = await import('../voice.js');
+    const { VOICE_PALETTE, VOICE_TICK } = await import('../songs.js');
+    vs.voice = decodeVoice(voiced.voice, VOICE_PALETTE, VOICE_TICK);
+    const from = vs.duration / 2;
+    let t = 20, timerFn = null;
+    const posted = [];
+    const pl = new SongPlayer({ now: () => t, post: (m) => posted.push(m), setTimer: (fn) => { timerFn = fn; return 1; }, clearTimer: () => { timerFn = null; } });
+    pl.start(vs, { startDelay: 0.1, from });
+    const pos0 = pl.position();
+    while (timerFn && t < 20.1 + vs.duration) { t += 0.025; timerFn(); }
+    const ons = posted.filter((m) => m.type === 'noteOn');
+    const want = vs.events.filter((e) => e.type === 'noteOn' && e.time >= from);
+    const atPlace = ons.length === want.length && ons.every((m, i) => Math.abs(m.time - (20.1 + want[i].time - from)) < 1e-9);
+    const firstFrame = posted.find((m) => m.type === 'voiceFrames');
+    const k = vs.voice.times.findLastIndex((x) => x <= from);
+    check(atPlace && Math.abs(pos0 - (from - 0.1)) < 1e-9 && firstFrame && Math.abs(firstFrame.times[0] - (20.1 + vs.voice.times[k] - from)) < 1e-9,
+      `resuming ${voiced.title} at ${from.toFixed(1)} s posts its ${want.length} remaining notes at their places and the choir from frame ${k}`);
+  }
 }
 
 // ---------------------------------------------------------------- 4b. note highway

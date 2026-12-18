@@ -14,7 +14,6 @@
   <canvas id="highway" aria-hidden="true"></canvas>
   <header>
     <h1><span class="holly">❄</span> Schrödinger synth <span class="sub">a quantum sleigh ride</span></h1>
-    <button id="audio" class="primary" hidden>Pause audio</button>
     <span id="audioInfo" class="muted"></span>
     <label class="volume">Volume
       <input id="volume" type="range" min="0" max="1" step="0.01">
@@ -52,7 +51,7 @@
         <span class="section-title">Song</span>
         <select id="song" aria-label="Song"></select>
         <button id="prevSong" title="The previous song (while one plays, it starts at once)" aria-label="Previous song">⏮</button>
-        <button id="play">Play</button>
+        <button id="play">▶ Play</button>
         <button id="nextSong" title="The next song (while one plays, it starts at once)" aria-label="Next song">⏭</button>
         <span class="song-mode" role="radiogroup" aria-label="At the end of a song">
           <label title="Stop at the end of the song"><input id="modeOnce" type="radio" name="songMode" value="once"> Once</label>
@@ -83,7 +82,7 @@
     <section class="keys">
       <div id="keysBar" class="keys-bar">
         <span id="octave" class="muted"></span>
-        <span class="muted">Z / X octave down / up. Space plays or stops the song. Drop a .mid file anywhere to add it.</span>
+        <span class="muted">Z / X octave down / up. Space plays or pauses the song. Drop a .mid file anywhere to add it.</span>
         <button id="panic">All notes off</button>
       </div>
       <div id="piano"></div>

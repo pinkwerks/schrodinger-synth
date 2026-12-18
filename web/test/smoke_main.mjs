@@ -2,12 +2,11 @@
 // without a browser. Not a rendering test: canvases are stubs. It checks that:
 //   - main.js and every module it imports load and boot;
 //   - qs.wasm is fetched and the analysis worker protocol publishes an eRef;
-//   - the first click anywhere builds the worklet node and sends params + eRef, and
-//     shows the pause button;
+//   - the first click anywhere builds the worklet node and sends params + eRef;
 //   - a computer-keyboard key sends noteOn / noteOff with a velocity;
 //   - a preset button changes params and re-runs analysis (0 published first);
 //   - a snapshot from the real engine goes through the frame loop and is recycled;
-//   - keys resume a context the browser suspended but not one the user paused;
+//   - keys resume a context the browser suspended; Pause holds a song's place and Play picks it up;
 //   - an unplugged MIDI input releases its notes; the song controls give focus back;
 //   - the song mode (Once / Loop song / Play all) defaults to Play all, is remembered,
 //     and decides what happens at a song's end;
@@ -197,7 +196,7 @@ if (preStored) {
   const { mix, octave, voices = 6 } = preStored;
   check($('choirMix').value === String(mix) && $('choirOctave').value === String(octave) && $('voices').value === String(voices) && $('choir').checked !== true,
     `stored ${JSON.stringify(preStored.stored)}: the controls open on Mix ${$('choirMix').value}, Octave ${$('choirOctave').value} and Voices ${$('voices').value} (want ${mix}, ${octave}, ${voices})`);
-  await fire($('audio'), 'click');
+  for (const fn of [...(winListeners.pointerdown || [])]) fn({ target: {}, preventDefault() {} });  // the first click starts audio
   for (let i = 0; i < 50 && !nodePort; ++i) await tick();
   const sent = nodeMessages.map((x) => x.m);
   const m = sent.find((x) => x.type === 'choirMix'), o = sent.find((x) => x.type === 'choirOctave'), v = sent.find((x) => x.type === 'voices');
@@ -227,8 +226,8 @@ check($('choirMix').value === '0.5' && $('choirOctave').value === '1' && $('choi
 // the first pointerdown anywhere on the page starts audio (main.js unlockAudio)
 for (const fn of [...(winListeners.pointerdown || [])]) fn({ target: {}, preventDefault() {} });
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
-check(nodePort !== null && document.getElementById('audio').hidden === false,
-  'the first click anywhere creates the worklet node and shows the pause button');
+check(nodePort !== null && /48000 Hz/.test($('audioInfo').textContent),
+  'the first click anywhere creates the worklet node');
 const types = nodeMessages.map((x) => x.m.type);
 check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);
 check(nodeMessages[0].m.values[0] === 3 && nodeMessages[0].m.values[1] === 1 && Math.abs(nodeMessages[0].m.values[4] - 2.2) < 1e-6 && nodeMessages[0].m.values[14] === 1 && nodeMessages[0].m.values[15] === 2,
@@ -347,9 +346,9 @@ check(!!scenery && scenery.version > sceneryVersion && hwImages[0] === scenery.c
   for (let i = 0; i < 8; ++i) await tick();  // the scheduler runs every 25 ms
   frame(t0 + 1);
   check(bars().length === behind(t0 + 1) && behind(t0 + 1) > 0, `1 s in: ${bars().length} peaks on the road for ${behind(t0 + 1)} notes played so far`);
-  await fire(document.getElementById('play'), 'click');  // Stop
+  await fire(document.getElementById('play'), 'click');  // Pause
   frame(t0 + 1.1);
-  check(bars().length > 0 && bars().length === behind(t0 + 1.1), `Stop leaves what was played on the road, receding (${bars().length} peaks)`);
+  check(bars().length > 0 && bars().length === behind(t0 + 1.1), `Pause leaves what was played on the road, receding (${bars().length} peaks)`);
 
   // ---- transposition: Key + twice, then Oct - while the note is held
   const sent = () => nodeMessages.map((x) => x.m).filter((m) => m.type === 'noteOn' || m.type === 'noteOff');
@@ -368,6 +367,7 @@ check(!!scenery && scenery.version > sceneryVersion && hwImages[0] === scenery.c
   for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
   check(/(^|&|#)tk=2(&|$)/.test(location.hash) && /(^|&)to=-1(&|$)/.test(location.hash), `the link carries the transposition (${location.hash})`);
   // a song under Key +2, Oct -1 sounds 10 semitones down and leaves from those keys
+  await fire(document.getElementById('panic'), 'click');  // forget the paused place, so Play starts over
   const firstSong = nodeMessages.length;
   audioCtx.currentTime = 50;
   await fire(document.getElementById('play'), 'click');
@@ -410,19 +410,13 @@ await fire($('songFile'), 'change');
 await fire($('modeAll'), 'click');
 check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 1, 'choosing a song, loading a file or clicking a song mode blurs the control');
 
-// ---- audio resume: keys resume a context the browser suspended, never a deliberate pause
+// ---- audio resume: keys resume a context the browser suspended
 {
   const press = (code = 'KeyA') => {
     for (const fn of winListeners.keydown || []) fn({ code, repeat: false, target: {}, preventDefault() {} });
     for (const fn of winListeners.keyup || []) fn({ code, target: {}, preventDefault() {} });
   };
   check(audioCtx.state === 'running', 'audio is running');
-  await fire($('audio'), 'click');  // Pause audio
-  const r0 = audioCtx.resumes;
-  press(); await tick();
-  check(audioCtx.state === 'suspended' && audioCtx.resumes === r0, 'after Pause audio a key does not resume audio');
-  await fire($('audio'), 'click');  // Resume audio
-  check(audioCtx.state === 'running', 'the audio button resumes it');
   // a touch tap's pointerdown has no user activation: the browser keeps the context suspended
   audioCtx.state = 'suspended';
   audioCtx.holdResume = true;
@@ -510,9 +504,21 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
     msgs.some((m) => m.type === 'noteOn' && m.note !== parseMidiFirst(SONGS[0]).note && m.note === parseMidiFirst(SONGS[0]).note + 2),
     `Play: voiceClear, then the song's choir frames at t0 + t, untransposed under Key +2 (${n} frames in the first 1.3 s)`);
   const st = nodeMessages.length;
-  await fire($('play'), 'click');  // Stop
+  await fire($('play'), 'click');  // Pause, 0.9 s into the song
   const after = nodeMessages.slice(st).map((x) => x.m.type);
-  check(after.join(',').startsWith('voiceClear,cancel,allNotesOff'), `Stop: ${after.join(',')}`);
+  check(after.join(',').startsWith('voiceClear,cancel,allNotesOff') && $('play').textContent === '▶ Play' && $('songPos').textContent.startsWith('0.9 / '),
+    `Pause: ${after.join(',')}, the button says Play and the place stays shown (${$('songPos').textContent})`);
+  // Play picks the song up where it was paused: the next note at its place after 160.1 s
+  const first = midiModule.parseMidi(midiModule.base64ToBytes(SONGS[0].b64)).events.find((e) => e.type === 'noteOn' && e.time >= 0.9);
+  audioCtx.currentTime = 160;
+  const rs = nodeMessages.length;
+  await fire($('play'), 'click');  // Play: resume
+  const resumed = nodeMessages.slice(rs).map((x) => x.m).find((m) => m.type === 'noteOn' && m.source === 'song');
+  check($('play').textContent === '⏸ Pause' && resumed && Math.abs(resumed.time - (160.1 + first.time - 0.9)) < 1e-6,
+    `Play after Pause resumes at 0.9 s: the next note at ${resumed && resumed.time.toFixed(3)} (want ${(160.1 + first.time - 0.9).toFixed(3)})`);
+  await fire($('play'), 'click');  // Pause again
+  await fire($('panic'), 'click');  // All notes off forgets the place
+  check($('play').textContent === '▶ Play' && $('songPos').textContent === '', 'All notes off forgets a paused song');
   await fire($('transposeReset'), 'click');
   $('choir').checked = false;
   await fire($('choir'), 'change');
@@ -553,7 +559,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   audioCtx.currentTime = t0 + song.duration + 0.05;
   let since = nodeMessages.length;
   await wait();
-  check($('play').textContent === 'Play' && $('song').value === '0' && songOns(since).every((m) => m.time <= t0 + song.duration),
+  check($('play').textContent === '▶ Play' && $('song').value === '0' && songOns(since).every((m) => m.time <= t0 + song.duration),
     `Once: the song stops at its end ("${$('play').textContent}", song ${$('song').value})`);
 
   // Loop song chosen while the song plays: the pass playing now loops
@@ -566,7 +572,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   audioCtx.currentTime = t0 + pass + 0.05;
   await wait();
   const again = songOns(since).filter((m) => m.time >= t0 + pass - 1e-9);
-  check(stored.get('songMode') === 'loop' && $('play').textContent === 'Stop' && $('song').value === '0' && again.length > 0,
+  check(stored.get('songMode') === 'loop' && $('play').textContent === '⏸ Pause' && $('song').value === '0' && again.length > 0,
     `Loop song, chosen during Once playback: the song plays again (${again.length} pass-2 notes so far)`);
   await fire($('play'), 'click');  // Stop
 
@@ -580,7 +586,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   audioCtx.currentTime = end + 0.05 + 1.5 + 2;  // past the gap, into the next song
   await wait();
   const next = songOns(since);
-  check(stored.get('songMode') === 'all' && $('song').value === '1' && $('play').textContent === 'Stop' && next.length > 0 && next.every((m) => m.time >= end + 1.5),
+  check(stored.get('songMode') === 'all' && $('song').value === '1' && $('play').textContent === '⏸ Pause' && next.length > 0 && next.every((m) => m.time >= end + 1.5),
     `Play all: the next song starts after the gap (song ${$('song').value}, ${next.length} notes from ${next.length ? (next[0].time - end).toFixed(2) : '-'} s after the end)`);
   await fire($('play'), 'click');  // Stop
 }
@@ -614,14 +620,14 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   const wrapped = $('song').value === String(SONGS.length - 1);
   await fire($('nextSong'), 'click');
   await fire($('nextSong'), 'click');
-  check(wrapped && $('song').value === '1' && $('play').textContent === 'Play' && $('nextSong').blurs >= 1,
+  check(wrapped && $('song').value === '1' && $('play').textContent === '▶ Play' && $('nextSong').blurs >= 1,
     `Previous from the first song wraps to the last, Next steps on, neither starts a song (song ${$('song').value})`);
   audioCtx.currentTime = 900;
   await fire($('play'), 'click');
   let at = nodeMessages.length;
   await fire($('nextSong'), 'click');
   const restart = nodeMessages.slice(at).map((x) => x.m.type);
-  check($('song').value === '2' && $('play').textContent === 'Stop' && restart.includes('voiceClear') && restart.includes('noteOn'),
+  check($('song').value === '2' && $('play').textContent === '⏸ Pause' && restart.includes('voiceClear') && restart.includes('noteOn'),
     `while a song plays, Next starts the next one at once (${restart.slice(0, 4).join(',')}...)`);
   await fire($('keyUp'), 'click');
   $('voices').value = '3';
@@ -637,7 +643,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   for (let i = 0; i < 70; ++i) await tick();  // the link updates 250 ms after a change
   const sent = nodeMessages.slice(at).map((x) => x.m);
   const pm = sent.filter((m) => m.type === 'params').at(-1);
-  check($('play').textContent === 'Play' && $('transposeReset').textContent === 'Key 0, Oct 0' && $('voices').value === '6' &&
+  check($('play').textContent === '▶ Play' && $('transposeReset').textContent === 'Key 0, Oct 0' && $('voices').value === '6' &&
     pm && pm.values[0] === 3 && pm.values[1] === 1 && !/v=/.test(String(location.hash)) && $('resetAll').blurs >= 1,
     `Reset all stops the song and goes back to the Barrier box, Key 0, Voices 6 and an address with no settings (${location.hash})`);
   check(hidden && !document.body.classList.contains('synth-hidden') && $('plotFade').checked === true && stored.get('plotFade') === '1' &&

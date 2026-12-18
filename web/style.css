@@ -81,8 +81,6 @@ button { cursor: pointer; }
    pushing the page sideways. */
 select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 button:hover { background: var(--button-hover); border-color: var(--gold); }
-button.primary { background: #7a1e2a; border-color: var(--gold); color: #fff8ea; }
-button.primary:hover { background: #932534; }
 
 .volume { display: inline-flex; align-items: center; gap: 6px; }
 

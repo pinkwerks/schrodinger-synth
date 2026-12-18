@@ -52,14 +52,20 @@ export class SongPlayer {
   // Length of one pass, including the gap before the next loop pass.
   passLength() { return this.song.duration + this.loopGap; }
 
-  start(song, { loop = this.loop, startDelay = 0.1 } = {}) {
+  // `from` (seconds into the song) resumes a paused song there: the notes before it are
+  // skipped, and the choir starts from the frame it was gliding from.
+  start(song, { loop = this.loop, startDelay = 0.1, from = 0 } = {}) {
     if (!this.stop()) this.post({ type: 'voiceClear' });  // the voice holds until the first pass starts
     this.song = song;
     this.loop = loop;
-    this.t0 = this.now() + startDelay;
+    from = Math.min(Math.max(0, from), song.duration);
+    this.t0 = this.now() + startDelay - from;
     this.pass = 0;
     this.index = 0;
+    while (this.index < song.events.length && song.events[this.index].time < from) this.index++;
     this.voiceIndex = 0;
+    const times = song.voice ? song.voice.times : [];
+    while (this.voiceIndex + 1 < times.length && times[this.voiceIndex + 1] <= from) this.voiceIndex++;
     this.timer = this.setTimer(() => this.tick(), this.interval);
     this.tick();
   }

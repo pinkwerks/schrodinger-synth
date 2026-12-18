@@ -32,7 +32,6 @@ let drive = [0, 0, 0];  // the drive's level pair, published with eRef: [driveFr
 let wasmBytes = null;
 let ctx = null, node = null, masterGain = null;
 let startingAudio = null;
-let userPaused = false;  // Pause audio was pressed: keys do not resume the context
 const pendingToWorklet = [];
 let volume = 0.3;
 
@@ -331,10 +330,9 @@ async function loadWasm() {
 }
 
 async function startAudio() {
-  userPaused = false;
   if (ctx) {
     if (ctx.state !== 'running') await ctx.resume();
-    updateAudioButton();
+    updateAudioInfo();
     return;
   }
   if (startingAudio) return startingAudio;
@@ -342,7 +340,7 @@ async function startAudio() {
     if (!wasmBytes) throw new Error('qs.wasm is not loaded yet');
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ latencyHint: 'interactive' });
-    ctx.onstatechange = updateAudioButton;
+    ctx.onstatechange = updateAudioInfo;
     const resumed = ctx.resume();  // inside the user gesture (a touch or pen tap only grants it at pointerup)
     await ctx.audioWorklet.addModule(new URL('./worklet.js', import.meta.url));
     node = new AudioWorkletNode(ctx, 'qs-processor', {
@@ -367,7 +365,7 @@ async function startAudio() {
     sendVoices();
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
-    updateAudioButton();
+    updateAudioInfo();
     enableMidi();
   })();
   try {
@@ -380,33 +378,24 @@ async function startAudio() {
   }
 }
 
-// The button only pauses and resumes: it stays hidden until the first click or key
-// press anywhere has started the audio (see unlockAudio).
-function updateAudioButton() {
-  const b = $('audio');
-  b.hidden = !ctx;
+// Audio has no button of its own: the first click or key press anywhere starts it (see
+// unlockAudio), and a song's Play / Pause is the song's alone.
+function updateAudioInfo() {
   if (!ctx) return;
-  b.textContent = ctx.state === 'running' ? 'Pause audio' : 'Resume audio';
   $('audioInfo').textContent = `${ctx.sampleRate} Hz, ${ctx.state}` +
     (ctx.baseLatency ? `, base latency ${(ctx.baseLatency * 1000).toFixed(1)} ms` : '');
 }
 
-$('audio').addEventListener('click', async () => {
-  if (ctx && ctx.state === 'running') { userPaused = true; await ctx.suspend(); updateAudioButton(); return; }
-  await startAudio();
-});
-
 // Browsers let a page start audio only inside a user gesture, so the first click, tap
 // or key press anywhere starts it. pointerdown and keydown come first; a touch or pen
-// tap is only granted at pointerup, so that resumes the context pointerdown made. The
-// pause button is skipped, or its own click would pause what this just started.
+// tap is only granted at pointerup, so that resumes the context pointerdown made.
 const UNLOCK_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
 function unlockAudio(e) {
   if (ctx && ctx.state === 'running') {
     for (const type of UNLOCK_EVENTS) window.removeEventListener(type, unlockAudio, true);
     return;
   }
-  if (!wasmBytes || e.target?.closest?.('#audio')) return;
+  if (!wasmBytes) return;
   if (audioWanted()) startAudio();
 }
 for (const type of UNLOCK_EVENTS) window.addEventListener(type, unlockAudio, true);
@@ -520,9 +509,8 @@ for (const [id, dKey, dOct] of [['keyDown', -1, 0], ['keyUp', 1, 0], ['octDown',
   });
 }
 
-// A key starts audio, and resumes a context the browser left suspended, but not one
-// the user paused.
-const audioWanted = () => !ctx || (ctx.state !== 'running' && !userPaused);
+// A key starts audio, and resumes a context the browser left suspended.
+const audioWanted = () => !ctx || ctx.state !== 'running';
 function noteOn(note, velocity, source) {
   if (audioWanted()) startAudio();
   note = toPitch('noteOn', note, source);
@@ -742,7 +730,7 @@ const isPhone = (() => {
 const voicesDefault = isPhone ? 1 : VOICES_DEFAULT;
 // The bar over the piano is for a computer keyboard (A..K, Z / X, Space, dropping a file),
 // so a phone does without it. Its All notes off goes too: a touch on the piano releases
-// itself (keyboard.js, pointercancel), Stop ends a song, and a MIDI controller's own
+// itself (keyboard.js, pointercancel), Pause stops a song, and a MIDI controller's own
 // All Notes Off (CC 120 / 123) still works.
 $('keysBar').hidden = isPhone;
 let voices = voicesDefault;
@@ -828,11 +816,18 @@ function describeSong() {
   }
 }
 
+// Play / Pause: Pause stops the song at once and keeps its place, and Play picks it up
+// there, unless another song was chosen, the song ended, or All notes off or Reset all
+// stopped it. Only the song pauses: the keys, the piano and MIDI play on.
+let playingIndex = -1;    // the song playing (the list may have moved on to another)
+let pausedSong = null;    // { index, at }: the song Pause stopped and its seconds in
+const PLAY = '▶ Play', PAUSE = '⏸ Pause';
 function songStopped() {
   for (const id of songTimers) clearTimeout(id);
   songTimers.clear();
   piano.clearLit();
-  $('play').textContent = 'Play';
+  pausedSong = null;
+  $('play').textContent = PLAY;
   $('songPos').textContent = '';
 }
 
@@ -859,7 +854,7 @@ $('songFile').addEventListener('change', () => {
   $('songFile').value = '';
   $('songFile').blur();
 });
-function startSong(index, startDelay = 0.1) {
+function startSong(index, startDelay = 0.1, from = 0) {
   const s = songList[index];
   if (!s) return false;
   let song;
@@ -867,8 +862,10 @@ function startSong(index, startDelay = 0.1) {
   song.voice = s.voice ? s.voice() : null;  // a loaded .mid has no timeline: the choir holds the live vowel
   if (Number.isInteger(s.melodyTrack)) song.melodyTrack = s.melodyTrack;
   allNotesOff();
-  player.start(song, { loop: songMode === 'loop', startDelay });
-  $('play').textContent = 'Stop';
+  player.start(song, { loop: songMode === 'loop', startDelay, from });
+  playingIndex = index;
+  pausedSong = null;
+  $('play').textContent = PAUSE;
   return true;
 }
 
@@ -888,10 +885,18 @@ function songEnded() {
 }
 
 $('play').addEventListener('click', async () => {
-  if (player.playing) { player.stop(); songStopped(); return; }
+  if (player.playing) {
+    const at = player.position(), { duration } = player.song;
+    player.stop();
+    songStopped();
+    pausedSong = { index: playingIndex, at };
+    $('songPos').textContent = `${at.toFixed(1)} / ${duration.toFixed(1)} s`;
+    return;
+  }
   await startAudio();
   if (!ctx) return;
-  startSong(+$('song').value);
+  const i = +$('song').value;
+  startSong(i, 0.1, pausedSong && pausedSong.index === i ? pausedSong.at : 0);
 });
 
 // Previous and next select the song before or after, wrapping round; while a song plays,
@@ -946,7 +951,7 @@ $('resetAll').addEventListener('click', () => {
   }
 });
 
-// Space plays or stops the selected song, wherever the focus is, except while typing
+// Space plays or pauses the selected song, wherever the focus is, except while typing
 // into a text field. Captured first and swallowed (keyup too), so a focused button or
 // checkbox is not also pressed by it.
 window.addEventListener('keydown', (e) => {
