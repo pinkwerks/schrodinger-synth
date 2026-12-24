@@ -107,7 +107,7 @@ export class PlotView {
       g.textBaseline = 'middle';
       g.fillText('Play a note', w / 2, h / 2 - 10);
       g.font = '13px system-ui, sans-serif';
-      g.fillText('or press Space to hear a carol, and play along', w / 2, h / 2 + 11);
+      g.fillText('or press Play to hear a carol, and play along', w / 2, h / 2 + 11);
       return;
     }
 

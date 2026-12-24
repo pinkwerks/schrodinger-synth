@@ -418,7 +418,7 @@ function onWorkletMessage(e) {
   if (m.type === 'snapshot') {
     received.push(m.buffer);
   } else if (m.type === 'ready') {
-    setStatus(`engine ready at ${m.sampleRate} Hz`);
+    setStatus('');  // audioInfo shows the rate and that it runs
   } else if (m.type === 'error') {
     setStatus(`audio engine: ${m.message}`, true);
   }
@@ -822,12 +822,16 @@ function describeSong() {
 let playingIndex = -1;    // the song playing (the list may have moved on to another)
 let pausedSong = null;    // { index, at }: the song Pause stopped and its seconds in
 const PLAY = '▶ Play', PAUSE = '⏸ Pause';
+// Two buttons do the same: one beside the song, and one at the top of the page, in reach
+// on a phone and while the synth panel is hidden.
+const PLAY_BUTTONS = ['play', 'playTop'];
+const labelPlay = (text) => { for (const id of PLAY_BUTTONS) $(id).textContent = text; };
 function songStopped() {
   for (const id of songTimers) clearTimeout(id);
   songTimers.clear();
   piano.clearLit();
   pausedSong = null;
-  $('play').textContent = PLAY;
+  labelPlay(PLAY);
   $('songPos').textContent = '';
 }
 
@@ -865,7 +869,7 @@ function startSong(index, startDelay = 0.1, from = 0) {
   player.start(song, { loop: songMode === 'loop', startDelay, from });
   playingIndex = index;
   pausedSong = null;
-  $('play').textContent = PAUSE;
+  labelPlay(PAUSE);
   return true;
 }
 
@@ -884,7 +888,7 @@ function songEnded() {
   }
 }
 
-$('play').addEventListener('click', async () => {
+async function playOrPause() {
   if (player.playing) {
     const at = player.position(), { duration } = player.song;
     player.stop();
@@ -897,7 +901,8 @@ $('play').addEventListener('click', async () => {
   if (!ctx) return;
   const i = +$('song').value;
   startSong(i, 0.1, pausedSong && pausedSong.index === i ? pausedSong.at : 0);
-});
+}
+for (const id of PLAY_BUTTONS) $(id).addEventListener('click', playOrPause);
 
 // Previous and next select the song before or after, wrapping round; while a song plays,
 // the new one starts at once.
@@ -958,7 +963,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey || ComputerKeyboard.typingInto(e)) return;
   e.preventDefault();
   e.stopPropagation();
-  if (!e.repeat) $('play').click();
+  if (!e.repeat) playOrPause();
 }, true);
 window.addEventListener('keyup', (e) => {
   if (e.code === 'Space' && !ComputerKeyboard.typingInto(e)) { e.preventDefault(); e.stopPropagation(); }

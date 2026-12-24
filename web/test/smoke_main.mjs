@@ -516,6 +516,11 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   const resumed = nodeMessages.slice(rs).map((x) => x.m).find((m) => m.type === 'noteOn' && m.source === 'song');
   check($('play').textContent === '⏸ Pause' && resumed && Math.abs(resumed.time - (160.1 + first.time - 0.9)) < 1e-6,
     `Play after Pause resumes at 0.9 s: the next note at ${resumed && resumed.time.toFixed(3)} (want ${(160.1 + first.time - 0.9).toFixed(3)})`);
+  check($('playTop').textContent === '⏸ Pause', 'the top button says Pause while a song plays');
+  await fire($('playTop'), 'click');  // Pause again, from the top of the page
+  check($('playTop').textContent === '▶ Play' && $('play').textContent === '▶ Play', 'the top button pauses, and both buttons say Play');
+  await fire($('playTop'), 'click');  // Play
+  check($('playTop').textContent === '⏸ Pause' && $('play').textContent === '⏸ Pause', 'the top button plays, and both buttons say Pause');
   await fire($('play'), 'click');  // Pause again
   await fire($('panic'), 'click');  // All notes off forgets the place
   check($('play').textContent === '▶ Play' && $('songPos').textContent === '', 'All notes off forgets a paused song');
@@ -559,7 +564,7 @@ check($('song').blurs >= 1 && $('songFile').blurs >= 1 && $('modeAll').blurs >= 
   audioCtx.currentTime = t0 + song.duration + 0.05;
   let since = nodeMessages.length;
   await wait();
-  check($('play').textContent === '▶ Play' && $('song').value === '0' && songOns(since).every((m) => m.time <= t0 + song.duration),
+  check($('play').textContent === '▶ Play' && $('playTop').textContent === '▶ Play' && $('song').value === '0' && songOns(since).every((m) => m.time <= t0 + song.duration),
     `Once: the song stops at its end ("${$('play').textContent}", song ${$('song').value})`);
 
   // Loop song chosen while the song plays: the pass playing now loops

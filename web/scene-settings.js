@@ -407,7 +407,7 @@ export function mountSceneSettings(onChange = () => {}, { renderer = 'gl', debug
     const name = document.createElement('span');
     name.textContent = LABEL[k];
     const row = document.createElement('span');
-    row.className = 'ss-row';   // (not .row: the page's own .row is a bordered, wrapping box)
+    row.className = 'ss-row';
     const input = document.createElement('input');
     const log = LOG.has(k);
     input.type = 'range';

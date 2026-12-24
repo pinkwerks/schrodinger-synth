@@ -43,7 +43,7 @@ No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
   `Z` / `X` move an octave down / up.
 - Web MIDI input is enabled when audio starts, where the browser has it (not Safari). Unplugging a
   controller releases the notes it was holding.
-- Songs: pick one and press **Play**; **Pause** stops it at once and Play picks it up where
+- Songs: pick one and press **Play**, beside the song or at the top of the page; **Pause** stops it at once and Play picks it up where
   it was (another song, All notes off or Reset all start over). Only the song pauses: the
   keys, the piano and MIDI play on. At a song's end, **Once** stops, **Loop song** plays it
   again and **Play all** (the default) plays the next one in the list after 1.5 s, wrapping
