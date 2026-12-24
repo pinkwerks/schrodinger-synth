@@ -332,7 +332,6 @@ async function loadWasm() {
 async function startAudio() {
   if (ctx) {
     if (ctx.state !== 'running') await ctx.resume();
-    updateAudioInfo();
     return;
   }
   if (startingAudio) return startingAudio;
@@ -340,7 +339,6 @@ async function startAudio() {
     if (!wasmBytes) throw new Error('qs.wasm is not loaded yet');
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ latencyHint: 'interactive' });
-    ctx.onstatechange = updateAudioInfo;
     const resumed = ctx.resume();  // inside the user gesture (a touch or pen tap only grants it at pointerup)
     await ctx.audioWorklet.addModule(new URL('./worklet.js', import.meta.url));
     node = new AudioWorkletNode(ctx, 'qs-processor', {
@@ -365,7 +363,6 @@ async function startAudio() {
     sendVoices();
     for (const m of pendingToWorklet.splice(0)) node.port.postMessage(m);
     await resumed;
-    updateAudioInfo();
     enableMidi();
   })();
   try {
@@ -378,16 +375,9 @@ async function startAudio() {
   }
 }
 
-// Audio has no button of its own: the first click or key press anywhere starts it (see
-// unlockAudio), and a song's Play / Pause is the song's alone.
-function updateAudioInfo() {
-  if (!ctx) return;
-  $('audioInfo').textContent = `${ctx.sampleRate} Hz, ${ctx.state}` +
-    (ctx.baseLatency ? `, base latency ${(ctx.baseLatency * 1000).toFixed(1)} ms` : '');
-}
-
 // Browsers let a page start audio only inside a user gesture, so the first click, tap
-// or key press anywhere starts it. pointerdown and keydown come first; a touch or pen
+// or key press anywhere starts it: audio has no button of its own, and a song's Play /
+// Pause is the song's alone. pointerdown and keydown come first; a touch or pen
 // tap is only granted at pointerup, so that resumes the context pointerdown made.
 const UNLOCK_EVENTS = ['pointerdown', 'pointerup', 'keydown', 'touchend'];
 function unlockAudio(e) {
@@ -418,7 +408,7 @@ function onWorkletMessage(e) {
   if (m.type === 'snapshot') {
     received.push(m.buffer);
   } else if (m.type === 'ready') {
-    setStatus('');  // audioInfo shows the rate and that it runs
+    setStatus('');
   } else if (m.type === 'error') {
     setStatus(`audio engine: ${m.message}`, true);
   }

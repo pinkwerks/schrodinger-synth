@@ -1,6 +1,7 @@
 # Publish the browser version (web/) to GitHub Pages on every push to main.
-# web/ is served as-is: qs.wasm and songs.js are committed build outputs
-# (rebuild with web/build.sh after changing core/ or web/src/).
+# web/tools/build-site.mjs puts each version's files at URLs of their own; the files are
+# served as committed: qs.wasm and songs.js are committed build outputs (rebuild with
+# web/build.sh after changing core/ or web/src/).
 name: Deploy web/ to Pages
 
 on:
@@ -28,12 +29,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # build-site.mjs publishes the last few versions too
+      - name: Build the site
+        run: node web/tools/build-site.mjs "$RUNNER_TEMP/site"
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Upload web/
+      - name: Upload the site
         uses: actions/upload-pages-artifact@v3
         with:
-          path: 'web'
+          path: ${{ runner.temp }}/site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
