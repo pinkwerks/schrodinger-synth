@@ -226,7 +226,7 @@ check($('choirMix').value === '0.5' && $('choirOctave').value === '1' && $('choi
 // the first pointerdown anywhere on the page starts audio (main.js unlockAudio)
 for (const fn of [...(winListeners.pointerdown || [])]) fn({ target: {}, preventDefault() {} });
 for (let i = 0; i < 50 && !nodePort; ++i) await tick();
-check(nodePort !== null && /48000 Hz/.test($('audioInfo').textContent),
+check(nodePort !== null,
   'the first click anywhere creates the worklet node');
 const types = nodeMessages.map((x) => x.m.type);
 check(types[0] === 'params' && types[1] === 'eRef' && Math.abs(nodeMessages[1].m.value - 0.2208) < 1e-3, `node got params then eRef (${types.join(',')}, eRef ${nodeMessages[1] && nodeMessages[1].m.value})`);

@@ -32,6 +32,11 @@ python3 -m http.server 8000
 
 No COOP/COEP headers are needed: nothing uses SharedArrayBuffer.
 
+GitHub Pages serves what `tools/build-site.mjs` builds from the committed files. A browser
+keeps each file from Pages for 10 minutes, so every version's files get a folder of their
+own (`v/<commit>/`) and only `index.html` stays at one URL: a page always runs the scripts
+it was published with. To build it locally: `node tools/build-site.mjs /path/to/an/empty/folder`.
+
 ## Play
 
 - Audio starts with the first click, tap or key press anywhere on the page (browsers only
@@ -242,7 +247,7 @@ the worklet with Voices 2 to 8 against direct `PolyEngine` calls: chords, releas
 the melody's own voice in the mix curve, bend, the gate (a deferred release kept with its engine
 across All notes off and a change of Voices), the melody's step cap on Probe only, snapshots,
 the choir on the melody only, Mono bit for bit after poly, the cost per quantum), the analysis debounce, the plot's
-scale, the scenery and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the
+scale, the scenery, the published site's files and `main.js` (under a stub DOM: audio start and resume, Web MIDI, the
 song modes, the choir's settings and Voices, also read back from storage at load, and the
 link),
 and reports the solver speed. It does not open a browser or play audio.

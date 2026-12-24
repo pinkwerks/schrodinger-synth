@@ -18,12 +18,13 @@
 //      choir on the melody only), Mono bit for bit after poly, and the cost per quantum
 //   6. the analysis debounce logic with a fake clock
 //   7. speed: microseconds per solver step at N = 512, wasm vs native
+//  7e. the published site (../tools/build-site.mjs, from the last commit)
 //   8. syntax check of every JS module
 //
 //   node web/test/node_test.mjs [--no-build]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -2485,6 +2486,31 @@ try {
 } catch (err) {
   process.stdout.write(String(err.stdout || ''));
   check(false, `main.js smoke test: ${err.stderr || err.message}`);
+}
+
+// ---------------------------------------------------------------- 7e. the published site
+console.log('\n-- published site');
+{
+  const site = join(buildDir, 'site');
+  rmSync(site, { recursive: true, force: true });
+  execFileSync(process.execPath, [join(web, 'tools', 'build-site.mjs'), site], { stdio: 'pipe' });
+  const html = readFileSync(join(site, 'index.html'), 'utf8');
+  const refs = [...html.matchAll(/(?:src|href)="(?!data:|https?:|#)([^"]+)"/g)].map((m) => m[1]);
+  const version = /^v\/[0-9a-f]{12}\//.exec(refs[0])?.[0];
+  check(version && refs.length === 2 && refs.every((r) => r.startsWith(version)), `index.html loads only files of its own version (${refs.join(', ')})`);
+  // everything reachable from there is module-relative, so it stays in that folder
+  const seen = new Set(), missing = [];
+  const visit = (f) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    if (!existsSync(join(site, version, f))) { missing.push(f); return; }
+    if (f.endsWith('.js')) for (const m of readFileSync(join(site, version, f), 'utf8').matchAll(/(?:from |import |import\(|new URL\()'\.\/([^']+)'/g)) visit(m[1]);
+  };
+  visit('main.js');
+  check(missing.length === 0 && ['worklet.js', 'analysis-worker.js', 'qs.wasm', 'gl-scene.js'].every((f) => seen.has(f)),
+    `the ${seen.size} files main.js reaches are all in that folder${missing.length ? `; missing ${missing}` : ''}`);
+  const kept = readdirSync(join(site, 'v'));
+  check(kept.length > 1 && kept.every((v) => existsSync(join(site, 'v', v, 'main.js'))), `earlier versions stay published for pages a browser still holds (${kept.length})`);
 }
 
 // ---------------------------------------------------------------- 8. syntax
