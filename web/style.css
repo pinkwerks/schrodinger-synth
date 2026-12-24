@@ -44,6 +44,7 @@ body.dropping { outline: 3px dashed var(--accent); outline-offset: -6px; }
 
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 .muted { color: var(--muted); }
+.muted:empty { display: none; }  /* an empty read-out takes no gap in its row */
 .error { color: #ff8a80; }
 
 header {
@@ -100,11 +101,11 @@ button:hover { background: var(--button-hover); border-color: var(--gold); }
    No backdrop-filter blur: re-blurring the animated layers behind a dozen panels
    every frame saturated the laptop's GPU (measured 100% busy) and looked smeary.
    The controls keep their opaque button colours, so they read clearly. */
-header, .view, .group, .row, .keys-bar {
+header, .view, .group, .keys-bar {
   background: rgba(16, 37, 27, var(--glass-alpha));
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
 }
-.view, .row, .keys-bar { border: 1px solid var(--glass-border); border-radius: 6px; padding: 6px 10px; }
+.view, .keys-bar { border: 1px solid var(--glass-border); border-radius: 6px; padding: 6px 10px; }
 
 .groups { display: flex; flex-wrap: wrap; gap: 8px; }
 .group {
@@ -114,6 +115,7 @@ header, .view, .group, .row, .keys-bar {
   align-items: flex-start;
   gap: 8px 10px;
   margin: 0;
+  min-width: 0; max-width: 100%;  /* a fieldset will not shrink below its content otherwise */
   padding: 6px 10px 10px;
   border: 1px solid var(--glass-border);
   border-radius: 6px;
@@ -128,13 +130,11 @@ header, .view, .group, .row, .keys-bar {
 .toggle input { accent-color: var(--accent); }
 .knob .value { width: 100%; padding: 2px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
-.row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
-.section-title { color: var(--muted); margin-right: 6px; }
-.presets, .songs, .transpose { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.presets, .songs, .transpose { align-items: center; gap: 6px; }
 .song-mode { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .song-mode label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .song-mode input { accent-color: var(--accent); margin: 0; }
-.choir { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
+.choir { align-items: center; gap: 10px; }
 .choir label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .choir input { accent-color: var(--accent); margin: 0; }
 .choir input[type="range"] { width: 80px; }
